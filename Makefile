@@ -57,12 +57,13 @@ install: ## install to ~/.local (with deps) + run dir + systemd units (if absent
 	@$(MAKE) --no-print-directory install-units-ifabsent
 	@echo "Installed. console scripts + 'aitrader' launcher + CLIs in $(LOCAL_BIN); run dir $(RUN_DIR)"
 	@echo "Enable the snapshot recorder: systemctl --user enable --now aitrader-snapshot.timer"
+	@echo "Enable the memory reconciler: systemctl --user enable --now aitrader-memory.timer"
 	@echo "Enable the reports: systemctl --user enable --now aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer"
 
 install-units-ifabsent: ## install --user systemd units ONLY if absent (used by 'make install'); reload if changed
 	@mkdir -p $(SVC_DIR)
 	@changed=0; \
-	units="aitrader.service aitrader-api.service aitrader-ui.service ibgateway-ready.service aitrader-snapshot.service aitrader-snapshot.timer aitrader-report@.service aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer"; \
+	units="aitrader.service aitrader-api.service aitrader-ui.service ibgateway-ready.service aitrader-snapshot.service aitrader-snapshot.timer aitrader-memory.service aitrader-memory.timer aitrader-report@.service aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer"; \
 	for u in $$units; do \
 		if [ -e $(SVC_DIR)/$$u ]; then echo "  kept existing $$u"; \
 		else install -m 644 systemd/$$u $(SVC_DIR)/$$u && echo "  + installed $$u" && changed=1; fi; \
@@ -102,7 +103,7 @@ run-dir: ## (re)create the ccloop run dir (CLAUDE.md, model) + register MCP serv
 		printf '{\n  "model": "opus"\n}\n' > $(RUN_DIR)/.claude/settings.json; \
 		echo "  wrote $(RUN_DIR)/.claude/settings.json (model: opus)"; \
 	else echo "  kept existing $(RUN_DIR)/.claude/settings.json"; fi
-	@python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.setdefault("env",{}).setdefault("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS","0"); json.dump(d,open(p,"w"),indent=2); print("  ensured CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0 (disables Claude Code 2.1.212+ MCP auto-background)")' $(RUN_DIR)/.claude/settings.json
+	@python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); e=d.setdefault("env",{}); e.setdefault("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS","0"); e.setdefault("CCMEMORY_MCP_SETTLE_SECONDS","12"); json.dump(d,open(p,"w"),indent=2); print("  ensured CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0 (disables MCP auto-background) + CCMEMORY_MCP_SETTLE_SECONDS=12 (SessionStart stall so MCPs register before the first turn)")' $(RUN_DIR)/.claude/settings.json
 	@echo "  run dir ready: $(RUN_DIR)"
 
 const: ## deploy the constitution (-> CLAUDE.md) + refresh curated cards + purge RETIRED notes (-> run dir .ccmemory) + restart aitrader
@@ -157,10 +158,11 @@ install-service: ## (re)install --user systemd units (force) + reload
 	@mkdir -p $(SVC_DIR)
 	install -m 644 systemd/aitrader.service systemd/aitrader-api.service systemd/aitrader-ui.service \
 		systemd/ibgateway-ready.service systemd/aitrader-snapshot.service systemd/aitrader-snapshot.timer \
+		systemd/aitrader-memory.service systemd/aitrader-memory.timer \
 		systemd/aitrader-report@.service systemd/aitrader-report@daily.timer systemd/aitrader-report@weekly.timer \
 		systemd/aitrader-report@monthly.timer systemd/aitrader-report@yearly.timer $(SVC_DIR)/
 	systemctl --user daemon-reload
-	@echo "Units installed. Enable: systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-report@{daily,weekly,monthly,yearly}.timer"
+	@echo "Units installed. Enable: systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer aitrader-report@{daily,weekly,monthly,yearly}.timer"
 	@if [ "$(BROKER)" = "ibkr" ]; then \
 		echo "  broker=ibkr: set up the gateway first: ( cd gateway && ./install.sh ), then enable ibgateway."; \
 	fi

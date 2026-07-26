@@ -33,8 +33,8 @@ have bitten on a cycle that *did* contain a new decision.
 
 `prompts/constitution.md` step 6 (JOURNAL) was the only step in THE LOOP
 whose forced artifact is a tool call but which never named that tool.
-Sibling steps that need a call say so explicitly in backticks (2A: "submit
-... via `prospect_ack`"; 2C: "submit ... via `insight_hypothesize`"). Step 6
+Sibling steps that need a call say so explicitly in backticks — at the time,
+the two inbox/synthesis steps since removed. Step 6
 named only `position_record_upsert` (secondary) and otherwise said "Write
 what you did and why" — text-rendering language, not a persistence
 directive. The tool itself was already fine: `journal_write`
@@ -70,3 +70,7 @@ diffed identical to source post-deploy. The very next atrader session
 (`ts 2026-07-13T18:16:24Z`, `kind=reconcile`, `symbol=PORTFOLIO`) verbatim.
 Confirmed by scanning the transcript's raw `tool_use` blocks, not just by
 timestamp correlation. Fix holds — closed, no further action pending.
+
+> **HISTORICAL — ccprospect and ccinsight were REMOVED from aitrader on 2026-07-25.**
+> Step letters, tool names, and inbox/synthesis mechanics named above describe the
+> constitution as it stood BEFORE that removal. See [[ccinsight-ccprospect-removed]].

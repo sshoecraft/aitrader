@@ -27,7 +27,7 @@ import math
 import threading
 import time
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 log = logging.getLogger(__name__)
 
@@ -294,6 +294,11 @@ def normalize_order(trade):
         "status": trade.orderStatus.status.lower(),
         "type": normalize_order_type(order.orderType),
         "time_in_force": order.tif,
+        # Factual order attribute, surfaced because it is not inspectable any
+        # other way: on IBKR this gates when a STOP's trigger is evaluated, not
+        # merely when it fills, so "is this stop actually armed right now?" is
+        # unanswerable from status alone. See docs/broker-ibkr.md.
+        "outside_rth": bool(getattr(order, "outsideRth", False)),
         "order_class": "",
         "limit_price": str(limit_price),
         "stop_price": str(stop_price),
@@ -958,6 +963,31 @@ class IBKRBroker(Broker):
         base = symbol.split("/")[0]
         return base in FOREX_BASES
 
+    @classmethod
+    def resolve_outside_rth(cls, symbol, outside_rth):
+        """Resolve the effective outsideRth flag for an order on `symbol`.
+
+        IBKR defaults Order.outsideRth to False, and for a STOP that is not a
+        display detail: IBKR holds the order server-side at `PreSubmitted` and
+        only evaluates the trigger DURING the contract's regular trading hours.
+        ES regular hours are ~9:30-16:15 ET while the contract itself trades
+        ~23h — so a futures stop left at the default cannot fire for most of
+        its life, no matter where price goes. Same flag, same code path on
+        stocks, where it is invisible because stocks barely trade outside RTH.
+
+        `outside_rth=None` (the default) means AUTO: True for instruments that
+        genuinely trade outside regular hours on this venue (futures, forex),
+        False otherwise. Passing True/False explicitly always wins.
+
+        This is venue adaptation, not a trading decision (CLAUDE.md §2): it
+        makes an order the agent explicitly asked for valid for the hours its
+        contract actually trades. It chooses no price, size, or direction.
+        Same family as the forced IOC tif on forex/crypto market orders.
+        """
+        if outside_rth is not None:
+            return bool(outside_rth)
+        return symbol in FUTURES_SPECS or cls.is_forex(symbol)
+
     @staticmethod
     def apply_order_ref(order, client_tag):
         """Stamp the agent's deterministic client tag onto Order.orderRef.
@@ -1520,18 +1550,26 @@ class IBKRBroker(Broker):
 
     @route_to("orders_pool", pin_after=True)
     async def place_market_order(self, symbol, qty, side, tif="day",
-                                 asset_type=None, client_tag=None):
+                                 asset_type=None, outside_rth=None,
+                                 client_tag=None):
         """Place a market order.
 
         Crypto BUYs go through Paxos/Zerohash, which require dollar-denominated
         cashQty rather than coin quantity; qty × current_price → cashQty using a
         fresh snapshot. SELLs use coin qty.
+
+        `outside_rth=None` = AUTO (see resolve_outside_rth): futures/forex get
+        outsideRth=True so a manual exit placed overnight is actually eligible
+        to fill. This matters most for the self-managed-exit path — an exit the
+        agent markets out itself at 03:00 on a 23h contract is worthless if
+        IBKR holds it until the next RTH open.
         """
         self.ensure_connected()
 
         contract = await self.make_contract(symbol, asset_type=asset_type)
         action = normalize_side(side)
         ibkr_tif = normalize_tif(tif)
+        use_outside_rth = self.resolve_outside_rth(symbol, outside_rth)
 
         if self.is_forex(symbol):
             qty = int(qty)
@@ -1555,6 +1593,8 @@ class IBKRBroker(Broker):
                 order = MarketOrder(action, 0)
                 order.cashQty = cash_amount
                 order.tif = ibkr_tif
+                if use_outside_rth:
+                    order.outsideRth = True
                 self.apply_order_ref(order, client_tag)
                 trade = self.ib.placeOrder(contract, order)
                 await asyncio.sleep(2)
@@ -1564,6 +1604,8 @@ class IBKRBroker(Broker):
 
         order = MarketOrder(action, float(qty))
         order.tif = ibkr_tif
+        if use_outside_rth:
+            order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
         await asyncio.sleep(2)
@@ -1572,8 +1614,13 @@ class IBKRBroker(Broker):
 
     @route_to("orders_pool", pin_after=True)
     async def place_limit_order(self, symbol, qty, side, limit_price, tif="day",
-                          asset_type=None, outside_rth=False, client_tag=None):
-        """Place a limit order."""
+                          asset_type=None, outside_rth=None, client_tag=None):
+        """Place a limit order.
+
+        `outside_rth=None` = AUTO (see resolve_outside_rth). Was False; a
+        futures/forex limit left at the IBKR default is ineligible to fill for
+        most of a 23h contract's session.
+        """
         self.ensure_connected()
 
         contract = await self.make_contract(symbol, asset_type=asset_type)
@@ -1593,7 +1640,7 @@ class IBKRBroker(Broker):
             limit_price = round(float(limit_price), 2)
 
         order = LimitOrder(action, float(qty), float(limit_price), tif=ibkr_tif)
-        if outside_rth:
+        if self.resolve_outside_rth(symbol, outside_rth):
             order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
@@ -1604,8 +1651,12 @@ class IBKRBroker(Broker):
     @route_to("orders_pool", pin_after=True)
     async def place_stop_limit_order(self, symbol, qty, side, stop_price,
                                limit_price, tif="day", asset_type=None,
-                               outside_rth=False, client_tag=None):
-        """Place a stop-limit order."""
+                               outside_rth=None, client_tag=None):
+        """Place a stop-limit order.
+
+        `outside_rth=None` = AUTO (see resolve_outside_rth). Was False, which
+        gated the TRIGGER — not just the fill — on regular hours for futures.
+        """
         self.ensure_connected()
 
         contract = await self.make_contract(symbol, asset_type=asset_type)
@@ -1638,7 +1689,7 @@ class IBKRBroker(Broker):
         order = StopOrder(action, float(qty), float(stop_price), tif=ibkr_tif)
         order.lmtPrice = float(limit_price)
         order.orderType = "STP LMT"
-        if outside_rth:
+        if self.resolve_outside_rth(symbol, outside_rth):
             order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
@@ -1648,8 +1699,16 @@ class IBKRBroker(Broker):
 
     @route_to("orders_pool", pin_after=True)
     async def place_stop_order(self, symbol, qty, side, stop_price, tif="day",
-                         asset_type=None, client_tag=None):
-        """Place a stop-market order."""
+                         asset_type=None, outside_rth=None, client_tag=None):
+        """Place a stop-market order.
+
+        `outside_rth=None` = AUTO (see resolve_outside_rth). This method
+        previously had NO outsideRth handling at all, so every stop-market ever
+        placed carried IBKR's default False — the leading explanation for the
+        long-standing "futures stops rest PreSubmitted and never fire" note in
+        the constitution. UNVERIFIED against the live gateway; see CHANGELOG
+        1.53.0 for the paper test that would confirm or kill it.
+        """
         self.ensure_connected()
 
         contract = await self.make_contract(symbol, asset_type=asset_type)
@@ -1682,6 +1741,8 @@ class IBKRBroker(Broker):
             qty = int(qty)
 
         order = StopOrder(action, float(qty), float(stop_price), tif=ibkr_tif)
+        if self.resolve_outside_rth(symbol, outside_rth):
+            order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
         await asyncio.sleep(2)

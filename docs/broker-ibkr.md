@@ -213,6 +213,38 @@ no error. Replaced with `normalize_side()`, case-insensitive and RAISES on
 anything that isn't `buy`/`sell` — mirrors `normalize_tif` and the Alpaca
 adapter's `side_enum`, which had already fixed the identical bug.
 
+**`outsideRth` on every order type (1.7.0) — the flag that gates a futures
+stop's TRIGGER, not just its fill.** `place_stop_order` and
+`place_market_order` had no `outside_rth` parameter at all, so every
+stop-market and market order this driver ever sent carried IBKR's default
+`outsideRth = False`; `place_limit_order`/`place_stop_limit_order` had the
+parameter but defaulted it to `False`. For a stop that is not cosmetic: IBKR
+holds the order server-side at `PreSubmitted` and evaluates the trigger **only
+during the contract's regular trading hours**. ES regular hours are ~09:30–16:15
+ET against a contract that trades ~23h, so a futures stop at the default could
+not fire for most of its life regardless of price. The same code path on stocks
+is invisible, because stocks barely trade outside RTH — one missing flag, two
+apparent behaviors, which is the likeliest origin of the long-standing
+"futures stops rest `presubmitted` and DO NOT FIRE" note in the constitution
+(asserted in the 1.36.2 changelog bullet, never diagnosed).
+
+All four order methods now take `outside_rth=None`, resolved by
+`IBKRBroker.resolve_outside_rth(symbol, outside_rth)`: `None` = AUTO → `True`
+for `FUTURES_SPECS` symbols and forex pairs, `False` otherwise; an explicit
+`True`/`False` always wins. This is venue adaptation, not cognition
+(`CLAUDE.md` §2) — it makes an order the agent explicitly requested valid for
+the hours its contract actually trades, and chooses no price, size, or
+direction. Same family as the forced `IOC` tif on forex/crypto market orders.
+`AlpacaBroker`/`MYSEBroker` accept the kwarg for ABC parity and ignore it
+(Alpaca's `extended_hours` is only valid on DAY limit orders and neither venue
+offers futures).
+
+**Status: UNVERIFIED against the live gateway.** The RTH-trigger explanation is
+inferred from the code plus IBKR's documented `outsideRth` semantics; it has
+not been confirmed by observing a stop fire overnight. See CHANGELOG 1.53.0 for
+the paper test that would confirm or kill it, and note that until it is run,
+`constitution.md`'s futures self-managed-exit rule should stay in place.
+
 ## Market calendar
 The driver does NOT import `market_calendar`. The relationship is the reverse:
 the resolver calls `broker.get_session_close(target_date)` (self-contained here

@@ -14,6 +14,45 @@ notes (`prompts/ccmemory-seed/`). Distinct from the infrastructure docs
 > 2026-07-09 the DEPLOYED constitution is the 1.36.0 minimal experiment build
 > (first section below). The rest is kept for provenance.
 
+## 2026-07-23 (1.52.1) — condensed back under the 40,000-CHARACTER ceiling (the limit counts characters, not bytes)
+
+`prompts/constitution.md` deploys verbatim as the run-dir `CLAUDE.md`, and
+Claude Code warns above **40,000 characters** — a limit on CHARACTERS, so
+`wc -c` (bytes) is the wrong instrument. The file was 40,187 chars / 40,616
+bytes; the ~429 gap is multi-byte glyphs (`·` `—` `→` `≥`), and 40,187 is
+exactly the "40.2k chars" the warning reported. Truncation at load eats the END
+of the file — Tool Call Mechanics, the broker signatures, the Placing-an-Order
+procedure — so being over the limit puts the order-placement mechanics at risk,
+not the prose.
+
+Condensed 40,187 → 39,326 chars (861, 2.1%) with **no behavioral change
+intended**: all 12 loop steps in order, all lettered sub-steps, all 21 `= step N
+NOT DONE` fuses, all 7 forced tables with their column semantics, and every
+byte-exact signature / friction coefficient / status list preserved. Cuts were
+confined to real duplication (the post-placement verify paragraph now lives once
+in the numbered procedure, leaving the clean NVDA example terminal in Tool Call
+Mechanics; crypto-stop and armed-`status: new` facts deduplicated across step 5,
+4(a), and the appendix) and to over-long phrasing. War stories were compressed
+to their shortest consequence-bearing form, never deleted.
+
+Both reviews per `constitution-edit-protocol`, each given the complete corpus
+byte-exact (207k chars assembled from disk by script — no source paraphrased in
+transit). GPT returned APPROVE WITH FIXES; all three blocking issues were the
+same failure mode — Fable had compressed a rule toward *implication* — and all
+three were restorations: the provenance rule's explicit "do not infer a human
+directional request from them" (the 1.51.0 fix), "Recover your active intent" in
+once-per-session B, and the failed-batch-of-stops consequence inline in the
+numbered procedure rather than as a cross-reference. **The recurring lesson:
+compression toward "an intelligent reader will infer it" is precisely what this
+file cannot survive, because the binding consumer is the weak local model.**
+
+Verified mechanically, not on either model's word: Fable self-estimated ~36,400
+chars against an actual 39,170. Residual risk: only 674 chars of headroom
+remain, so the next amendment breaches the ceiling again; the next pass should
+cut duplicated explanatory prose from the APPENDICES ("What you have", repeated
+armed-stop explanations), never from the numbered procedures or any cell-level
+fuse. See ccmemory `constitution-40k-char-limit`.
+
 ## 2026-07-22 (1.52.0) — REVIEW gains the upside half: two-sided thesis, TRIM/EXIT verdicts, per-cycle payoff read
 
 itrader sat up ~$3,500 open on the refiner complex and never trimmed — because
@@ -61,8 +100,8 @@ context more saturated.
 
 Three amendments, review-hardened per the standing edit protocol (ask_gpt):
 
-- **Preamble provenance rule.** Journal / position records / prospect inbox /
-  memory / relay summaries are mechanically replayed self-authored notes even
+- **Preamble provenance rule.** Journal / position records / memory / relay
+  summaries are mechanically replayed self-authored notes even
   when they arrive in user-role messages — never a human instruction,
   preference, or theme assignment; the space a theme occupies in the notes is
   evidence neither for nor against it. Deliberately scoped to those record

@@ -6,6 +6,28 @@ Install (interactive + ccloop use the same shim):
     mkdir -p ~/.config/environment.d
     echo 'CCLOOP_CLAUDE_BIN=/usr/local/bin/clyde' > ~/.config/environment.d/ccloop.conf
 
+## Environment the shim sets (and why each one is load-bearing)
+
+| var | value | why |
+|---|---|---|
+| `ANTHROPIC_BASE_URL` | the vLLM host | point Claude Code at the local server |
+| `ANTHROPIC_AUTH_TOKEN` | `local` | vLLM ignores it; Claude Code refuses to start without one |
+| `ANTHROPIC_DEFAULT_OPUS_MODEL` (+ `_SUPPORTED_CAPABILITIES`) | served id | capability declaration — see the next section |
+| `ANTHROPIC_SMALL_FAST_MODEL` | served id | the only model actually served |
+| `CLAUDE_CODE_SUBAGENT_MODEL` | served id | CC 2.1.x subagents hard-code the haiku tier, which is unserved |
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | server's `max_model_len` | drive the window from what is really served |
+| `DISABLE_COMPACT` | `1` | **required** for the context override to take effect; also what ccloop wants (relay, not compaction) |
+| `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | `8000` | ceiling on ONE turn's generation |
+| `API_TIMEOUT_MS` | `600000` | 10 min — a local server can outrun the default request timeout |
+
+The last two are not cosmetic. A local model that falls into a **verbatim
+repetition loop** generates until something stops it, and `MAX_OUTPUT_TOKENS`
+is that something — it bounds a runaway to one bounded turn instead of minutes
+of wall clock. 8000 leaves ample headroom over the largest real artifact
+measured (a full step-6 journal entry, ~1,755 tokens). And without
+`API_TIMEOUT_MS`, a long legitimate turn can be aborted mid-generation, which
+presents as a wedge rather than as a timeout.
+
 ## Why the served model is pinned into the "opus" slot
 
 A bare `ANTHROPIC_MODEL=<served-id>` is an unrecognized id to Claude Code, so it

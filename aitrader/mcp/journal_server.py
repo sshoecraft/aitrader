@@ -7,21 +7,26 @@ prose the agent authors in its own words.
 Run: aitrader-journal-mcp  (stdio)
 """
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 
+import json
 import re
 
 from mcp.server.fastmcp import FastMCP
 
 from aitrader import journal_db as J
+from aitrader import memory_db as M
 from aitrader.asset_types import clean_symbol
 from aitrader.timeutil import utcnow_iso, parse_iso, local_display, et_display
 
 mcp = FastMCP("aitrader-journal")
 
-# One process-wide connection. sqlite WAL handles concurrent readers; this
-# server is single-threaded over stdio so a shared handle is fine.
+# One process-wide connection each. sqlite WAL handles concurrent readers; this
+# server is single-threaded over stdio so a shared handle is fine. memory.db is
+# a SEPARATE file from journal.db on purpose (rebuildable, and the reconciler
+# timer writes it without contending with this server's journal handle).
 _conn = None
+_memory_conn = None
 
 
 def conn():
@@ -254,6 +259,200 @@ def transactions_read(symbol: str = None, since: str = None, limit: int = 100) -
     """
     tx = J.tx_read(conn(), symbol=clean_symbol(symbol), since=since, limit=limit)
     return {"count": len(tx), "transactions": tx}
+
+
+# ── memory: the settled record (memory.db, beside the journal) ─────────────
+# The journal above is a DIARY — append-only, and every cycle restates the last
+# cycle's artifacts, so one belief becomes dozens of documents that all agree
+# because they are copies. These tools read a different store, where a claim is
+# ONE row with an identity and a verdict. Written by the reconciler timer from
+# broker facts; the agent reads it and writes only lessons and intentions.
+
+
+def memory_conn():
+    global _memory_conn
+    if _memory_conn is None:
+        _memory_conn = M.get_db()
+    return _memory_conn
+
+
+@mcp.tool()
+def recall(symbol: str) -> dict:
+    """What you already know about ONE name, with the outcomes attached.
+
+    Call this before you act on a symbol. It returns your own settled record for
+    it — not prose you have to re-read, but counted facts and the verdict on each
+    past decision:
+
+    - record: how many round trips you have had in this name, how many you won,
+      how many ended on your own stop, how many orders you placed that NEVER
+      filled, and the gross realized total.
+    - decisions: your past entries here, each with the expectation that was
+      recorded when you opened it and how it actually ended — succeeded (closed
+      in profit with your stop untouched), failed (your own invalidation fired),
+      abandoned (you exited before invalidation), or still open.
+    - lessons: conclusions YOU wrote about this name, each carrying how much
+      evidence supports and contradicts it. A lesson that has been contradicted
+      is shown with that count, so you can weigh it instead of believing it.
+    - intentions: what you said you were waiting for on this name.
+
+    Capped at 8 items, most decision-relevant first. This SURFACES your record;
+    it decides nothing, ranks no instrument, and never blocks an order — what you
+    conclude from it is yours.
+
+    Returns {symbol, record, decisions, lessons, intentions, item_count, capped}.
+    """
+    name = clean_symbol(symbol)
+    now = utcnow_iso()
+    mem = memory_conn()
+
+    record = M.instrument_get(mem, name)
+    decisions = M.decisions_for(mem, symbol=name, limit=20)
+    open_decisions = [d for d in decisions if d["status"] == "open"]
+    closed_decisions = [d for d in decisions if d["status"] != "open"]
+    lessons = M.lessons_for_scope(mem, [f"symbol:{name}"])
+    intentions = [i for i in M.intentions_pending(mem, symbol=name) if i["symbol"] == name]
+
+    budget = M.RECALL_MAX_ITEMS
+    chosen_open = open_decisions[:budget]
+    budget -= len(chosen_open)
+    chosen_lessons = lessons[:max(budget, 0)]
+    budget -= len(chosen_lessons)
+    chosen_intentions = intentions[:max(budget, 0)]
+    budget -= len(chosen_intentions)
+    chosen_closed = closed_decisions[:max(budget, 0)]
+
+    total_available = (len(open_decisions) + len(lessons) + len(intentions)
+                       + len(closed_decisions))
+    shown = chosen_open + chosen_closed
+
+    def as_decision(d):
+        return {"decision_id": d["decision_id"], "opened_at": d["opened_at"],
+                "side": d["side"], "qty": d["qty"], "entry_price": d["entry_price"],
+                "expected": json.loads(d["expected_json"] or "{}"),
+                "status": d["status"], "resolution": d["resolution"],
+                "your_words": d["rationale_llm"]}
+
+    def as_lesson(l):
+        return {"lesson_id": l["lesson_id"], "text": l["text"],
+                "test_kind": l["test_kind"], "status": l["status"],
+                "supports": l["supports"], "contradicts": l["contradicts"],
+                "score": l["score"], "last_observed_at": l["last_observed_at"]}
+
+    M.lesson_mark_used(mem, now, [l["lesson_id"] for l in chosen_lessons])
+    M.recall_log(mem, now, name,
+                 [d["decision_id"] for d in shown]
+                 + [f"lesson:{l['lesson_id']}" for l in chosen_lessons]
+                 + [f"intention:{i['intention_id']}" for i in chosen_intentions])
+
+    item_count = len(shown) + len(chosen_lessons) + len(chosen_intentions)
+    return {
+        "symbol": name,
+        "record": record,
+        "decisions": [as_decision(d) for d in shown],
+        "lessons": [as_lesson(l) for l in chosen_lessons],
+        "intentions": chosen_intentions,
+        "item_count": item_count,
+        "capped": total_available > item_count,
+        "note": ("no record for this name yet" if not record and not shown
+                 else None),
+    }
+
+
+@mcp.tool()
+def lesson_write(scope_key: str, text: str, test_kind: str,
+                 source_decisions: str = None) -> dict:
+    """Write down a conclusion you have reached, so a future you meets it again.
+
+    This is yours to author — nothing else in the system writes a conclusion.
+    What the tool enforces is only that a lesson is EARNED and CHECKABLE:
+
+    - scope_key says where it applies: symbol:<SYM> for one name, setup:<slug>
+      for a recurring situation, venue:<slug> for a market's own behaviour.
+    - test_kind must be one of entry_outcome, stop_behaviour, fill_quality,
+      session_timing, venue_liquidity — pick the one your claim would be checked
+      by. A claim that fits none of them is a journal note, not a lesson.
+    - source_decisions is a comma-separated list of the decision ids this came
+      from (recall gives you them). The gate: cite two settled decisions, or one
+      that FAILED. One observation is an anecdote and is refused, with the reason.
+
+    A new lesson starts as a candidate. As later decisions in the same scope
+    support or contradict it, code folds that evidence in and moves it to
+    tentative, then active — or invalidates it. You never write the counts.
+
+    Returns {created, lesson, reason} — created false means the gate refused it
+    and reason says what is missing.
+    """
+    mem = memory_conn()
+    now = utcnow_iso()
+    cited = [s.strip() for s in (source_decisions or "").replace(";", ",").split(",") if s.strip()]
+    ok, reason = M.lesson_gate_check(mem, scope_key, test_kind, cited)
+    if not ok:
+        return {"created": False, "lesson": None, "reason": reason}
+    lesson = M.lesson_create(mem, now, scope_key, text, test_kind, cited)
+    return {"created": True, "lesson": lesson, "reason": reason}
+
+
+@mcp.tool()
+def intend(text: str, trigger_kind: str, trigger_value: str = None,
+           symbol: str = None, expires_at: str = None) -> dict:
+    """File something you are waiting for, so it comes back to you.
+
+    A claim about the future dies unless something returns it to you at the
+    moment it matters. This is that mechanism.
+
+    trigger_kind is one of:
+      at_time        — trigger_value is a UTC ISO-8601 timestamp
+      price_through  — trigger_value is the price level you are waiting on
+      session_open   — trigger_value is the asset type whose open you want
+
+    It fires at most 3 times and then expires, so nothing you file can nag you
+    forever. expires_at (UTC ISO-8601) retires it regardless.
+
+    Returns {filed, intention}.
+    """
+    mem = memory_conn()
+    now = utcnow_iso()
+    try:
+        intention = M.intention_add(
+            mem, now, text, trigger_kind,
+            trigger={"value": trigger_value} if trigger_value else {},
+            symbol=clean_symbol(symbol), expires_at=expires_at)
+    except ValueError as exc:
+        return {"filed": False, "intention": None, "error": str(exc)}
+    return {"filed": True, "intention": intention}
+
+
+@mcp.tool()
+def intentions_due() -> dict:
+    """What you said you were waiting for, and which of it has come due.
+
+    Read this at reconcile. Time triggers are evaluated here against the clock —
+    anything past its moment comes back marked due, and reading it counts as one
+    of its firings. Price triggers cannot be evaluated without a quote, so they
+    are returned with their level for you to compare against the price you
+    already have in hand; the same goes for a session open.
+
+    Returns {due, waiting} — due are the ones whose moment has arrived, waiting
+    are the rest with their levels.
+    """
+    mem = memory_conn()
+    now = utcnow_iso()
+    M.intention_expire(mem, now, now)
+    due, waiting = [], []
+    for row in M.intentions_pending(mem):
+        trigger = json.loads(row["trigger_json"] or "{}")
+        value = trigger.get("value")
+        if row["trigger_kind"] == "at_time" and value and str(value) <= now:
+            M.intention_fire(mem, now, row["intention_id"])
+            row = M.intention_get(mem, row["intention_id"])
+            due.append(row)
+        else:
+            waiting.append({**row, "trigger_value": value})
+    return {"due": due, "waiting": waiting,
+            "note": ("price_through and session_open triggers are listed under "
+                     "waiting with their level — this server has no quote feed, "
+                     "so you compare them against the price you already read")}
 
 
 def main():

@@ -31,6 +31,7 @@ Real-money trading is possible but deliberately gated behind a fuse — see
 | **3 MCP servers** | `broker` (execution + market data), `scheduler` (clock + blocking waits = the agent's sleep), `journal` (notebook + positions-of-record). Pure infra. |
 | **Dashboard** | A FastAPI backend (`aitrader-api`) + React UI (`trader_ui`) showing account, positions, equity curve, and the agent's own rationale. |
 | **Snapshot timer** | A systemd timer recording a baseline equity snapshot every 15 min. |
+| **Memory** | A `memory.db` beside the journal holding the agent's *settled* record — each past entry with what it expected and how it actually ended, plus the conclusions it drew. A systemd timer folds the broker's fills into it every 15 min, so the record settles whether or not the agent is awake. |
 
 State survives restarts because the **broker is the source of truth** (reconciled
 every wake) and the **journal holds intent**; nothing critical lives only in
@@ -95,7 +96,7 @@ git clone <this repo> aitrader && cd aitrader
 $EDITOR ~/.config/aitrader/settings.toml          # broker + ports
 $EDITOR ~/.config/aitrader/secrets.toml           # broker keys (mode 0600)
 systemctl --user daemon-reload
-systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer
+systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer
 ```
 
 **IBKR backend (`--broker ibkr`).** The installer also sets up the bundled
@@ -106,7 +107,7 @@ paper), enable it **before** the trader, then start the rest:
 
 ```bash
 systemctl --user enable --now ibgateway          # bring the gateway up first
-systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer
+systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer
 ```
 
 See [`gateway/README.md`](gateway/README.md). For non-IBKR brokers
@@ -154,7 +155,7 @@ cd aitrader
 ./install.sh
 $EDITOR ~/.config/aitrader/settings.toml   # broker + ports (defaults 2499/2500 are fine)
 $EDITOR ~/.config/aitrader/secrets.toml     # your broker keys
-systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer
+systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer
 tmux -L aitrader attach                      # watch the live agent (Ctrl-b d to detach)
 ```
 
@@ -217,7 +218,8 @@ Stop the trader at any time: `systemctl --user stop aitrader`.
 systemctl --user status aitrader
 journalctl --user -u aitrader -f                  # agent log
 journalctl --user -u aitrader-snapshot -f         # equity recorder
-systemctl --user list-timers | grep aitrader      # snapshot schedule
+journalctl --user -u aitrader-memory -f           # memory reconciler
+systemctl --user list-timers | grep aitrader      # snapshot + memory schedules
 ```
 
 ## Uninstall
@@ -233,8 +235,8 @@ systemctl --user list-timers | grep aitrader      # snapshot schedule
 install.sh / uninstall.sh   the product front door
 aitrader/                   the package (config, api, brokers, mcp servers, journal)
 ui/                         dashboard SPA + its static server (ui/bin/trader_ui)
-systemd/                    --user units (agent, api, ui, snapshot timer, readiness gate)
-bin/                        launchers + CLIs (snapshot recorder, gateway readiness probe)
+systemd/                    --user units (agent, api, ui, snapshot + memory timers, readiness gate)
+bin/                        launchers + CLIs (snapshot recorder, memory reconciler, gateway readiness probe)
 gateway/                    the bundled IBKR gateway server (IB Gateway/IBC) — only used by broker=ibkr
 prompts/ skills/            the agent's constitution + prose how-to guidance
 docs/                       per-subsystem documentation

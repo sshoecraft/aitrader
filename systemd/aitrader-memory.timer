@@ -1,0 +1,23 @@
+# Timer for aitrader-memory.service — every 15 minutes, 24/7.  USER systemd unit.
+#
+# Persistent=true runs one catch-up after the machine was off/asleep, so an
+# episode that opened and closed during a downtime window still gets reconciled
+# rather than being silently skipped.
+#
+# The cadence is deliberately independent of the agent's wake cadence: the record
+# has to settle whether or not the agent is awake, and a decision that resolves
+# overnight must be settled before the agent next reads it.
+#
+# Install:  ./install.sh  ·  Enable:  systemctl --user enable --now aitrader-memory.timer
+# Check:    systemctl --user list-timers | grep aitrader-memory
+
+[Unit]
+Description=Run the aitrader memory reconciler every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+Unit=aitrader-memory.service
+
+[Install]
+WantedBy=timers.target

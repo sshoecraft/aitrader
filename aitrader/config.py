@@ -26,7 +26,7 @@ The MODEL is NOT here — it's a Claude-session setting in the ccloop run dir's
 .claude/settings.json (the runtime is ccloop, see CLAUDE.md).
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 import getpass
 import os
@@ -74,6 +74,7 @@ DEFAULTS = {
     # explicit path overrides; "" -> derived from data_dir/state_dir/CONFIG_DIR
     "secrets_path": "",
     "journal_db": "",
+    "memory_db": "",
     "prompts_dir": "",
     "run_dir": "",
     # ccloop invocation. criteria + task are the two ccloop positional args (text
@@ -153,6 +154,15 @@ class Settings:
     @property
     def journal_db(self):
         return _expand(self.data.get("journal_db")) or os.path.join(self.state_dir, "journal.db")
+
+    @property
+    def memory_db(self):
+        # The settled-record store (episodes, decisions, lessons, intentions).
+        # Deliberately a SEPARATE file from journal.db: it is rebuildable by
+        # replay from journal.db's transactions, so dropping it never risks the
+        # diary, and the reconciler timer never writes to a database the journal
+        # MCP and the dashboard API hold open.
+        return _expand(self.data.get("memory_db")) or os.path.join(self.state_dir, "memory.db")
 
     @property
     def harness_state(self):

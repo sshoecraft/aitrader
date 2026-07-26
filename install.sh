@@ -412,15 +412,29 @@ fi
 # disables it (the client clamps Math.min(Math.max(0,r),MAX) -> 0). Merged
 # idempotently so existing installs self-heal on re-run and any explicit user
 # value is preserved. See docs/scheduler-mcp.md.
+#
+# CCMEMORY_MCP_SETTLE_SECONDS makes ccmemory's SessionStart hook hold Claude Code
+# before returning, so MCP servers still connecting are registered by the first
+# turn. Without it the first tool call of a session can fail with "No such tool
+# available" for a CORRECT name — the servers simply are not in the tool list
+# yet (memory `mcp-startup-race-no-such-tool-available`). It bites the FAST
+# model hardest: a local model emits its first call in ~1s, while opus spends
+# 10-60s thinking and the servers finish underneath it. The stall applies only
+# to a `startup`/`resume` session (a fresh process), never to compact/clear, and
+# stays well under Claude Code's 60s hook timeout — a hook that times out is
+# killed and takes ccmemory's protocol injection with it.
 python3 - "$RUN_DIR/.claude/settings.json" <<'PY'
 import json, sys
 p = sys.argv[1]
 d = json.load(open(p))
-d.setdefault("env", {}).setdefault("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")
+env = d.setdefault("env", {})
+env.setdefault("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")
+env.setdefault("CCMEMORY_MCP_SETTLE_SECONDS", "12")
 json.dump(d, open(p, "w"), indent=2)
 open(p, "a").write("\n")
 PY
 info "MCP auto-background disabled (CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0)"
+info "MCP settle stall enabled (CCMEMORY_MCP_SETTLE_SECONDS=12)"
 rm -f "$RUN_DIR/.mcp.json"
 info "constitution -> $RUN_DIR/CLAUDE.md"
 
@@ -535,11 +549,12 @@ mkdir -p "$SVC_DIR"
 install -m 644 systemd/aitrader.service systemd/aitrader-api.service \
   systemd/aitrader-ui.service systemd/ibgateway-ready.service \
   systemd/aitrader-snapshot.service systemd/aitrader-snapshot.timer \
+  systemd/aitrader-memory.service systemd/aitrader-memory.timer \
   systemd/aitrader-report@.service \
   systemd/aitrader-report@daily.timer systemd/aitrader-report@weekly.timer \
   systemd/aitrader-report@monthly.timer systemd/aitrader-report@yearly.timer "$SVC_DIR"/
 systemctl --user daemon-reload 2>/dev/null || echo "  (systemctl --user unavailable here; units copied)"
-info "installed aitrader{,-api,-ui}.service, ibgateway-ready.service, snapshot timer, report@{daily,weekly,monthly,yearly} timers"
+info "installed aitrader{,-api,-ui}.service, ibgateway-ready.service, snapshot + memory timers, report@{daily,weekly,monthly,yearly} timers"
 
 # ── IBKR gateway (bundled subdir; only for broker=ibkr) ──────────────────────
 # The gateway is its own self-contained, idempotent installer (downloads IB
@@ -561,7 +576,7 @@ if [ "$BROKER" = "ibkr" ] && [ "$NO_GATEWAY" -eq 0 ]; then
   fi
 fi
 
-ENABLE="systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer"
+ENABLE="systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer"
 if [ "$NO_SERVICES" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
   step "Enable services"
   if [ "$BROKER" = "ibkr" ]; then
@@ -582,7 +597,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
   NEXT — edit your two files, then start:
     1. $SETTINGS        # broker + ports (defaults 2499/2500 are fine)
     2. $SECRETS         # your broker keys
-    3. systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer
+    3. systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer
 EOF
 fi
 cat <<EOF

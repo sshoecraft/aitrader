@@ -2,6 +2,1046 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.56.2] — 2026-07-26 — packaging: the memory timer reaches a fresh clone (README + uninstall)
+
+### Why
+1.56.0 wired the new units into `install.sh` and the Makefile but not into the
+two surfaces a stranger actually meets: the README they follow, and the
+uninstaller they trust to leave nothing behind. A clone-and-install user would
+have had a memory timer nobody told them to enable, and `./uninstall.sh` would
+have left `aitrader-memory.service` and `.timer` on disk **still enabled**.
+
+### Changed — `README.md`
+- New **Memory** row in the component table.
+- `aitrader-memory.timer` added to all three `systemctl --user enable --now`
+  lines (quick start, IBKR path, and the manual-install section).
+- `journalctl --user -u aitrader-memory -f` in the ops/logs block.
+- Layout section names the memory timer and reconciler.
+
+### Changed — `uninstall.sh`
+- `aitrader-memory.service` / `.timer` added to `UNITS`, so they are disabled and
+  removed like every other unit.
+- `aitrader-memory` added to the CLI removal list.
+- `--purge` banner now says it deletes `journal.db + memory.db`, not just the
+  journal.
+
+### Verified for a fresh clone
+- Every unit in `systemd/` is now covered by `install.sh`, `uninstall.sh` and the
+  Makefile, with the two enableable timers named in the README — parity with the
+  snapshot timer.
+- **The reconciler survives day one**: run against a newly created, empty
+  `journal.db` it exits 0 and reports `0 symbols · 0 fills · 0 episodes`, rather
+  than erroring on a database with nothing in it.
+
+### Also fixed — the five report units had the same defect
+`aitrader-report@.service` and its four instance timers were installed by
+`install.sh` and the Makefile but **absent from `uninstall.sh`'s `UNITS`**, so an
+uninstall left all five behind and still enabled. Pre-existing, found by the
+coverage audit, fixed in the same pass on the owner's say-so.
+
+`aitrader-report@.service` is a systemd TEMPLATE — it cannot be disabled (only
+its instances can), so the `disable --now` fails harmlessly for it while the `rm`
+still removes the file. Noted in a comment above `UNITS` so the next person does
+not "fix" the apparent error.
+
+**Audit now clean: all 13 units in `systemd/` are covered by `install.sh`,
+`uninstall.sh` and the Makefile — zero gaps.** That check is worth re-running
+whenever a unit is added; it is what caught both of these.
+
+## [1.56.1] — 2026-07-26 — seed `CCMEMORY_MCP_SETTLE_SECONDS=12` so the first tool call of a session stops missing
+
+### Why
+The first call of an atrader session keeps failing with "No such tool available"
+for a CORRECT tool name — the MCP servers are still connecting, so their tools
+are not in the model's tool list yet
+(`mcp-startup-race-no-such-tool-available`). Live example this session:
+`mcp__ccmemory__memory_list` missing on the first turn, self-recovering later.
+
+It bites the FAST model hardest, which is why itrader has never shown it: opus
+spends 10–60 s thinking before its first tool call and the servers finish
+underneath it, while the local model emits a call in about a second and loses
+the race. Same race on both nodes; only one is quick enough to lose.
+
+ccenv now supports an opt-in SessionStart stall
+(`CCMEMORY_MCP_SETTLE_SECONDS`), which is the only lever available: no hook can
+*gate* on MCP status — SessionStart completes before the init event that reports
+`mcp_servers`, and there is no post-connect hook phase — so wall-clock is it.
+
+### Changed — `install.sh`, `Makefile` (`run-dir`)
+Both run-dir seeders now `setdefault` `CCMEMORY_MCP_SETTLE_SECONDS=12` alongside
+the existing `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` in
+`<run dir>/.claude/settings.json`. `setdefault`, so an operator's own value is
+never overwritten and existing installs self-heal on re-run.
+
+12 s sits well under Claude Code's 60 s hook timeout — a hook that times out is
+killed and takes ccmemory's protocol injection with it. The stall applies only
+to a `startup`/`resume` session (a fresh process with servers still connecting);
+`compact` and `clear` reuse a live process and never stall.
+
+## [1.56.0] — 2026-07-26 — memory: the agent gets a settled record, so a claim can turn out to be wrong
+
+### Why
+Thirty-plus sessions produced no forward thinking because nothing in the stack
+could hold a belief that later failed. Measured on the live nodes:
+
+| | atrader | itrader |
+|---|---|---|
+| journal corpus | 569 KB / 432 entries | 2.5 MB / 645 entries |
+| entries asserting a thesis or expectation | 217 | 389 |
+| entries recording one was **wrong** | **11** | **35** |
+| `positions_of_record` rows | 4 (73 symbols traded) | 25 |
+
+The agents search the journal constantly — that is the problem, not its absence.
+Step 6 requires reproducing every artifact in full, so each cycle restates the
+last cycle's thesis and one belief becomes dozens of documents. XRP appears in
+**61 atrader entries** restating "very strong momentum" while the position ran
+5,270 → 25,226 units and then red. A search returns twenty hits that agree
+*because they are copies of each other*. The store cannot distinguish **"I
+believed X five times" from "X was true five times"** — which is exactly the
+poisoning of new decisions by old entries that the owner observed.
+
+ccprospect was the only component that ever settled a forward claim (60
+contracts, 14 hit / 9 miss) and it was deleted in 1.54.0 in favour of a design
+that had not been built. This builds it.
+
+### Added — `aitrader/memory_db.py` 0.1.0, `aitrader/memory_reconcile.py` 0.1.0
+A `memory.db` beside `journal.db` (`settings.memory_db`), rebuildable by replay
+from the fills ledger — a separate file so dropping it never risks the diary and
+the reconciler never writes a database the journal MCP and API hold open.
+Ported from `/src/wowbot/docs/memory.md` Layers 2–5: entity-keyed upserted
+stores, `scope_key` retrieval, evidence rows instead of a mutable confidence
+number, invalidate-don't-delete, hard injection caps.
+
+- **episodes** — round trips replayed from signed fills; the unit
+  `positions_of_record` cannot express, being PK'd on symbol and upserted.
+- **decisions** — one per episode-opening entry with a **code-derived** `expected`
+  block. The agent's `WRONG-IF:` / `WORTH:` prose is joined when present as an
+  *enrichment, never a dependency*: 5 rows across both nodes carry those tags, so
+  a design needing them would score nothing.
+- **decision_evidence** — one row per fill that bore on a decision.
+- **lessons + lesson_evidence** — the ONLY model-authored table, behind a
+  code-enforced creation gate, `score = supports − 2×contradicts`, lifecycle
+  candidate → tentative → active → retired|invalidated.
+- **intentions** — forward claims with a trigger and `max_fires=3`.
+- **recalls** — injection ledger: what was in context when it did that.
+
+Staleness is **time + re-verification only** (retire at 14 days unobserved,
+re-verify at 10 uses / 7 days). wowbot retires on a server epoch and level bands;
+markets have neither, and a regime term computed in code would be an opinion
+living exactly where §2 forbids one.
+
+§2 line held throughout: code counts, folds, retires and surfaces. A decision's
+terminal status names **which observable ended it** — `failed` = the agent's own
+invalidation fired, `succeeded` = closed in profit with the stop untouched,
+`abandoned` = exited before invalidation — never whether the idea had merit.
+Nothing here ranks an instrument or can refuse an order.
+
+### Added — `bin/aitrader-memory` + `systemd/aitrader-memory.{service,timer}`
+Oneshot every 15 min, `Persistent=true`, modelled on the snapshot recorder.
+**Outside the agent loop on purpose**: the record must settle whether or not the
+agent wakes, and must be something the model cannot skip or malform. It reads
+`journal.db` read-only, touches no broker, needs no client id.
+
+### Added — `aitrader/mcp/journal_server.py` (0.2.2 → 0.3.0)
+`recall(symbol)` — counters, past decisions with expectation and verdict, scoped
+lessons with their support/contradiction counts, live intentions. Capped at 8
+items. This is what replaces a journal search that returns twenty copies of one
+opinion. Plus `lesson_write`, `intend`, `intentions_due`.
+
+### Changed — `prompts/constitution.md` (39,302 → 39,976 characters)
+Four hooks, each its own step obligation with a written artifact
+(`constitution-enforce-via-step-not-column` — a buried mention gets ignored):
+step 1 reads `intentions_due()`; **step 4(e) calls `recall(symbol)` beside the
+`transactions_read` it already mandates** (the cheapest hook in the loop — that
+step already fires per-symbol before any entry); step 6 may file one
+`lesson_write`; step 7 files an `intend` before waiting.
+
+Paid for by cutting two restatements, with owner sign-off: the retry-burst rule
+stated twice near-verbatim (the copy in Placing an Order step 3 survives), and
+the "stop 386 (pending cancel)" anecdote whose rule is stated in full immediately
+above it. Backup `constitution.md.backup-20260726-prememory`; reviewed by
+gpt-5.6-sol. **24 characters remain under the 40,000 ceiling** — the next
+addition requires a real cut, not a trim.
+
+### Verification — real ledgers, both nodes, no mocks
+Rebuilt against copies of atrader's and itrader's live journals:
+
+| | atrader | itrader |
+|---|---|---|
+| fills → episodes | 735 → 130 (7 open, 28 dust-closed) | 93 → 29 (1 open) |
+| decisions settled | 123 | 28 |
+| succeeded / failed / abandoned | 29 / 53 / 41 | 4 / 7 / 17 |
+
+**151 settled decisions**, against 46 journal entries across both nodes that even
+mentioned a claim being wrong. Reruns are byte-identical in row counts
+(idempotent). XRP now reads: `episodes 3 · wins 0 · losses 3 · stopped_out 2 ·
+unfilled_orders 5 · realized −1373.19`, with three decision verdicts — one line
+against 61 journal entries.
+
+Four defects found by testing rather than by reading:
+- **`transactions.reason` is not a label.** It holds the sync's factual exit label
+  *or* the agent's free prose. A substring match for `stop` read *"EXIT on
+  falsified mechanism, NOT on the stop"* as a stop-out and recorded the exact
+  opposite — **26 of itrader's 29 episodes misclassified**. Now matched exactly
+  against `STOP_LABELS` plus the structural `sl_` / `_sl` order-ref check.
+- **Dust closes crypto positions.** Fees come out of the asset, so exact-zero
+  would leave every crypto episode open forever; `DUST_FRACTION = 0.01` of the
+  episode's own peak counts as flat, and dust closures are counted and reported
+  (28 of 130) rather than silently folded in.
+- **A settled decision appears in EVERY later recall**, so "file a lesson when
+  recall shows a settled decision" would fire every cycle forever (gpt-5.6-sol).
+  Fixed in the GATE, not the prompt: a second lesson citing exactly the same
+  decisions on the same scope is refused.
+- **The same held-off condition qualifies every cycle**, flooding duplicate
+  intentions that each get their own 3 fires. `intention_add` now returns the
+  identical live row instead of duplicating.
+
+### Not done here
+Deploy (owner-run). Dispatch-time expectation capture — writing the invalidation
+when the order is placed rather than reconstructing it from the stop that fired —
+is deliberately out so V1 touches no order path; the reconciler version works on
+all of history, which a dispatch hook never could. **The `Makefile`'s unit list
+still needs `aitrader-memory.{service,timer}` adding** — not edited here, per the
+standing rule that the Makefile is never touched unbidden.
+
+## [1.55.2] — 2026-07-26 — the crypto bracket's take-profit notice told the agent to do something the broker rejects; the stop leg was untagged
+
+### Why
+First production use of the fixed call, on atrader — `AAVE/USD`, 200 units, entry
+filled at 96.57, protective stop on at 95. The wash-trade problem is solved: the
+stop attached with no rejection, which is what the whole 1.55.0 change was for.
+Two things the live output showed that the tests did not.
+
+**1. The take-profit notice was unactionable.** It ended "place it yourself if
+you want one." Checked against the broker a minute later:
+
+```
+AAVE/USD  qty 199.759999999  qty_available 0
+sell stop_limit 199.759999999 @ 95 / 94.525  status new
+```
+
+`qty_available` is **0** — the resting stop holds every unit. A take-profit is
+not merely inadvisable, it is REJECTED for insufficient quantity until the stop
+gives units back. The tool invited the agent to attempt something the venue
+refuses, which is the same false-success family as everything else this incident
+surfaced.
+
+**2. The stop leg carried no `client_tag`.** It came back with a broker UUID in
+`order_ref` (`62c5f704…`), not a tag derived from the entry's `buy_aave_1`, so
+the protective order cannot be joined to the intent that created it. That is one
+mechanism behind the ledger's join rate: on atrader only **112 of 724** fills
+have an `order_ref` matching a recorded `client_tag`.
+
+### Changed — `aitrader/brokers/alpaca.py` (0.7.0 → 0.7.1)
+- **The take-profit notice now states the constraint and the procedure**: the
+  stop holds the full position, `qty_available` is 0, so any target is rejected
+  as things stand; to take profit on part of it, `modify_order` the stop DOWN to
+  the qty you want left protected, then place a limit for exactly the units that
+  frees — and reducing the stop leaves that slice unprotected. The notice names
+  the stop's order id so the agent has the argument in hand. It does NOT choose
+  how much to free: that is a sizing decision and stays with the caller.
+- **Separate notice when no stop is resting** — units are free in that case, and
+  the old text's premise (a stop contending for the same units) is simply false.
+  It now says to place the protective stop first.
+- **The stop leg is tagged** `f"{client_tag}_sl"`, with the retry using `_sl2` —
+  a `client_order_id` the broker has already seen is rejected as a duplicate.
+
+### Correction to 1.55.0's verification
+"The stop attached 184 ms after the entry filled" is true of that test and not of
+the call in general. That entry was priced marketable and filled instantly. Here
+the limit rested ~85 s before filling and the stop went on ~2 s later — the gap
+is bounded by `wait_for_fill`'s **poll interval**, not by 184 ms. The claim that
+generalizes is that no wash-trade rejection occurs, which both runs show.
+
+## [1.55.1] — 2026-07-26 — the constitution finally points at `place_bracket_order` for a crypto entry
+
+### Why
+The wash-trade rejection has had a working answer in this codebase the whole
+time; the agent was never told. `place_bracket_order` appeared in the prompt
+exactly once — a bare signature in the parameter list, no guidance — while the
+Stop/protection section taught entry-then-stop, which is the ordering the venue
+refuses on crypto. A model that reached for the bracket call was using general
+trading knowledge, not this prompt. Both of its paths are now live-verified
+(1.55.0), so the prompt can point at it without recommending an unproven branch.
+
+### Changed — `prompts/constitution.md` (38,574 → 39,302 characters)
+One bullet added to **Stop / protection mechanics**, beside the existing crypto
+bullet: a new crypto position from flat goes through `place_bracket_order`
+(`limit_price` = entry, `stop_loss` = stop), which places the entry, waits for
+the fill, THEN places the stop. It also states the three things the agent must
+not get wrong about the call: crypto has no take-profit leg (`take_profit` comes
+back reported NOT placed), the call blocks up to 300 s and returns a `notice`
+instead of raising — **wait for it, do not retry** — and `stop_order_id: null`
+after a filled entry means NAKED.
+
+Reviewed per `[[constitution-edit-protocol]]` (backup
+`constitution.md.backup-20260726-prebracket`, review by gpt-5.6-sol). Two fixes
+came out of that review and one out of checking its draft against the source:
+- **Scoped to "a new position from flat."** The first draft read as though any
+  crypto stop conflicts with any working order, which would have discouraged
+  adding a stop to an already-open position.
+- **"Wait for it, do not retry"** made explicit. A 300-second blocking call is
+  otherwise indistinguishable from a hang to an agent whose failure mode on this
+  exact call was a six-order retry burst.
+- **`entry_filled: false` does NOT mean nothing is resting.** Both the draft and
+  the reviewer's replacement asserted "no order remains"; the code has a branch
+  where the cancel itself fails and the entry stays WORKING (`entry_cancelled:
+  false`). The bullet now sends the agent to the `notice` for that case rather
+  than promising a clean slate.
+
+Headroom against the hard 40,000-CHARACTER ceiling
+(`[[constitution-40k-char-limit]]`, `wc -m` not `wc -c`) is now **698
+characters**. The next addition to this prompt almost certainly has to remove
+something.
+
+### Not done here
+Deploy. The constitution is a build-time artifact — `make const` / install is the
+owner's to run.
+
+## [1.55.0] — 2026-07-25 — `place_bracket_order` stops lying on crypto: honored `limit_price`, reported-not-placed `take_profit`, no exception on a no-fill
+
+### Why
+The wash-trade rejection that left a WIF position unprotectable all day
+(`code 40310000, "potential wash trade detected. use complex orders"`, three
+times) already has a correct answer in this codebase: `place_bracket_order`
+sequences the legs — entry, wait for the fill, THEN the stop — so a resting stop
+never coexists with its own working entry. The agent has never been pointed at
+it, and the constitution mentions it once, in a bare signature list.
+
+But before pointing anything at it, the crypto path had to stop lying. Parameter
+usage inside `_place_crypto_bracket` was:
+
+```
+take_profit        referenced 1x   <- the signature line, and nowhere else
+limit_price        referenced 1x   <- the signature line, and nowhere else
+stop_loss          referenced 4x
+```
+
+A caller passing `take_profit=0.17` believed it had a resting target. It had
+none. A caller passing `limit_price=0.1582` believed it was entering on a limit
+and got a **market** order — on a venue thin enough that $5k orders failed to
+clear all day. That is the same defect class as everything else this incident
+surfaced: code reporting success for something that did not happen.
+
+### Changed — `aitrader/brokers/alpaca.py` (0.6.1 → 0.7.0)
+- **`limit_price` is honored.** Present → `place_limit_order` for the entry;
+  absent → market, as before. No more silent market entries.
+- **`take_profit` is reported, not silently dropped.** It still isn't placed —
+  crypto has no native OCO here, so a second full-size resting exit contends
+  with the protective stop for the same units, and the stop is the leg that has
+  to survive. The requested target now comes back in `notice` as NOT placed.
+- **No exception on a non-fill.** `raise RuntimeError(...)` became a structured
+  return: `entry_filled: false`, `entry_cancelled: true|false`, `stop_order_id:
+  null`, plus a `notice`. A raised error reads to this agent as a tool failure
+  and invites a retry burst — six of those happened today. If the cancel ITSELF
+  fails, the notice says the entry is still working and must be cancelled by
+  hand, instead of the old code swallowing it in `except: pass`.
+- **Every leg's fate is in the return:** `entry_order_id`, `entry_type`,
+  `entry_filled`, `stop_order_id`, `stop_qty`, `take_profit_order_id`.
+  `stop_order_id: null` on a filled entry means NAKED and the notice says so —
+  previously a failed stop was swallowed and only an absent id hinted at it.
+- **Protective side is computed, not hardcoded.** Was always `"sell"`; a short
+  entry now gets a `buy` stop.
+- **Crypto rounding bug fixed in the same path** (found by the control-flow test,
+  not by reading): the stop's limit used `pround(x, 2)`. On a $0.153 pair that
+  turns 0.152235 into **0.15** — a 2% gap below the trigger — and a sub-penny
+  coin's into **0.00**. Now `round_price(..., symbol)` (8dp crypto, 2dp stock).
+  Same 2-decimal crypto rounding as `[[modify-order-crypto-rounding-churn]]`,
+  still living in this function.
+- The STOCK path is unchanged: Alpaca's native OCO bracket already places all
+  three legs and honors both prices.
+
+### Changed — `aitrader/mcp/broker_server.py` (0.11.1 → 0.12.0)
+`place_bracket_order`'s docstring now states when to reach for it (a venue that
+refuses a resting stop while your entry works), that crypto places two legs not
+three, that it does not raise on a no-fill, and that `stop_order_id: null` after
+a filled entry means the position is naked.
+
+### Verification
+Control-flow test against the real function source (extracted and exec'd; the
+alpaca SDK isn't installed on the build box), broker methods stubbed to record
+call order — no market data involved, nothing touching a broker. Five paths:
+limit entry → fill → stop placed with the TP reported unplaced; no `limit_price`
+→ market entry → no fill → cancelled with `entry_filled: false`; fill with the
+stop rejected on both attempts → `stop_order_id: null` + UNPROTECTED notice; no
+fill where the cancel also fails → `entry_cancelled: false` + "still working"
+notice; short entry → `buy` stop with the limit above the trigger. Both modules
+byte-compile. Method note: the crypto rounding bug above was found BY this test,
+not by reading the diff — extract the source, exec it with its helpers, stub the
+broker methods to record call order. Signatures of every method it calls were
+then checked against the real definitions, since hand-written stubs will happily
+pass while production throws `TypeError`.
+
+**LIVE-VERIFIED on the fill path**, 2026-07-26 03:33 UTC, BTC/USD paper, driver
+0.7.0 loaded from `/src` via `PYTHONPATH` (not the installed package):
+
+```
+03:33:03.574  buy  0.001      limit       -> FILLED 0.001     @ 64539.23   TEST_bracket_260726
+03:33:03.758  sell 0.0009978  stop_limit  -> resting `new` at the broker
+03:33:25.654  sell 0.0009978  market      -> FILLED 0.0009978 @ 64478.218  (unwind)
+```
+
+What that settles, as observation rather than inference:
+- `entry_type: "limit"` — the entry honored `limit_price` instead of silently
+  becoming a market order.
+- **The stop attached 184 ms after the entry filled, with NO wash-trade
+  rejection.** That is the whole reason to prefer this call over entry-then-stop,
+  and it is now measured.
+- `stop_qty: 0.0009978`, not the requested `0.001` — the crypto fee came out of
+  the asset and the code stopped the REAL position qty. Had it used the requested
+  figure the stop would have been rejected for insufficient quantity, so that
+  `get_position` adjustment is load-bearing, not decoration.
+- `take_profit_order_id: null` plus the notice naming why.
+
+BTC was chosen over AVAX (already held — a second stop would contend for the same
+units) and over WIF (does not fill, so only the timeout branch would run). Test
+position fully unwound: stop cancelled, position closed, ~6 cents realized on a
+22-second hold. Account left as found.
+
+**LIVE-VERIFIED on the timeout branch**, 2026-07-26 13:27:54 UTC, BTC/USD paper,
+same driver 0.7.0 from `/src`. BTC last was 64,415.59; the entry went in as a
+`buy 0.001 @ 57,974.03` limit — 10% under the market, so it could not fill —
+with `stop_loss=56,685.72` and `take_profit=67,636.37` both requested:
+
+```
+13:27:54.855  buy 0.001 limit 57974.03  -> rested `new`, filled_qty 0
+13:32:55.426  call returns, elapsed 300.6s
+              status `canceled` at the broker, filled_qty 0, order_ref TEST_timeout_260726
+```
+
+```json
+{"entry_filled": false, "entry_cancelled": true,
+ "stop_order_id": null, "take_profit_order_id": null,
+ "notice": "entry did not fill within 300s and was cancelled — no position
+            was opened and no stop was placed"}
+```
+
+What that settles, as observation:
+- The wait is the real 300s and it returns on its own — 300.6 s wall clock, no
+  hang, no exception. The agent gets a value back, not a tool failure.
+- The entry was **actually cancelled at the broker**, not merely reported so:
+  terminal status `canceled`, and open orders came back empty afterwards.
+- **No position and no orphan.** Positions empty before and after; nothing
+  resting. `stop_order_id: null` here means no stop was needed, and the notice
+  says exactly that rather than leaving the caller to infer it.
+- The requested `take_profit` did not sneak in on the no-fill path either.
+
+Field note for anyone verifying this again: `normalize_order` carries neither
+`canceled_at` nor `updated_at`, so the *moment* of the cancel is not observable
+through the normalized dict — both read `None` on an order the broker has plainly
+cancelled. The evidence for the ordering is the 300.6 s elapsed plus the terminal
+status, not a timestamp on the order.
+
+Design note that stands regardless: cleanup lives INSIDE the 300-second blocking
+call, so any interruption strands the entry. That is not theoretical — the first
+attempt at this run was interrupted mid-`wait_for_fill`, killing the process
+before its own cancel step and leaving a 500-unit WIF limit resting orphaned for
+~3 minutes (`filled_qty: 0`, cancelled by hand, no position created). A caller
+that dies mid-wait leaves a working order and no record of it.
+
+### Not done here
+The constitution change pointing the agent at this call — landed separately in
+1.55.1, once both paths were live-proven.
+
+## [1.54.3] — 2026-07-25 — GATE: a TAKEN must write its order size against the name's traded dollars
+
+### Why
+The agent took a position in a market that could not fill it, and wrote the
+disqualifying number in the same row:
+
+```
+| candidate | this cycle: %move · $notional | outranks cash? | action |
+| WIF/USD   | 6.84% · $3,657.76            | Yes            | TAKEN (buy · 32000) |
+```
+
+`$3,657.76` is WIF/USD's ENTIRE day of dollar volume on the broker's own crypto
+venue. The order was ~$4,960 — 1.4× everything that traded there all day. Six WIF
+orders across 2026-07-25 (82,758 / 40,676 / 32,000 units, market and limit) produced
+**zero fills**; they rested at `new` while the journal booked the name at ~18.3% of
+equity "assuming WIF fills" and reported a protective stop as "planned" that the
+broker had rejected three times as a wash trade.
+
+Why WIF keeps surfacing: step 3 ranks by percent move, and on this venue the biggest
+percent movers are the thinnest pairs — a $0.15 token needs almost no flow to print
+6.8%. The floors the agent chose (`min_price=0.01`, `min_volume=1`) satisfy (c)'s
+"at least one greater than 0" while filtering nothing; the floorless top 3 that cycle
+was `SHIB/USDT 18.38% $nan, SHIB/USDC 18.28% $nan, SHIB/USD 17.09%`.
+
+The GATE did its job — it forced a decision instead of a shrug, and it already
+carried a `$notional` column. What it never required was comparing the ORDER's size
+to that number. Both figures were in the agent's hand, one cell apart.
+
+### Changed — `prompts/constitution.md` (37,286 → 38,574 characters)
+- **Action column header** now reads `TAKEN (side · size · order $ vs reported
+  traded $ [current|prev · venue|consolidated])`.
+- **New 4(c) bullet, "Every TAKEN writes its order notional against the reported
+  traded notional."** Order notional is computed by the agent (limit: |size| ×
+  limit price; market: |size| × decision price, labeled `est.`) and set beside the
+  survey row's traded figure with an explicit source label.
+- **SURFACE, never GATE.** No ratio, threshold, or pass/fail level is stated: "This
+  annotation sets no pass/fail level and decides nothing by itself; what it means
+  for your action or your size is your judgment." Same pattern as
+  `[[transactions-ledger-surface-not-gate]]` and the passed-before hesitation column.
+
+### Review (per `[[constitution-edit-protocol]]`)
+Backup at `prompts/constitution.md.backup-20260725-pregate`. Reviewed by **ask_gpt
+(gpt-5.6-sol)**, which returned "do not ship unchanged." All findings incorporated:
+
+- **BLOCKING — latent NOT-DONE deadlock.** The draft required both notionals with no
+  terminal case for a name where `$notional` AND `prev_notional` are blank or
+  non-numeric: the row must be TAKEN or blocked, a TAKEN must carry the figures, and
+  neither figure exists → unreachable without fabricating one. **Not hypothetical** —
+  the same cycle's own survey printed `$nan` for two SHIB pairs. Resolved with an
+  explicit terminal state, `traded: not reported`, plus "you never invent a figure to
+  fill this cell." A name the tape reports nothing for is itself the loud signal.
+- **"never a limit that blocks" drifted toward TAKE.** Read literally it forbade the
+  agent from treating liquidity as disqualifying — a nudge in the opposite direction.
+  Replaced with the neutral "sets no pass/fail level and decides nothing by itself."
+- **State-discrimination ambiguity.** A TAKEN cell now holds several numbers and a
+  weak model could read one as the blocking NUMBER. Added: the figures after TAKEN
+  are annotations, not the blocking NUMBER, and a row's state is set by whether its
+  cell begins with TAKEN.
+- **Order notional was not actually "in front of you"** — size may be in units.
+  Its computation is now defined mechanically, with market orders labeled `est.`
+  since no exact pre-fill dollar amount exists.
+- **Source semantics.** For crypto the figure is the broker's OWN venue (literally
+  the book that must fill you); for stocks it is the consolidated tape (not the
+  execution destination). The prompt no longer calls either one "the tape" generically.
+- **Literal-copy risk.** The worked example `$4,960 order vs $3,658 traded` was
+  removed from the prompt text — this model copies salient concrete values.
+- **"daily bar has not rolled yet"** replaced with a test on the field itself
+  (blank or non-numeric), which is unambiguous.
+- Kept inside the action cell rather than adding a 6th column: a weak model shifts
+  cells and detaches the comparison from the action.
+
+### Known, not fixed here
+The review flagged a second independent defect in the same incident: unfilled orders
+were booked as positions in the journal, and `orders_of_record` rows stay `intended`
+with a NULL `broker_order_id` even after the broker accepts them. A position record
+should update from confirmed fills, never from a GATE `TAKEN`. That is mechanical and
+opinion-free — infrastructure work, not a prompt change.
+
+### Not deployed
+Source only. Deploy is owner-run per `[[deploys-are-owner-run]]`.
+
+## [1.54.2] — 2026-07-25 — step 3 SURVEY: "RANK IT YOURSELF" invited the agent to reimplement `rank_instruments` in pandas
+
+### Why
+In one session the agent called `rank_instruments` **zero times**. Instead it went
+to bash+pandas and tried to rebuild the floored multi-lens cut by hand — literally
+constructing a `lenses` dict and computing `Unique Movers` — and burned six
+consecutive failed shell invocations on quoting (`python3 -c` with embedded
+newlines inside strings), two `Write` calls whose emitted arguments were missing
+the required `file_path`, and a heredoc that died on the same newline problem.
+
+The tool it was reimplementing returns all of that in one call, `unique_movers`
+included.
+
+Third instance of the same family as `[[journal-write-step6-never-named-tool]]`
+(1.49.3) and step 7 (1.54.1), with a twist: here the step DID name the tool. What
+it also did was head the bullet **"RANK IT YOURSELF"** and, in the same paragraph,
+offer the sandbox "for any compound cut." To a weak local model "yourself" reads
+as *implement the ranking yourself*, and the adjacent script permission makes that
+reading actionable. The completion condition made it worse by binding to the
+presence of an *artifact* rather than to a successful call — and a script can
+manufacture an artifact named `unique_movers`, which is exactly what happened.
+
+### Changed — `prompts/constitution.md` (36,193 → 37,286 characters)
+- **(b) heading: "RANK IT YOURSELF" → "YOU CHOOSE WHAT TO RANK BY; THE TOOL DOES
+  THE SORTING."** The verb was assigning execution to the agent; the new heading
+  assigns *choice* to the agent and *execution* to the tool, which is the §2
+  boundary stated as a sentence. Choosing the metric IS the authority.
+- **(b) and (c) now show the real call form** — `rank_instruments(asset_type=...,
+  by=..., direction=..., n=3)` and the floored variant with `lenses=` — instead of
+  naming the tool in prose. `by=<one of the columns below>` rather than a concrete
+  example, since naming a specific metric would itself be a nudge.
+- **Non-substitution, scoped to the required fields only:** "Those three names come
+  from the tool's returned result — a script cannot produce, reconstruct, or stand
+  in for them, and describing a ranking in your response does not execute it," and
+  in (c) the `unique_movers` count "**the call returned — never one you counted
+  yourself**." Not applied to the whole row: the path and count come from step 0,
+  and supplemental columns stay legal.
+- **(c) failure condition rebound from artifact to call:** "A type with no
+  successful floored call, or whose cell holds numbers that call did not return."
+- **New `COUNT YOUR CALLS` invariant:** T = open types whose snapshot returned a
+  `path`; step 3 takes exactly 2×T successful `rank_instruments` calls, one
+  floorless and one floored per type, finishing one type before starting the next.
+  A mechanically checkable completion count, same idea as adding `unique_movers`
+  in 1.49.1 to make GATE row counts checkable.
+- **Sandbox permission moved out of (b)** to after the table, gated: "Only AFTER
+  both required calls for a type have returned is the CSV on disk yours… That
+  analysis is supplemental — it can add evidence or columns, never replace either
+  required call or the numbers they returned." The grant is still affirmative;
+  unlimited compound analysis remains available.
+- **(a) reworded from a state assertion to a procedure statement** — "THE TAPE IS
+  ALREADY PULLED" → "SNAPSHOTS ARE STEP 0'S OUTPUT; RANKING IS STEP 3'S" — because
+  local models re-read the prompt mid-cycle and treat present-tense claims as
+  current fact, so a finished step 3 could re-trigger itself. The single-type
+  refresh path is explicitly preserved.
+
+### Review (per `[[constitution-edit-protocol]]`)
+Backup at `prompts/constitution.md.backup-20260725-presurvey`. Two reviews, both
+incorporated:
+
+- **ask_gpt (gpt-5.6-sol)** on the diagnosis and approach. Identified the heading —
+  not the adjacency — as the primary cause; rejected the first draft's "every
+  number in this row" as over-broad (it collides with step 0's path/count and with
+  legitimate supplemental columns); flagged that (c) bound failure to an artifact a
+  script can fake; proposed the 2×T invariant and the type-by-type ordering.
+- **ask_fable (claude-fable-5)** on the final drafted text, asked the protocol's
+  neutrality question. Verdict: approve the structure, **do not ship** until two
+  BLOCKING defects were fixed, both created by the new count rule interacting with
+  rules it never referenced:
+  1. **2×T vs the error path.** (a) says an errored type gets its error pasted and
+     you move on — so with any errored snapshot 2×T is unreachable, and a literal
+     model either retry-loops the dead type or declares finished work NOT DONE.
+     Fixed by defining T inline as types whose snapshot returned a `path`.
+  2. **"successful" vs zero rows.** (c)'s "zero rows is not a failure" sits
+     paragraphs from the count rule; a weak model won't link them and will grind
+     floors downward retrying. Fixed by defining it where the count rule lives: a
+     call that RETURNS is successful, even with zero rows.
+
+  On neutrality it found no new nudge: the judgment slots stay explicitly the
+  agent's, and the new prohibitions are anti-fabrication mechanics, not trade
+  direction. Residual drift it noted is inherited, not introduced — "movers" as
+  vocabulary privileges momentum metrics over the rest of the menu when the agent
+  may have sorted by `day_notional`. Deliberately deferred: renaming it ripples
+  into the table header, the closing paragraph, and the tool's own
+  `unique_movers` field name.
+
+### Not deployed
+Source only. `install -m 644` into each run dir plus a relay/restart is owner-run
+per `[[deploys-are-owner-run]]`.
+
+## [1.54.1] — 2026-07-25 — step 7 WAKE names its tool: the sleep step never told the model to CALL anything
+
+### Why
+atrader stopped sleeping. Not because anything interrupted a wait — the one wait
+that was actually called ran `900.000222s` in place with `condition_met`. Because
+the model reached step 7, wrote
+
+```
+# 7 · WAKE
+I'll wait 15 minutes.
+```
+
+as a 1,735-token text turn with `stop_reason: end_turn` and **no `tool_use` block**,
+and the ccloop Stop hook then nudged it back to step 0. Ten nudges in the four
+minutes from 16:47 to 16:51.
+
+The rate, measured across all four of today's sessions (wait CALLED vs wake
+announced with no call):
+
+| session | called | announced only | success |
+|---|---|---|---|
+| `31da230e` 09:39 | 17 | 22 | 44% |
+| `f3bc0c01` 11:54 | 9 | 14 | 39% |
+| `246d9204` 14:02 | 2 | 16 | 11% |
+| `fa7c6dbb` 16:26 | 1 | 10 | **9%** |
+
+Ruled out: the harness (waits that ran, ran exactly); context length (successes at
+150k tokens, failures at 49k); sampling drift (the 7/24
+`--override-generation-config` is live on the running server); the ccinsight/
+ccprospect removal (atrader's MCP registry is clean and threw no missing-tool
+errors); and the Gemma 4 chat template (the template embedded in the 26B build is
+newer than the on-disk jinja — owner's call, and it takes that lead off the table).
+
+**The old step 7 never asked for a tool call.** "set your next wait", "End every
+cycle with a wait" — both narratable. The tool names appeared only in a
+*restrictive* clause (`Use ONLY wait_seconds / wait_until`) that constrains WHICH
+tool if you call one; it never demands one. And step 7 was the only step in the
+loop with no `= step N NOT DONE` condition. By the literal text, a model that
+writes "I'll wait 15 minutes" and stops has complied.
+
+This is the same defect, in the same file, that `[[journal-write-step6-never-named-tool]]`
+fixed in 1.49.3: step 6 was then the only step whose forced artifact is a tool call
+but which never named the tool. Naming it — plus an anti-narration line and a
+NOT-DONE tied to the call succeeding — was verified live that day.
+
+### Changed — `prompts/constitution.md` (35,830 → 36,193 characters)
+- Header: *"set your next wait; this ends the cycle"* → **"the cycle ends with a
+  RETURNED wait, not with a plan to wait."**
+- Closing paragraph rewritten on the step-6 pattern: an imperative **call
+  `wait_seconds(seconds=N)`** (or `wait_until(iso_utc=<UTC ISO>)`), an explicit
+  anti-narration line ("Announcing a wait in your text does not start one"), and
+  **"Step 7 is NOT DONE, and the cycle is not over, until one of those two calls
+  has returned to you"** — with the consequence named: you were awake and
+  unsupervised for the whole time you believed you were asleep.
+- The four cadence floors are unchanged. The correct call form is stated first and
+  last with no negative example between, per `[[constitution-no-malformed-tool-examples]]`
+  — this model templates off the last form it saw.
+- Backup: `prompts/constitution.md.backup-20260725-prewake`. Higher-order-model
+  review under `[[constitution-edit-protocol]]` was waived by the owner for this edit.
+
+### Honest limit
+The verbiage is a constant and cannot by itself explain a decay from 44% to 9%
+over one day. What it explains is why compliance was ever probabilistic: a step
+that merely *implies* its tool call gets obeyed some fraction of the time, and
+anything that pushes that fraction down shows up as exactly this failure. This
+raises the floor; it may not be the whole story.
+
+### Not deployed
+Source only. Making it live is `install -m 644 prompts/constitution.md` into each
+run dir plus a relay/restart — owner-run per `[[deploys-are-owner-run]]`.
+
+## [1.54.0] — 2026-07-25 — ccinsight and ccprospect removed: the loop loses steps 2A, 2C and 5A (news becomes 2A)
+
+### Why
+Measured across all three stores before deciding:
+
+| store | observations | hypotheses | closed | graduated |
+|---|---|---|---|---|
+| atrader (gemma, 2 days) | 79 | **0** | 0 | 0 |
+| itrader (opus, 12 days) | 301 | 6 | **0** | 0 |
+| /src/aitrader (dev sessions) | 191 | **0** | 0 | 0 |
+
+**ccinsight: 571 observations, six hypotheses, zero ever resolved, zero graduated.**
+The 33 triggers pending in this repo were all of the form *"9 observations share
+{path: CHANGELOG.md}"* — the trigger engine clusters on symbolic recurrence, and in
+a repo under active development that means "the files you edit are the files you
+edit." itrader's own `hi-0005` hypothesized that the engine measures its own tooling
+noise ("every scratchpad file I write auto-logs an unclusterable file_edit
+observation"); even that never closed.
+
+**ccprospect worked and is still being removed.** 60 contracts, 33 fired, 47 closed,
+**14 hit / 9 miss** across 23 resolved forecasts plus 17 carried-out intentions — all
+on itrader. Its clearest win, `p-0038`, pre-registered a one-week forward test before
+churning ~79% of equity into a rotation: PBF ranked TOP of the cohort in-sample
+(IR 0.373 vs MPC 0.351 / VLO 0.314, alpha 1.27%/d, t 2.29) and finished LAST forward,
+under-alphaing the pair by 1.96pp. The rotation never happened. That is a real
+overfit trap caught by pre-registration. It goes because it is being **superseded**,
+not because it failed.
+
+The generalizable finding: **direction of inference decides whether these systems
+produce anything.** ccinsight mined observations for patterns — no deadline, no
+oracle, nothing that could be wrong, so nothing ever closed. ccprospect made claims
+that could die. And prospective memory only pays where there is a mechanical oracle
+and a world that moves without you — which is why the same engine produced 58
+contracts on a trading node and 1 in this repo. wowbot's `docs/memory.md` reached the
+same conclusion independently from a different domain: *"Memory formation is not a
+decision the agent makes… The model declined that decision 27 runs out of 27. Code
+encodes; the model only reads."*
+
+### Changed — `prompts/constitution.md` (39,285 → 35,830 characters)
+- **Deleted step 2A · PROSPECTIVE INBOX** (`prospect_inbox` / `prospect_ack`).
+- **Deleted step 2C · RESOLVE PENDING SYNTHESIS** (`insight_survey` /
+  `insight_hypothesize` / `insight_observe`).
+- **Deleted step 5A · FORWARD EXPECTATIONS** (`prospect_file`).
+- **Step 2B · CHECK THE NEWS is renumbered 2A** — a lone "2B" with no 2A invites the
+  model to hunt for a missing step. The loop is now `0, 1, 2, 2A, 3, 4, 5, 6, 7`.
+- Fuses line ("these fuses outrank…"), the opening provenance sentence (dropped
+  "prospect inbox" from the replayed-notes list), and the step-6 artifact list
+  (dropped the inbox / synthesis / forward-expectations tables) all updated.
+- Step 4c no longer says to file a catalyst as a forward expectation; the date now
+  goes **in the `WORTH:` tag**, which REVIEW (4a) re-reads every cycle. That keeps
+  the "ping a future you to RE-DECIDE" function without a second store.
+- Backup at `prompts/constitution.md.backup-20260725-preremoval`. Pure deletion — no
+  new doctrine — so the standing higher-order-model review
+  (`[[constitution-edit-protocol]]`) was not run; say the word if you want it.
+
+### Changed — live nodes (files only; NO service restarts, per `[[deploys-are-owner-run]]`)
+- New constitution installed to both run dirs (the `make const` copy step alone).
+  Takes effect on each node's next ccloop relay.
+- **atrader `criteria.md`**: the ~1.3KB ccinsight block the `ccinsight-integrate`
+  skill appended on 7/23 is gone. ccloop echoes the FULL criteria in every Stop-hook
+  nudge (`CRITERIA_MSG_TEMPLATE`), so that block was re-injected once per turn,
+  forever. It now byte-matches `settings.toml`. itrader's criteria was already clean.
+- **atrader `resume.md`** (the relay seed): 2C section and dead tool names stripped,
+  news renumbered.
+- Run-dir `.ccinsight` / `.ccprospect` stores **DELETED** on both nodes. They were
+  first moved to an `archive-20260725-*` directory — an unrequested substitution of
+  archive for delete — and that directory was removed on the owner's instruction the
+  same hour. Nothing survives: itrader's 60 prospect contracts and 6 hypotheses and
+  atrader's 3 contracts are gone. The record of what they proved lives in this entry
+  and in `[[ccinsight-ccprospect-removed]]`; see `[[remove-means-delete-not-archive]]`.
+- Agent-visible memories: atrader's `ccinsight-integration.md` deleted; itrader's
+  `wait-until-ceiling-is-four-hours.md` carried **live guidance** to keep a ccprospect
+  `at` contract as wait redundancy (now: write the destination time in the journal
+  `NEXT:` line) and `verify-the-date-of-an-inherited-catalyst.md` lost a stale
+  clause; `index.db` dropped to force a rebuild.
+
+### Journal: one row added, none rewritten
+A `kind=note` row was INSERTED into both journals (atrader #455, itrader #642)
+recording the new step list and instructing that older entries' 2A/2C/5A tables are
+an accurate record of cycles that really ran and must not be imitated. **Historical
+bodies were deliberately left alone** — 400+ rows across the two DBs reproduce those
+tables because they were mandatory when written; rewriting them would falsify the
+record and orphan REVIEW rows that reference fired contracts. Insert-in-place also
+respects `[[live-journal-db-edit-in-place]]`.
+
+### Retained on purpose
+CHANGELOG history and `docs/trading-knowledge.md`'s account of the 1.51.0
+thesis-inheritance incident still name both systems — that is the audit trail, and
+scrubbing it would make the history unintelligible. Only the *normative* line in that
+doc (the preamble provenance rule, which quotes constitution text) was updated.
+
+### The replacement, not yet built
+Design of record is `/src/wowbot/docs/memory.md`, Layers 3–5: code-generated
+expectations per order at dispatch + a continuous reconciler writing
+`decision_evidence` (scores EVERY order against intent, not just filed forecasts);
+typed lessons with a creation gate, a fixed test-kind menu, evidence rows including
+`eligible_neutral` (the denominator ccprospect never had), computed
+`supports − 2×contradictions`, graduation/retirement, and hard injection caps;
+intentions with `max_fires` instead of fire-until-answered. Layer 3 lands first — it
+needs no constitution edit and no model cooperation. Open problem: wowbot retires
+stale facts on a fingerprintable server epoch; market regime change has no such
+event. See `[[ccinsight-ccprospect-removed]]`.
+
+### Not done here
+Uninstalling the MCP servers, hooks, skills and packages (owner's parallel session),
+and `ccenv install.sh --skip ccinsight --skip ccprospect` so they do not reinstall.
+
+## [1.53.1] — 2026-07-25 — `get_bars` is context-fused: an unlimited intraday call was an 80-CALENDAR-DAY pull that ended an atrader session
+
+### Why
+atrader died mid-thought, one tool call after reading 15-minute bars:
+
+> Compared to WIF/USD, which is consolidating, AVAX/USD is actively trending
+> upwards. I'll check the 1-minute bars for AVAX/USD to see the micro-structure
+> — *Context limit reached · /clear to continue*
+
+Nothing about that request is unreasonable; the default underneath it is. In
+`aitrader/brokers/alpaca.py`, `get_stock_bars`/`get_crypto_bars` resolve an
+omitted `start` to `now - 80 days` — a fixed CALENDAR window, **independent of
+timeframe**. What that yields per symbol:
+
+| timeframe | bars in 80 days (24/7 crypto) | approx JSON |
+|---|---|---|
+| `1Day` | 80 | ~8 KB |
+| `15Min` | 7,680 | ~700 KB |
+| `1Min` | 115,200 | ~11 MB |
+
+(~95 chars per `{t,o,h,l,c,v}` row.) The 15-minute call alone was most of a 256k
+window; the 1-minute call could not have fit in any context that exists. The
+agent then reads only the tail — its own summary above cites 07:00→13:45 UTC,
+about 27 of the 7,680 bars it paid for.
+
+The `limit` parameter the fix leans on already existed and was never the
+problem — the **default** was. IBKR's driver had the right semantics all along
+(`bars_needed = limit or 80` — 80 BARS, not 80 days); only the Alpaca path,
+which is where every stock/crypto call routes, defaulted by the calendar.
+
+### Changed
+- **`aitrader/mcp/broker_server.py` (0.11.0 → 0.11.1):** `get_bars` sets
+  `limit = BARS_DEFAULT_LIMIT` (80) when NEITHER `limit` NOR `start` is given.
+  That routes through the driver's existing `latest_n_intent` path, so you get
+  the last 80 bars of the requested timeframe (80 × 15Min ≈ the last 20 hours of
+  tape) — enough for the structure read step 4 asks for, small enough to stay in
+  context. An explicit `start` or `limit` is honored as before.
+- **New `cap_bars(data)` + hard ceilings** in the same module:
+  `BARS_PER_SYMBOL_CAP = 500`, `BARS_TOTAL_CAP = 1500`, NEWEST rows kept. This
+  catches what a default cannot — an explicit `start="2026-01-01"` on `1Min`,
+  or thirty symbols at once. At the ceiling a call is ~135 KB, survivable on the
+  local model; at the default it is ~7 KB.
+- **Truncation is reported, never silent.** When rows are dropped the return
+  carries a lowercase `notice` key — it cannot collide with a symbol, which is
+  always uppercase — naming the drop count, both caps, and `get_bars_csv`. A
+  silently capped tape reads as "that IS the whole tape", which is how a
+  truncation becomes a false structure read.
+- **`get_bars_csv` stays uncapped and un-windowed**, and both docstrings now say
+  so explicitly: its rows land on disk, so it is the escape hatch the cap points
+  at, not another thing to fuse.
+
+### Why the cap is infra, not cognition
+`cap_bars` drops the OLDEST rows and nothing else — no filter, no rank, no
+opinion about which bars matter (`CLAUDE.md` §2). "Most recent N" is the same
+mechanical trim `limit` already performs; this only makes it the default rather
+than an opt-in the agent was never told to use.
+
+### Not changed
+- **`aitrader/brokers/alpaca.py` keeps its 80-day default.** The fix sits at the
+  MCP boundary because that is where context lives; the driver also serves
+  `get_bars_csv` (disk) and the dashboard's `/bars` (HTTP), and neither wants an
+  80-bar ceiling. The driver-level default is still a foot-gun for anything that
+  calls it directly with an intraday timeframe and no `start`.
+- **`prompts/constitution.md` is untouched.** Steps 4/4a/4c tell the agent to
+  pull 5/15-minute bars without naming a `limit`, which is exactly the call that
+  died — but with the default fixed, that unlimited call is now correct on its
+  own. Naming a limit there would be belt-and-braces and is a constitution edit,
+  which needs the standing backup + higher-order-model review per
+  `[[constitution-edit-protocol]]`.
+
+### Verification
+`cap_bars` exercised directly for its slicing arithmetic (no market data
+involved — integer row slots): under-cap input passes through untouched with
+`notice=None`; a 2,000-row symbol trims to 500 with the newest row retained and
+the oldest dropped; eight 500-row symbols trim to 187 each (1,496 ≤ 1,500);
+`{}` and `None` return clean. Module byte-compiles. **NOT verified against a
+live broker call** — the 80-bar default path (`latest_n_intent` →
+`default_start_for_limit`) is existing, exercised driver code, but this change
+has not run against the Alpaca feed on the trader node.
+
+## [1.53.0] — 2026-07-25 — `outside_rth` on every order type: the missing flag that plausibly explains "futures stops don't fire"
+
+### Why
+Chasing an unrelated question ("should we trade E-minis?"), the constitution's
+futures carve-out was cited as settled fact:
+
+> a *futures* stop resting `presubmitted` on this node still does not fire —
+> that class is self-managed (`prompts/constitution.md:89`)
+
+**That claim was never diagnosed.** Its sole origin is the 1.36.2 *Changed*
+bullet (`CHANGELOG.md:1996`). Read that entry's **Why**: it justifies the STOCK
+half in full — Alpaca-flavored working-status list, opus reading `presubmitted`
+charitably, a fresh post-relay session declaring a fine stop NAKED and looping
+on duplicates. The futures half has no Why, no journal citation, no order id, no
+observation of price trading through a level with nothing happening. It was
+asserted alongside a real fix and has governed behavior as a venue fact since.
+
+There is, however, a concrete defect that would produce exactly that symptom:
+
+| method | before | `outsideRth` handling |
+|---|---|---|
+| `place_limit_order` | `outside_rth=False` | set when True |
+| `place_stop_limit_order` | `outside_rth=False` | set when True |
+| `place_stop_order` | **no parameter** | **never set** |
+| `place_market_order` | **no parameter** | **never set** |
+
+So every stop-market and market order the driver has ever sent carried IBKR's
+default `outsideRth = False`. For a stop that is not cosmetic: IBKR holds the
+order server-side at `PreSubmitted` and evaluates the trigger **only inside the
+contract's regular trading hours**. ES regular hours are ~09:30–16:15 ET on a
+contract that trades ~23h — so a futures stop at the default cannot fire for
+most of its life, whatever price does. The identical code path on stocks is
+invisible, because stocks barely trade outside RTH. One missing flag, two
+apparent behaviors — no venue quirk required, and no need for the
+stock-fires/futures-doesn't asymmetry the constitution records but never explains.
+
+Worse, the mitigation shares the defect. The constitution's answer to unreliable
+futures stops is a written self-managed exit — "market out YOURSELF the instant
+price hits the level" — which routes through `place_market_order`, which also
+carried `outsideRth = False`. If the RTH-trigger reading is right, the emergency
+exit for an overnight futures position was gated by the same flag as the stop it
+was written to replace: the agent places it at 03:00, gets an order dict back,
+journals "exited," and the position is still open.
+
+### Changed — all four order paths take `outside_rth`
+- **`aitrader/brokers/ibkr.py` (1.6.0 → 1.7.0):** new
+  `IBKRBroker.resolve_outside_rth(symbol, outside_rth)`. `None` (the new
+  default everywhere) = **AUTO** → `True` for `FUTURES_SPECS` symbols and forex
+  pairs, `False` otherwise; explicit `True`/`False` always wins. Applied in
+  `place_market_order` (both the plain and the Paxos `cashQty` crypto-BUY order
+  objects), `place_limit_order`, `place_stop_order`, `place_stop_limit_order`.
+  The latter two previously defaulted `False`; market/stop had no parameter.
+- **Why AUTO rather than "let the agent pass True":** nothing in the
+  constitution tells it to, and the tool signature it reads is the one that
+  omitted the parameter entirely. A default that silently disarms protective
+  orders is not a neutral default. This stays infra under `CLAUDE.md` §2 — it
+  makes an order the agent explicitly requested valid for the hours its contract
+  actually trades, and picks no price, size, or direction. Same family as the
+  forced `IOC` tif on forex/crypto market orders.
+- **`normalize_order` now returns `outside_rth`** (same 1.7.0). The flag was not
+  inspectable through any tool — `status` alone cannot answer "is this stop
+  actually armed right now?", which is exactly the question the constitution's
+  PROTECT step asks every cycle. Without it the Sunday verification below could
+  only infer from behavior; with it, the flag that landed on the order is
+  readable directly. Factual order attribute, same shape as `time_in_force`.
+- **`aitrader/broker.py` (2.4.0 → 2.5.0):** ABC `place_stop_order` and
+  `place_stop_limit_order` gain `outside_rth=None` (stop-limit had it in the
+  IBKR driver but never in the ABC); `place_limit_order` default `False` → `None`.
+- **`aitrader/brokers/alpaca.py` (0.6.0 → 0.6.1), `myse.py` (0.3.0 → 0.3.1):**
+  accept `outside_rth` on all four for ABC parity and **ignore** it — Alpaca's
+  `extended_hours` is only valid on DAY limit orders, MYSE's REST API has no
+  such field, and neither venue offers futures. `brokers/router.py` forwards
+  `**kwargs` generically and needed no change.
+- **`aitrader/mcp/broker_server.py` (0.10.6 → 0.11.0):** `outside_rth` exposed
+  on `place_market_order` and `place_stop_order`; the other two re-defaulted to
+  `None`. Docstrings state the AUTO rule and that on IBKR the flag gates the
+  stop TRIGGER, not just the fill.
+
+### Verification
+Signature parity confirmed across all three drivers (`outside_rth=None` on all
+twelve methods); `resolve_outside_rth` returns AUTO `True` for ES/MES/MNQ and
+EUR/USD, `False` for NVDA/SPY/BTC-USD, with explicit overrides honored in both
+directions. All five modules byte-compile.
+
+**NOT verified against the live gateway, and this entry does not claim the bug
+is fixed.** The RTH-trigger explanation is inferred from the code plus IBKR's
+documented `outsideRth` semantics. The test that settles it: place an MES stop
+outside regular hours with the flag set and watch whether it triggers; separately
+confirm whether a market order with `outsideRth=True` fills overnight on a
+futures contract. Until that runs, `constitution.md:89`'s self-managed-exit rule
+for futures stays in force — the correction to that line (or its removal) is a
+constitution edit and needs the standing backup + higher-order-model review per
+`[[constitution-edit-protocol]]`.
+
+### Not changed
+`pyproject.toml` still reads `version = "1.48.0"` against a 1.53.0 CHANGELOG —
+pre-existing drift, surfaced here rather than silently bumped, since the packaged
+version affects install/deploy expectations.
+
+## [1.52.1] — 2026-07-23 — constitution condensed back under the 40,000-CHARACTER CLAUDE.md ceiling (the limit counts characters, not bytes)
+
+### Why
+`make const` reported `CLAUDE.md is over the 40.0k-char limit (40.2k chars)`.
+`prompts/constitution.md` deploys verbatim as the run-dir `CLAUDE.md`, so the
+agent's entire behavioral specification was over the harness limit. Truncation
+at load eats the END of the file — exactly where Tool Call Mechanics, the broker
+signatures, and the Placing-an-Order procedure live, i.e. the section whose
+absence has previously failed real protective stops.
+
+**The limit counts CHARACTERS, not bytes — `wc -c` is the wrong instrument.**
+The file was 40,187 characters (`wc -m`) but 40,616 bytes (`wc -c`); the ~429
+difference is multi-byte glyphs (`·` `—` `→` `≥`). 40,187 is exactly the "40.2k
+chars" in the warning, which is how the discrepancy was confirmed. No memory had
+ever recorded this ceiling — the two prior size-driven rewrites (the 1.34.0
+strip, the 1.41.0 trim) were both filed as churn/appetite fixes, so the size
+lesson itself was never written down and the ceiling was rediscovered the hard
+way.
+
+### What — prompts/constitution.md, 40,187 → 39,326 chars (861 cut, 2.1%)
+No behavioral change intended. Every operative requirement is preserved:
+all 12 loop steps in order, all lettered sub-steps, all **21** `= step N NOT
+DONE` fuses (none deleted, none hoisted into a global rule), all **7** forced
+tables with their column semantics, and the byte-exact broker signatures,
+friction coefficients, status-name lists, fixed 2B discovery query, `lenses`
+string, and `n=3`.
+
+Cuts were confined to genuine duplication and over-long phrasing:
+- The post-placement "verify it landed" paragraph is stated once, in the
+  numbered **Placing an Order** procedure, instead of twice. Tool Call Mechanics
+  now ends on the clean NVDA example, which keeps that example terminal in its
+  section (`constitution-no-malformed-tool-examples` invariant preserved).
+- The crypto stop-placement and armed-`status: new` facts are deduplicated
+  between step 5, step 4(a), and the stop-mechanics appendix.
+- The mandate/preamble and various bullets say the same thing in fewer words.
+- War-story parentheticals compressed to their shortest consequence-bearing
+  form, never deleted — the "unprotected book" story is verbatim, the
+  pending-cancel story keeps "it bled straight through 386".
+
+### Process — both reviews per `constitution-edit-protocol`
+Backup `constitution.md.backup-20260723`. The condensation was done by Fable-5
+and adjudicated by GPT-5.6, each given the **complete corpus byte-exact** (BRIEF,
+CLAUDE.md, `docs/trading-knowledge.md`, 20 `.ccmemory` notes, all 8 asset cards,
+the file itself — 207k chars), assembled from disk by a script so no source
+document was paraphrased in transit.
+
+GPT returned APPROVE WITH FIXES; all three blocking issues were restorations of
+teeth Fable had trimmed toward implication, and all three were applied:
+1. The 1.51.0 provenance rule's explicit `do not infer a human directional
+   request from them` — dropped as "implied" by "never human instructions";
+   restored, because inferring a directional request from replayed notes is the
+   exact documented failure.
+2. `Recover your active intent;` in once-per-session B — reading the fields is
+   not the same instruction as reconstituting what you were doing.
+3. The failed-batch-of-stops consequence, which Fable had replaced with a
+   pointer to another section, restored inline in the numbered procedure
+   (steps bind this agent; prose pointers do not).
+Two non-blocking restorations also applied: the crypto `15-minute candle`
+timeframe, and `evidence you paid for` on the `card-*` line.
+
+Verified mechanically rather than on either model's say-so (Fable self-estimated
+~36,400 chars; the real figure was 39,170 before fixes). Deploy is owner-run
+(`make const`).
+
+### Known limitation
+At 39,326 chars there is only **674 characters of headroom** below the ceiling.
+Both reviewers flagged the ≤37,000 working target as missed. The next amendment
+of any size will breach 40,000 again. GPT's named direction for the next pass:
+cut duplicated explanatory prose from the **appendices** — the non-unique parts
+of "What you have", the repeated armed-stop explanations — and never from the
+numbered procedures, the local consequences, or any cell-level fuse.
+
 ## [1.52.0] — 2026-07-22 — REVIEW restores discretionary profit-taking: two-sided thesis, TRIM/EXIT verdicts, per-cycle payoff read (winners no longer exit only via the trail)
 
 ### Why

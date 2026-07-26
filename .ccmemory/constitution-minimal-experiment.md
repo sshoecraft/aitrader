@@ -141,3 +141,7 @@ right before the 2B edit. Deploys OWNER-run ([[deploys-are-owner-run]]).
 Related: [[rank-instruments-tool]], [[survey-feed-delayed-sip]],
 [[gemma-crypto-floor-self-blinding]], [[weekend-carry-friday-ab-evidence]],
 [[ccprospect-integration]].
+
+> **HISTORICAL — ccprospect and ccinsight were REMOVED from aitrader on 2026-07-25.**
+> Step letters, tool names, and inbox/synthesis mechanics named above describe the
+> constitution as it stood BEFORE that removal. See [[ccinsight-ccprospect-removed]].

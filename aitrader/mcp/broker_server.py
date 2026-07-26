@@ -19,7 +19,7 @@ unless settings.toml sets allow_live = true (don't). No notional/buying-power ca
 Run: aitrader-broker-mcp  (stdio)
 """
 
-__version__ = "0.10.5"
+__version__ = "0.12.0"
 
 import os
 import sys
@@ -30,11 +30,16 @@ from mcp.server.fastmcp import FastMCP
 
 from aitrader import journal_db
 from aitrader.asset_types import AssetType, clean_symbol
-from aitrader.brokers.ibkr import IBKRBroker
 from aitrader.brokers.router import BrokerRouter
-from aitrader.brokers.clientid_lease import acquire_client_id, hold, release
 from aitrader.config import settings
 from aitrader.timeutil import epoch_to_iso, utcnow_iso
+
+# NOTE: aitrader.brokers.ibkr (which pulls in the heavy ib_async stack) and
+# aitrader.brokers.clientid_lease are imported LAZILY inside the name=="ibkr"
+# branch of build_execution_broker() — NOT at module top. An Alpaca/MYSE box
+# must never load ib_async: it's an optional 'ibkr' extra (see memory
+# aitrader-ibkr-extra-ib-async), so a top-level import both wastes startup
+# import time on every MCP process and hard-fails where the extra isn't installed.
 
 mcp = FastMCP("aitrader-broker")
 
@@ -74,6 +79,11 @@ def build_execution_broker():
     name = settings().broker or "ibkr"
 
     if name == "ibkr":
+        # Lazy imports (see top-of-file note): only an IBKR box loads ib_async +
+        # the clientId lease. Keeps ib_async off Alpaca/MYSE boxes entirely.
+        from aitrader.brokers.ibkr import IBKRBroker
+        from aitrader.brokers.clientid_lease import acquire_client_id, hold, release
+
         # Claim a unique clientId base via the cross-process flock lease, so this
         # broker coexists with the agent's MCP / the API on the one gateway (the
         # gateway can't tell us which ids are free). The agent pins 40; others
@@ -416,21 +426,28 @@ def get_open_orders_for_symbol(symbol: str) -> dict:
 
 @mcp.tool()
 def place_market_order(symbol: str, qty: float, side: str, tif: str = "day",
-                       asset_type: str = None, client_tag: str = None) -> dict:
+                       asset_type: str = None, outside_rth: bool = None,
+                       client_tag: str = None) -> dict:
     """Place a market order. side = 'buy'|'sell'. Pass a DETERMINISTIC
     client_tag (your idempotency key) — it is stamped on the order's ref so a
-    relaunched you recognizes it. Record the tag in the journal first."""
+    relaunched you recognizes it. Record the tag in the journal first.
+
+    outside_rth: leave unset for AUTO — futures/forex (which trade nearly 24h)
+    are marked eligible outside regular hours, stocks are not. Set True to
+    force it, False to forbid it. Unset is right almost always; it is what
+    makes a manual overnight exit on a futures contract actually fill."""
     return broker().place_market_order(clean_symbol(symbol), qty, side, tif=tif,
                                        asset_type=parse_asset_type(asset_type),
+                                       outside_rth=outside_rth,
                                        client_tag=client_tag)
 
 
 @mcp.tool()
 def place_limit_order(symbol: str, qty: float, side: str, limit_price: float,
                       tif: str = "day", asset_type: str = None,
-                      outside_rth: bool = False, client_tag: str = None) -> dict:
+                      outside_rth: bool = None, client_tag: str = None) -> dict:
     """Place a limit order at limit_price. side='buy'|'sell'. client_tag =
-    idempotency key (see place_market_order)."""
+    idempotency key (see place_market_order). outside_rth unset = AUTO."""
     return broker().place_limit_order(clean_symbol(symbol), qty, side, limit_price, tif=tif,
                                       asset_type=parse_asset_type(asset_type),
                                       outside_rth=outside_rth, client_tag=client_tag)
@@ -439,19 +456,25 @@ def place_limit_order(symbol: str, qty: float, side: str, limit_price: float,
 @mcp.tool()
 def place_stop_order(symbol: str, qty: float, side: str, stop_price: float,
                      tif: str = "day", asset_type: str = None,
-                     client_tag: str = None) -> dict:
-    """Place a stop-market order triggering at stop_price."""
+                     outside_rth: bool = None, client_tag: str = None) -> dict:
+    """Place a stop-market order triggering at stop_price.
+
+    outside_rth: leave unset for AUTO (see place_market_order). On IBKR this
+    flag gates when the stop TRIGGER is evaluated, not merely when it fills —
+    a futures stop without it is inert outside regular hours."""
     return broker().place_stop_order(clean_symbol(symbol), qty, side, stop_price, tif=tif,
                                      asset_type=parse_asset_type(asset_type),
+                                     outside_rth=outside_rth,
                                      client_tag=client_tag)
 
 
 @mcp.tool()
 def place_stop_limit_order(symbol: str, qty: float, side: str, stop_price: float,
                            limit_price: float, tif: str = "day",
-                           asset_type: str = None, outside_rth: bool = False,
+                           asset_type: str = None, outside_rth: bool = None,
                            client_tag: str = None) -> dict:
-    """Place a stop-limit order (stop trigger + limit)."""
+    """Place a stop-limit order (stop trigger + limit). outside_rth unset =
+    AUTO (see place_stop_order — it gates the trigger, not just the fill)."""
     return broker().place_stop_limit_order(clean_symbol(symbol), qty, side, stop_price, limit_price,
                                            tif=tif, asset_type=parse_asset_type(asset_type),
                                            outside_rth=outside_rth, client_tag=client_tag)
@@ -461,9 +484,23 @@ def place_stop_limit_order(symbol: str, qty: float, side: str, stop_price: float
 def place_bracket_order(symbol: str, qty: float, side: str, limit_price: float,
                         stop_loss: float, take_profit: float, tif: str = "day",
                         stop_limit_price: float = None, client_tag: str = None) -> dict:
-    """Place a bracket (entry limit + stop-loss + take-profit). All three legs
-    carry your client_tag. The bracket prices are YOUR chosen numbers — this is
-    plumbing, not a strategy; nothing here computes a stop or target for you."""
+    """Place a bracket (entry + stop-loss + take-profit). The prices are YOUR
+    chosen numbers — plumbing, not a strategy; nothing here computes a stop or
+    target for you.
+
+    Use this INSTEAD of entry-then-stop when the venue refuses a resting stop
+    while your own entry is still working (crypto here rejects it as a wash
+    trade, `code 40310000`). This call sequences the legs for you — entry, wait
+    for the fill, THEN the stop — so that rejection cannot happen.
+
+    ON CRYPTO only two legs exist: entry + stop. NO take-profit is placed (the
+    venue has no OCO, so a second resting exit would contend with your stop for
+    the same units). The return says which legs are real — `entry_filled`,
+    `stop_order_id`, `take_profit_order_id` — plus a `notice` naming anything
+    you asked for that was not placed. It does NOT raise when the entry fails to
+    fill in 300s: you get `entry_filled: false` and the entry cancelled, so
+    there is no unprotected position. **`stop_order_id: null` after a filled
+    entry means the position is NAKED — read it every time.**"""
     return broker().place_bracket_order(clean_symbol(symbol), qty, side, limit_price, stop_loss,
                                         take_profit, tif=tif,
                                         stop_limit_price=stop_limit_price,
@@ -601,18 +638,72 @@ def get_snapshots(symbols: list | str, asset_type: str = None) -> dict:
     return broker().get_snapshots(symbols, asset_type=parse_asset_type(asset_type))
 
 
+# Context fuses for the raw-JSON bars tool. Mechanical most-recent-N truncation
+# ONLY — it drops the OLDEST rows, it never filters or ranks (CLAUDE.md §2). The
+# bug these close: the Alpaca driver's no-`start` default is a fixed 80-CALENDAR-DAY
+# window regardless of timeframe, so get_bars('AVAX/USD', timeframe='1Min') asked
+# for ~115k bars on a 24/7 crypto pair (~11MB of JSON) and ended the session on a
+# 256k-context model. Bulk pulls belong in get_bars_csv — it writes to disk and is
+# deliberately NOT capped.
+BARS_DEFAULT_LIMIT = 80        # neither start nor limit given = "the last 80 bars"
+BARS_PER_SYMBOL_CAP = 500      # hard ceiling per symbol, whatever was asked for
+BARS_TOTAL_CAP = 1500          # hard ceiling across all symbols in one call
+
+
+def cap_bars(data):
+    """Trim {symbol: [bar,...]} to the most recent bars within the caps above.
+
+    Returns (data, notice); notice is None when nothing was dropped. A silent cap
+    would read as "that IS the whole tape", so every drop is reported back.
+    """
+    data = data or {}
+    dropped = 0
+    for sym, bars in list(data.items()):
+        bars = bars or []
+        if len(bars) > BARS_PER_SYMBOL_CAP:
+            dropped += len(bars) - BARS_PER_SYMBOL_CAP
+            data[sym] = bars[-BARS_PER_SYMBOL_CAP:]
+    if data and sum(len(b or []) for b in data.values()) > BARS_TOTAL_CAP:
+        per = max(1, BARS_TOTAL_CAP // len(data))
+        for sym, bars in list(data.items()):
+            bars = bars or []
+            if len(bars) > per:
+                dropped += len(bars) - per
+                data[sym] = bars[-per:]
+    if not dropped:
+        return data, None
+    return data, (f"{dropped} older bars dropped: get_bars returns at most "
+                  f"{BARS_PER_SYMBOL_CAP} bars/symbol and {BARS_TOTAL_CAP} total, "
+                  f"newest kept. Narrow start/limit or use get_bars_csv "
+                  f"(every bar, written to disk, no cap).")
+
+
 @mcp.tool()
 def get_bars(symbols: list, asset_type: str = None, timeframe: str = "1Day",
              start: str = None, limit: int = None) -> dict:
     """Historical bars -> {symbol: [bar,...]}. timeframe e.g. '1Min','5Min',
     '1Hour','1Day'. Raw OHLCV — compute whatever you want from it in the sandbox.
 
+    limit = how many of the MOST RECENT bars you want per symbol. With neither
+    limit nor start you get the last 80 bars of that timeframe (80 x 15Min = the
+    last ~20 hours of tape) — enough to read structure, small enough to stay in
+    context. Ask for more with limit or reach further back with start (ISO date);
+    a single call is hard-capped at 500 bars/symbol and 1500 bars total, and says
+    so when it truncates. Want the whole history, or many symbols at once? Use
+    get_bars_csv — same arguments, writes every bar to disk, no cap.
+
     For LIVE stock/crypto bars incl. pre/after-hours, pass asset_type='stock' or
     'crypto' → routes to the Alpaca full-tape feed. WITHOUT asset_type it goes to
     IBKR, whose paper feed returns nothing pre-open. Bar shape (t/o/h/l/c/v) is
     identical regardless of source, so always pass asset_type for stocks/crypto."""
-    return broker().get_bars(clean_symbols(symbols), asset_type=parse_asset_type(asset_type),
+    if start is None and limit is None:
+        limit = BARS_DEFAULT_LIMIT
+    data = broker().get_bars(clean_symbols(symbols), asset_type=parse_asset_type(asset_type),
                              timeframe=timeframe, start=start, limit=limit)
+    data, notice = cap_bars(data)
+    if notice:
+        data["notice"] = notice
+    return data
 
 
 @mcp.tool()
@@ -624,7 +715,9 @@ def get_bars_csv(symbols: list, asset_type: str = None, timeframe: str = "1Day",
     bars is enough JSON to blow out your context; this writes the same data to
     disk and hands you a path + row count, the same pattern as
     get_all_snapshots/get_type_snapshots. Long format, one row per symbol per
-    bar: symbol, t, o, h, l, c, v.
+    bar: symbol, t, o, h, l, c, v. Nothing here is capped or defaulted to a
+    recent window (get_bars is, since its rows land in your context) — with no
+    start you get the driver's full default history, every row of it.
 
     Same routing/arguments as get_bars: pass asset_type='stock'/'crypto' for the
     live Alpaca feed; an omitted asset_type goes to IBKR. Read it in the sandbox:

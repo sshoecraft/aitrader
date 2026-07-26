@@ -12,7 +12,7 @@ Stocks only. Like the IBKR/Alpaca backends here, this does NOT enforce long-only
 server-side. Configure with secrets.toml: myse_api_key (+ optional myse_host).
 """
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 import threading
 import time as _time
@@ -233,7 +233,9 @@ class MYSEBroker(Broker):
         return normalize_order(self.request("POST", "/orders", json=body))
 
     def place_market_order(self, symbol, qty, side, tif="day", notional=None,
-                           asset_type=None, client_tag=None):
+                           asset_type=None, outside_rth=None, client_tag=None):
+        # outside_rth accepted for ABC parity and IGNORED — the MYSE REST API
+        # exposes no extended-hours/trigger-window field.
         body = {"symbol": symbol, "side": side, "type": "market",
                 "time_in_force": tif}
         if notional is not None:
@@ -243,14 +245,14 @@ class MYSEBroker(Broker):
         return self.post_order(body, client_tag)
 
     def place_limit_order(self, symbol, qty, side, limit_price, tif="day",
-                          asset_type=None, outside_rth=False, client_tag=None):
+                          asset_type=None, outside_rth=None, client_tag=None):
         body = {"symbol": symbol, "side": side, "type": "limit",
                 "qty": float(qty), "limit_price": round(float(limit_price), 4),
                 "time_in_force": tif}
         return self.post_order(body, client_tag)
 
     def place_stop_limit_order(self, symbol, qty, side, stop_price, limit_price,
-                               tif="day", asset_type=None, outside_rth=False,
+                               tif="day", asset_type=None, outside_rth=None,
                                client_tag=None):
         body = {"symbol": symbol, "side": side, "type": "stop_limit",
                 "qty": float(qty), "stop_price": round(float(stop_price), 4),
@@ -258,7 +260,9 @@ class MYSEBroker(Broker):
         return self.post_order(body, client_tag)
 
     def place_stop_order(self, symbol, qty, side, stop_price, tif="day",
-                         asset_type=None, client_tag=None):
+                         asset_type=None, outside_rth=None, client_tag=None):
+        # outside_rth accepted for ABC parity and IGNORED (see
+        # place_market_order).
         body = {"symbol": symbol, "side": side, "type": "stop",
                 "qty": float(qty), "stop_price": round(float(stop_price), 4),
                 "time_in_force": tif}

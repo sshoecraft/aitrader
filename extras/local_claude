@@ -15,7 +15,9 @@ import os
 import sys
 import urllib.request
 
-HOST = "http://localhost:8000"
+# 127.0.0.1, not "localhost": localhost can resolve to ::1 first and hit a
+# server bound only to IPv4.
+HOST = "http://127.0.0.1:8000"
 
 
 def fetch_models():
@@ -41,6 +43,16 @@ def main():
     env = dict(os.environ)
     env["ANTHROPIC_BASE_URL"] = HOST
     env["ANTHROPIC_AUTH_TOKEN"] = "local"
+    # Ceiling on ONE turn's generation. Load-bearing for a local model: when it
+    # falls into a verbatim repetition loop it will generate until something
+    # stops it, and this is the something. 8000 leaves ample headroom over the
+    # largest real artifact measured (a full step-6 journal entry, ~1,755
+    # tokens) while bounding a runaway to one bounded turn instead of minutes.
+    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "8000"
+    # 10 minutes. A local server generating up to MAX_OUTPUT_TOKENS at modest
+    # tok/s can exceed Claude Code's default request timeout and have the turn
+    # aborted mid-generation, which looks like a wedge rather than a timeout.
+    env["API_TIMEOUT_MS"] = "600000"
     # env["ANTHROPIC_MODEL"] = model_id  # SAVED, revert to this if the pin below misbehaves.
     # A bare ANTHROPIC_MODEL is an unrecognized ID to Claude Code, so it can't tell
     # the model supports thinking/interleaved_thinking -> the whole turn (reasoning +
@@ -65,13 +77,15 @@ def main():
         print(f"{model_id} reported no max_model_len; using claude default",
               file=sys.stderr)
 
-#        "--effort",
-#        "max",
     cmd = [
         "claude",
         "--dangerously-skip-permissions",
         "--disallowedTools",
         "WebFetch,WebSearch",
+        # high, not max: max buys more deliberation per turn, and on this local
+        # model deliberation is where the verbatim-repetition loops live.
+        "--effort",
+        "high",
         # "opus" is now a pinned slot (ANTHROPIC_DEFAULT_OPUS_MODEL above), not the
         # subscription Opus model -> forces resolution through that slot instead of
         # depending on settings.json's "model" value already being "opus".

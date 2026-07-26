@@ -6,7 +6,7 @@ The broker MCP server is the sole owner of broker connections (it
     and handles reconnect). See aitrader/brokers/ibkr_connection.py.
 """
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 
 import threading
 from abc import ABC, abstractmethod
@@ -95,19 +95,27 @@ class Broker(ABC):
 
     @abstractmethod
     def place_limit_order(self, symbol, qty, side, limit_price, tif="day",
-                          outside_rth=False):
+                          outside_rth=None):
         """Place a limit order. Returns order dict."""
         ...
 
     @abstractmethod
     def place_stop_limit_order(self, symbol, qty, side, stop_price,
-                               limit_price, tif="day"):
+                               limit_price, tif="day", outside_rth=None):
         """Place a stop-limit order. Returns order dict."""
         ...
 
     @abstractmethod
-    def place_stop_order(self, symbol, qty, side, stop_price, tif="day"):
-        """Place a stop-market order. Returns order dict."""
+    def place_stop_order(self, symbol, qty, side, stop_price, tif="day",
+                         outside_rth=None):
+        """Place a stop-market order. Returns order dict.
+
+        `outside_rth=None` means AUTO — each driver decides per venue whether
+        the instrument trades outside regular hours. On IBKR that flag gates
+        the stop TRIGGER, not just the fill, so leaving it False silently
+        disarms a futures stop overnight; drivers whose venue has no such
+        concept accept the kwarg and ignore it.
+        """
         ...
 
     @abstractmethod

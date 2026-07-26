@@ -3,12 +3,12 @@
 #
 # Stops + removes the systemd user units, the CLI scripts, the installed package,
 # the UI, and the run dir, and deregisters the MCP servers. By default it KEEPS
-# your data (journal.db) and config (settings.toml/secrets.toml) — pass --purge to
+# your data (journal.db, memory.db) and config (settings.toml/secrets.toml) — pass --purge to
 # delete those too (you'll be asked to confirm).
 #
 # Usage:
 #   ./uninstall.sh            # remove install, keep data + config
-#   ./uninstall.sh --purge    # also delete journal.db, settings, secrets (confirmed)
+#   ./uninstall.sh --purge    # also delete journal.db + memory.db, settings, secrets (confirmed)
 #   ./uninstall.sh --purge -y # purge without the confirm prompt
 set -euo pipefail
 
@@ -28,8 +28,16 @@ esac; done
 info() { echo "  $*"; }
 step() { echo; echo "==> $*"; }
 
+# Every unit install.sh puts in $SVC_DIR must be listed here, or an uninstall
+# leaves it behind STILL ENABLED — a timer firing against a package that is gone.
+# aitrader-report@.service is a TEMPLATE: it cannot be disabled (only its
+# instances can), so the disable below fails harmlessly for it while the rm
+# still removes the file.
 UNITS="aitrader.service aitrader-api.service aitrader-ui.service \
-ibgateway-ready.service aitrader-snapshot.service aitrader-snapshot.timer"
+ibgateway-ready.service aitrader-snapshot.service aitrader-snapshot.timer \
+aitrader-memory.service aitrader-memory.timer \
+aitrader-report@.service aitrader-report@daily.timer aitrader-report@weekly.timer \
+aitrader-report@monthly.timer aitrader-report@yearly.timer"
 
 step "Stop + remove systemd user units"
 if command -v systemctl >/dev/null 2>&1; then
@@ -41,7 +49,7 @@ systemctl --user daemon-reload 2>/dev/null || true
 
 step "Remove CLI scripts ($LOCAL_BIN)"
 for f in aitrader aitrader-api aitrader-broker-mcp aitrader-scheduler-mcp \
-         aitrader-journal-mcp aitrader-snapshot aitrader-ui aitrader-gateway-wait \
+         aitrader-journal-mcp aitrader-snapshot aitrader-memory aitrader-ui aitrader-gateway-wait \
          positions trader_ui; do
   rm -f "$LOCAL_BIN/$f" && info "removed $f" || true
 done
@@ -67,7 +75,7 @@ info "removed $DATA_DIR/{ui,run,prompts,skills}"
 
 if [ "$PURGE" -eq 1 ]; then
   step "PURGE: delete data + config"
-  echo "  This deletes: $STATE_DIR (journal.db!), $CONFIG_DIR (settings + secrets)"
+  echo "  This deletes: $STATE_DIR (journal.db + memory.db!), $CONFIG_DIR (settings + secrets)"
   if [ "$ASSUME_YES" -eq 0 ]; then
     read -r -p "  Type 'purge' to confirm: " ans
     [ "$ans" = "purge" ] || { echo "  aborted purge (install removed, data kept)"; exit 0; }

@@ -23,7 +23,7 @@ Unlike /src/trader's AlpacaBroker, this does NOT enforce long-only — the agent
 owns sizing/direction (CLAUDE.md §2), matching aitrader's IBKR backend.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.1"
 
 import logging
 import time as _time
@@ -512,7 +512,11 @@ class AlpacaBroker(Broker):
     # ── order placement ─────────────────────────────────────────────────
 
     def place_market_order(self, symbol, qty, side, tif="day", notional=None,
-                           asset_type=None, client_tag=None):
+                           asset_type=None, outside_rth=None, client_tag=None):
+        # outside_rth accepted for ABC parity and IGNORED: Alpaca's
+        # extended_hours flag is only valid on DAY limit orders, and Alpaca
+        # offers no futures/forex, so there is no instrument here whose trigger
+        # window the flag would change.
         params = {"symbol": symbol, "side": side_enum(side),
                   "time_in_force": tif_enum(tif, symbol)}
         if notional is not None:
@@ -524,7 +528,7 @@ class AlpacaBroker(Broker):
         return normalize_order(self.trading.submit_order(MarketOrderRequest(**params)))
 
     def place_limit_order(self, symbol, qty, side, limit_price, tif="day",
-                          asset_type=None, outside_rth=False, extended_hours=None,
+                          asset_type=None, outside_rth=None, extended_hours=None,
                           client_tag=None):
         params = {
             "symbol": symbol, "qty": float(qty), "side": side_enum(side),
@@ -540,7 +544,9 @@ class AlpacaBroker(Broker):
         return normalize_order(self.trading.submit_order(LimitOrderRequest(**params)))
 
     def place_stop_order(self, symbol, qty, side, stop_price, tif="day",
-                         asset_type=None, client_tag=None):
+                         asset_type=None, outside_rth=None, client_tag=None):
+        # outside_rth accepted for ABC parity and IGNORED (see
+        # place_market_order): Alpaca stop orders cannot be extended-hours.
         # Alpaca has no naked stop-MARKET on crypto (only stop-limit). Route crypto
         # to a stop-limit with a mechanical limit just past the stop so it fills
         # like a stop-market would — a protective sell fills at/below the stop, a
@@ -563,7 +569,7 @@ class AlpacaBroker(Broker):
         return normalize_order(self.trading.submit_order(StopOrderRequest(**params)))
 
     def place_stop_limit_order(self, symbol, qty, side, stop_price, limit_price,
-                               tif="day", asset_type=None, outside_rth=False,
+                               tif="day", asset_type=None, outside_rth=None,
                                client_tag=None):
         params = {
             "symbol": symbol, "qty": float(qty), "side": side_enum(side),
@@ -579,8 +585,14 @@ class AlpacaBroker(Broker):
                             take_profit, tif="day", stop_limit_price=None,
                             client_tag=None):
         """Bracket = entry limit + stop-loss + take-profit. Stocks use Alpaca's
-        native OCO bracket; crypto is simulated (Alpaca has no native crypto
-        bracket and no naked crypto stop-market)."""
+        native OCO bracket, where all three legs are real and `limit_price` and
+        `take_profit` do what they say.
+
+        CRYPTO IS DIFFERENT and the difference is reported, not hidden: Alpaca
+        has no native crypto OCO bracket and no naked crypto stop-market, so the
+        legs are sequenced here (entry -> wait for fill -> stop) and NO
+        take-profit leg is placed. The crypto return says exactly which legs
+        exist; see _place_crypto_bracket."""
         if is_crypto(symbol):
             return self._place_crypto_bracket(symbol, qty, side, limit_price,
                                               stop_loss, take_profit,
@@ -603,37 +615,140 @@ class AlpacaBroker(Broker):
 
     def _place_crypto_bracket(self, symbol, qty, side, limit_price, stop_loss,
                               take_profit, stop_limit_price, client_tag):
-        buy = self.place_market_order(symbol, qty, side, tif="gtc",
-                                      client_tag=client_tag)
-        filled = self.wait_for_fill(buy["id"], timeout=300)
+        """Simulated crypto bracket — sequenced legs, and it tells you which ones exist.
+
+        WHY SEQUENCED: a protective stop placed while its own entry is still
+        working is rejected by the venue as a wash trade (`code 40310000`,
+        `reject_reason: opposite side`). So the stop can only go on AFTER the
+        entry is done — which is exactly the ordering an agent placing the two
+        calls by hand gets wrong.
+
+        NEVER RAISES on a non-fill. A raised error reads to the agent as a tool
+        failure and invites a retry burst; a structured "not filled, cancelled,
+        no position" carries the same fact without the ambiguity.
+
+        `take_profit` is NOT placed on crypto: with no native OCO, a second
+        full-size resting exit contends with the protective stop for the same
+        units, and the stop is the leg that has to survive. The requested target
+        is echoed back unplaced so the caller can never believe in protection it
+        does not have. Place it yourself, sized so both fit, if you want one.
+
+        Always returns `entry_order_id`, `entry_filled`, `stop_order_id` and
+        `take_profit_order_id`, plus a `notice` naming anything asked for but not
+        placed. `stop_order_id: null` on a filled entry means the position is
+        UNPROTECTED and the notice says so.
+        """
+        entry_is_limit = limit_price is not None
+        if entry_is_limit:
+            entry = self.place_limit_order(symbol, qty, side, limit_price,
+                                           tif="gtc", client_tag=client_tag)
+        else:
+            entry = self.place_market_order(symbol, qty, side, tif="gtc",
+                                            client_tag=client_tag)
+
+        filled = self.wait_for_fill(entry["id"], timeout=300)
         if filled is None:
+            cancelled = True
             try:
-                self.cancel_order(buy["id"])
+                self.cancel_order(entry["id"])
             except Exception:
-                pass
-            raise RuntimeError(
-                f"Crypto bracket buy for {symbol} did not fill within 300s; "
-                f"cancelled — no unprotected position.")
-        filled_qty = float(filled.get("filled_qty", qty))
+                cancelled = False
+            return {
+                "symbol": symbol,
+                "entry_order_id": entry.get("id"),
+                "entry_type": "limit" if entry_is_limit else "market",
+                "entry_filled": False,
+                "entry_cancelled": cancelled,
+                "stop_order_id": None,
+                "take_profit_order_id": None,
+                "notice": (
+                    "entry did not fill within 300s and was "
+                    + ("cancelled — no position was opened and no stop was placed"
+                       if cancelled else
+                       "NOT cancelled (the cancel itself failed) — it is STILL WORKING; "
+                       "cancel it yourself before placing anything else on this symbol")),
+            }
+
+        filled_qty = float(filled.get("filled_qty") or qty)
         try:  # crypto fees come out of the asset; use the real position qty
             filled_qty = float(self.get_position(symbol).get("qty", filled_qty))
         except Exception:
             pass
-        sl_limit = stop_limit_price if stop_limit_price else pround(stop_loss * 0.995)
-        stop_order = None
+
+        # A long entry is protected by a sell stop, a short entry by a buy stop.
+        protect_side = "buy" if str(side).lower() == "sell" else "sell"
+        if stop_limit_price:
+            sl_limit = stop_limit_price
+        else:
+            # The limit sits BEYOND the trigger, on the side the exit fills.
+            # round_price (8dp for crypto), NOT pround's 2dp: on a $0.153 pair
+            # 2dp turns the limit into 0.15 — a 2% gap — and a sub-penny coin's
+            # into 0.00. Same 2-decimal crypto rounding that made modify_order a
+            # hair-trigger wick-out (see modify-order-crypto-rounding-churn).
+            sl_limit = round_price(
+                stop_loss * (1.005 if protect_side == "buy" else 0.995), symbol)
+
+        # The protective leg carries its own tag, derived from the entry's, so the
+        # stop can be joined back to the intent that created it. Untagged, it comes
+        # back with a broker UUID in order_ref and the entry->protection link is
+        # unreconstructable from the fills ledger. The retry uses a DIFFERENT tag:
+        # a client_order_id the broker already saw is rejected as a duplicate.
+        stop_tag = f"{client_tag}_sl" if client_tag else None
+        stop_order, stop_error = None, None
         try:
             stop_order = self.place_stop_limit_order(
-                symbol, filled_qty, "sell", stop_loss, sl_limit, tif="gtc")
-        except Exception:
-            try:
+                symbol, filled_qty, protect_side, stop_loss, sl_limit, tif="gtc",
+                client_tag=stop_tag)
+        except Exception as exc:
+            stop_error = str(exc)
+            try:  # retry against the broker's own position qty
                 q = float(self.get_position(symbol).get("qty", 0))
                 if q > 0:
                     stop_order = self.place_stop_limit_order(
-                        symbol, q, "sell", stop_loss, sl_limit, tif="gtc")
-            except Exception:
-                pass
+                        symbol, q, protect_side, stop_loss, sl_limit, tif="gtc",
+                        client_tag=f"{stop_tag}2" if stop_tag else None)
+                    stop_error = None
+            except Exception as retry_exc:
+                stop_error = f"{stop_error}; retry on position qty failed: {retry_exc}"
+
+        notices = []
+        if stop_order is None:
+            notices.append(
+                f"POSITION IS UNPROTECTED — the {protect_side} stop was NOT placed: "
+                f"{stop_error or 'unknown error'}")
+        if take_profit is not None and stop_order is not None:
+            # The stop now holds EVERY unit — the broker reports qty_available 0 —
+            # so a take-profit is not merely inadvisable, it is REJECTED until the
+            # stop gives units back. Saying "place it yourself" without that is
+            # advice the venue refuses. How much to free is a sizing decision and
+            # stays with the caller; this only says what the broker will accept.
+            notices.append(
+                f"take_profit {take_profit} NOT placed — crypto has no native OCO here. "
+                f"The stop holds the entire position ({filled_qty}), so qty_available is "
+                f"0 and ANY take-profit is rejected for insufficient quantity as things "
+                f"stand. To take profit on part of it: modify_order the stop "
+                f"({stop_order['id']}) DOWN to the qty you want left protected, then place "
+                f"a {protect_side} limit for exactly the units that frees. Reducing the "
+                f"stop leaves that slice unprotected — that is the trade-off, and it is "
+                f"yours to make")
+        elif take_profit is not None:
+            notices.append(
+                f"take_profit {take_profit} NOT placed — crypto has no native OCO here. "
+                f"No stop is resting either, so the position is unprotected and its units "
+                f"are free: place the protective stop FIRST, then a target with whatever "
+                f"qty the stop leaves available")
+
         result = dict(filled)
-        result["stop_order_id"] = stop_order["id"] if stop_order else None
+        result.update({
+            "entry_order_id": entry.get("id"),
+            "entry_type": "limit" if entry_is_limit else "market",
+            "entry_filled": True,
+            "stop_order_id": stop_order["id"] if stop_order else None,
+            "stop_qty": filled_qty,
+            "take_profit_order_id": None,
+        })
+        if notices:
+            result["notice"] = " | ".join(notices)
         return result
 
     def modify_order(self, order_id, stop_price=None, limit_price=None,

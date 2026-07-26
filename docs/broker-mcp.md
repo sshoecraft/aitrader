@@ -57,12 +57,32 @@ interactive/ad-hoc MCP, the dashboard API), so `broker()` calls
   `place_stop_limit_order`, `place_bracket_order`, `modify_order`,
   `cancel_order`, `global_cancel`, `close_position`, `wait_for_fill`,
   `get_fill_activities`, `get_historical_executions`
+  - All four `place_*` order tools take `outside_rth` (0.11.0; it was already
+    on limit/stop-limit, added to market/stop). Leave it UNSET for AUTO —
+    futures/forex are marked eligible outside regular hours, stocks are not.
+    On IBKR the flag gates when a stop's TRIGGER is evaluated, not merely when
+    it fills, so a futures stop without it is inert overnight; see
+    `docs/broker-ibkr.md` "outsideRth on every order type".
 - Market data: `get_tradeable_assets`, `get_snapshot`, `get_snapshots`,
   `get_bars`, `get_bars_csv`, `get_option_chain`, `get_option_greeks`
   - `get_snapshots` and `get_bars` accept `symbols` as a list OR a
     comma-separated string (`"ES,NQ,GC,CL"`) — split at the MCP boundary so a
     model passing a comma-string doesn't hit a schema error (added 0.5.2; see
     `[[mcp-tools-tolerate-comma-strings]]`).
+  - `get_bars` is **context-fused** (0.11.1). The Alpaca driver's no-`start`
+    default is a fixed 80-CALENDAR-DAY window whatever the timeframe, so
+    `get_bars("AVAX/USD", asset_type="crypto", timeframe="1Min")` asked for
+    ~115,000 bars on a 24/7 pair and ended an atrader session on the spot
+    (256k context). The tool now defaults `limit = 80` when NEITHER `limit`
+    nor `start` is given — "the last 80 bars of that timeframe", the shape
+    the agent actually wants and the same semantics IBKR's driver already had
+    (`bars_needed = limit or 80`) — and `cap_bars` hard-caps any call at
+    `BARS_PER_SYMBOL_CAP = 500` per symbol / `BARS_TOTAL_CAP = 1500` total,
+    keeping the NEWEST rows. Truncation is never silent: a lowercase `notice`
+    key (cannot collide with a symbol) is added to the return naming the drop
+    count and pointing at `get_bars_csv`. This is a mechanical most-recent-N
+    trim — it drops old rows, it never filters or ranks, so it stays infra
+    under `CLAUDE.md` §2.
   - `get_bars_csv` (0.9.0) — same args/routing as `get_bars`, but writes
     long-format rows (symbol, t, o, h, l, c, v) to a CSV on disk and returns
     `{path, count, symbols, columns, as_of}` instead of raw JSON, mirroring
@@ -72,7 +92,9 @@ interactive/ad-hoc MCP, the dashboard API), so `broker()` calls
     to avoid dumping raw JSON into context — this tool removes that
     motivation; the constitution's "BROKER/MARKET DATA — ONE PATH" rule
     closes the loophole itself. See `[[market-schedule-broker-scoping]]`'s
-    sibling fix for the same session's other finding.
+    sibling fix for the same session's other finding. Deliberately **not**
+    capped or default-windowed the way `get_bars` now is — its rows land on
+    disk, not in context, so it stays the escape hatch the cap points at.
 - Time facts: `get_available_types`, `get_market_session`, `get_session_close`
   — holiday- and half-day-aware since package 1.24.0: the session answer is
   gated on the broker's own calendar (Alpaca `/v2/calendar`; IBKR SPY

@@ -33,8 +33,8 @@ tags: [constitution, tunnel-vision, thesis-inheritance, news, gate, provenance, 
   query the copy — never touch the live file).
 
 ## The fix (constitution 1.51.0, review-hardened via ask_gpt per protocol)
-- **Preamble provenance rule**: journal / position records / prospect inbox /
-  memory / relay summaries are mechanically replayed SELF-authored notes even
+- **Preamble provenance rule**: journal / position records / memory / relay
+  summaries are mechanically replayed SELF-authored notes even
   in user-role messages; never an instruction/preference/theme assignment;
   theme weight in notes = evidence neither for nor against. SCOPED to the
   named record types so a genuine owner instruction typed into tmux still
@@ -70,3 +70,7 @@ trading-knowledge.md only (pyproject stays 1.48.0 — prompt-layer changes
 don't rev it, matching 1.49/1.50 convention). Side observation: atrader's
 positions_of_record still carries AAVE/USD as open (opened 7/11) while the
 broker shows only MPC/VLO/XOM — stale record, not corrected here.
+
+> **HISTORICAL — ccprospect and ccinsight were REMOVED from aitrader on 2026-07-25.**
+> Step letters, tool names, and inbox/synthesis mechanics named above describe the
+> constitution as it stood BEFORE that removal. See [[ccinsight-ccprospect-removed]].
