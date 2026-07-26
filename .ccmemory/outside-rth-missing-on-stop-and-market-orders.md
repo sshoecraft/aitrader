@@ -77,5 +77,107 @@ This was filed 7/24 as ccprospect contract p-0001 (expiry 2026-08-01). ccprospec
 was removed 2026-07-25 ([[ccinsight-ccprospect-removed]]) and the contract went
 with it, so the date lives HERE now — nothing else will ping anyone about it.
 
+---
+
+# THE TEST PROCEDURE
+
+Folded in from `test_future_stop.md`, deleted from the repo root 2026-07-26
+(full original recoverable at `git show 746821a:test_future_stop.md`).
+
+CME Globex reopens 18:00 ET; **start ~18:15** — the reopen is thin and gappy and
+a fill in that window is easy to misread.
+
+## Preconditions — all four, or the result means nothing
+
+1. **1.53.0 actually deployed to the IBKR node (`itrader`)**. Confirm LIVE
+   versions, not the source tree: broker MCP `0.11.0`, `ibkr.py` `1.7.0`, and
+   `get_order` returns an `outside_rth` field at all. If that key is absent you
+   are talking to the old build and the test is meaningless.
+2. IB Gateway connected, paper account, `broker_status` clean.
+3. **`systemctl stop aitrader` for the duration — not optional.** Futures are
+   open Sunday night, the agent wakes every ≤2h and reconciles broker truth. It
+   WILL find an MES position it never opened and stops it never placed, and may
+   flatten them, journal confusion, or inherit a phantom thesis.
+4. **Place and read every test order from the SAME client connection.** IBKR
+   delivers order-status updates only to the client that placed the order (the
+   1.13.1 phantom-order bug). Split placing and reading across client ids and you
+   read stale status and conclude the opposite. With the service stopped there is
+   no contention ([[broker-clientid-lease]]).
+
+## Instrument
+
+**MES**, front month **Sep 2026** (`expiry`/`lastTradeDateOrContractMonth`
+= `202609` — the driver rolls the front month 5 days early, so verify what came
+back). $5 × index, tick 0.25 = **$1.25**, ~$1,500 margin, ~$32,500 notional at
+6,500. Two contracts ≈ $65k notional on ~$3k margin; stops ~2 pts ≈ $10/contract.
+Paper — **the money is irrelevant, the STATUS TRANSITIONS are the data.**
+
+## Design: treatment vs control on the same tape
+
+Two stops on one 2-lot position, placed seconds apart so they see identical price
+action. **Arm B is what makes it conclusive** — without it, "A fired" cannot
+distinguish "the fix worked" from "futures stops always worked and the
+constitution's note was simply wrong."
+
+1. **Entry** — `place_market_order(MES, qty=2, buy, asset_type=futures,
+   client_tag=t_fsq_entry_1)`. Record fill, `filled_qty`, `expiry`, and the
+   returned `outside_rth` (expect True via AUTO). A prompt fill at 18:15 is
+   itself the first data point: market orders are not RTH-gated.
+2. **Arm A (treatment)** — `place_stop_order(MES, qty=1, sell,
+   stop_price=<mkt−2.00>, asset_type=futures, tif=gtc,
+   client_tag=t_fsq_A_auto)`. Leave `outside_rth` unset → AUTO → True. Verify
+   with `get_order`: if it reads False, the deployed build is wrong — stop.
+3. **Arm B (control)** — same distance (±1 tick), within seconds, but
+   `outside_rth=False` explicitly. Verify `get_order` shows False. This
+   reproduces exactly what every futures stop looked like before 1.53.0.
+4. **Wait** — poll both ids every ~2 min for ~60 min. **Then pull 1-minute MES
+   bars over the window and record the session LOW.** If price never reached the
+   triggers the test is INCONCLUSIVE, not negative — re-arm closer and wait
+   again. "B didn't fire" means nothing unless price demonstrably traded through
+   B's trigger.
+5. **Arm C (the operationally critical one)** — flatten the remainder with a
+   market order, expect a prompt fill with `outside_rth=True`. If a futures
+   market order does NOT fill overnight, then the constitution's mitigation
+   ("market out YOURSELF the instant price hits the level") has never worked
+   either — a far more serious finding than the stop question.
+
+## Reading it
+
+| Arm A (AUTO/True) | Arm B (False) | conclusion |
+|---|---|---|
+| fills | stays `presubmitted`, price traded through | **CONFIRMED** — missing `outsideRth` was the cause; futures stops are real and `constitution.md:89` is wrong |
+| fills | **also fills** | **REFUTED** — flag irrelevant to the trigger; futures stops always worked, the 1.36.2 note was wrong from the start. Correct the constitution anyway; keep 1.53.0 (still right for fills/entries) |
+| stays `presubmitted` | stays `presubmitted` | something ELSE blocks futures stops. Constitution's rule right, diagnosis wrong. Escalate: `tif` handling (a DAY stop on a 23h contract), IBKR error codes on the order log, whether the paper account can hold futures stops at all |
+| anything else | | record verbatim, conclude nothing, re-run |
+
+**Record regardless:** whether Arm A showed `presubmitted` *while armed and
+working*. If so, `presubmitted` is the normal armed state for futures too, and
+the constitution's status list needs that — it currently grants `presubmitted`
+only to STOCK stops ([[stop-verify-must-check-order-status]]).
+
+## Cleanup before Monday's RTH open
+
+`get_open_orders_for_symbol("MES")` → cancel every leftover → confirm
+`get_positions` shows no MES → `global_cancel` if anything looks stuck →
+`systemctl start aitrader` → check the agent's first cycle journals a clean
+reconcile with no phantom MES thesis.
+
+## Then, in order
+
+1. Record results here: timestamps, order ids, stop prices, session low, both
+   `outside_rth` reads, final statuses.
+2. CHANGELOG entry stating what was confirmed or refuted.
+3. Remove the **UNVERIFIED** label above — this test is what removes it.
+4. **Only then** correct `prompts/constitution.md:89` — backup + higher-order
+   review ([[constitution-edit-protocol]]), and `wc -m` under 40,000
+   ([[constitution-40k-char-limit]], now at 39,976 with **24 chars free**, so
+   that edit must free space first).
+
+Until step 4 lands, the futures self-managed-exit rule STAYS IN FORCE.
+
+## Results
+
+_(unfilled — append below)_
+
 Related: `[[futures-zeros-and-mcp-bypass]]`, `[[stop-verify-must-check-order-status]]`,
 `[[ibkr-long-only-guard-removed]]` (another inherited guard that silently blocked orders).
