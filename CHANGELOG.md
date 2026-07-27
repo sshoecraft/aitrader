@@ -2,6 +2,85 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.57.0] — 2026-07-26 — level-set: the harness records, the tape gets horizons, the prompt shrinks
+
+### Why
+Two problems with one root, both measured. The deployed prompt had grown
+10,676 -> 39,976 chars against a hard 40,000 ceiling (enforcement clauses 0 -> 22),
+and the agent tunnel-visioned on one sector for three weeks. §2's escape hatch
+("put it in the prompt instead") was never budgeted, so decision logic migrated
+from Python into prose and the prompt became the agent's dominant task: on a
+Sunday with every market shut it produced a flawless cycle with zero insight,
+then found the tape's largest dislocation in three minutes when a human
+interrupted it. Reviewed by GPT-5.6 and Fable-5; the second round got the full
+40-record incident ledger after the first, lacking it, recommended re-opening a
+failure this project had already paid for. Details: memory
+`constitution-level-set-gpt-fable-review`.
+
+### Added — mechanical cycle ledger (`aitrader/cycle_{db,ledger}.py`)
+- Reads the run dir's Claude Code transcripts READ-ONLY, writes `cycles.db`:
+  one row per wake (bounded by a RETURNED wait, the constitution's own
+  definition) plus one row per tool call with the values it returned — snapshot
+  paths and counts, movers, order results, `waited_seconds`, the journal row id
+  that joins a cycle to its entry, and the exact search queries run.
+- `bin/aitrader-cycle-ledger` + `aitrader-cycle-ledger.{service,timer}` (5 min,
+  `Persistent=true`). Idempotent and resumable: re-reading converges, and a
+  partially-read session resumes at the ordinal it stopped on.
+- Verified against 87 real sessions / 8,835 tool calls / 655 cycles; an
+  incrementally-built ledger is byte-identical to a single-pass build.
+
+### Added — universe multi-horizon facts (`aitrader/universe_stats.py`)
+- ret1/ret5/ret20/ret63/ret252, Wilder ATR%, 52-week range position, drawdown
+  from the 52-week high, sector/industry — computed daily from **split-adjusted**
+  bars, joined onto the survey CSV, rankable by `rank_instruments` like any other
+  column. `bin/aitrader-universe` + a daily post-close timer.
+- Why: every previous survey column described ONE session, so the only question
+  the survey could ask was "what jumped today" — on ~13k names always won by
+  reverse-split artifacts (+9383%, +2761%). Measured: an actionable verdict in
+  26 of 312 survey rows (8.3%). Adjusted bars remove the artifacts at the source.
+- Arithmetic verified against an independent scan over the same real bars (28
+  figures across 7 instruments, exact). Horizons with too little history return
+  blank rather than a short-window number dressed up as a long one.
+
+### Added — cycle validator (`aitrader/cycle_validate.py`)
+- Event-fact checks only: READY first, reconcile reads, 2xT ranking calls,
+  `journal_write` exactly once, a wait that RETURNED, `client_tag` on every order.
+  Explicitly never validates cognition, and gates nothing — surface, never gate.
+- Emits one POSITIVE next-action line for the harness hook (never a negative
+  example — weak models template off the last example they see).
+- Backtested over 655 real cycles: independently reproduces three separately
+  hand-diagnosed incidents (missing `journal_write`, announced-but-uncalled
+  waits, and the single-floorless-ranking-call miss).
+
+### Changed — survey works on a shut tape (`broker_server.py`)
+- `get_all_snapshots` snapshotted only types that were OPEN, so whenever every
+  class was shut it returned `{}` — no rows, no paths, nothing to rank — and the
+  only remaining candidate source was a web search, which returns what it is
+  asked about. **9% of cycles had zero breadth input.** It now snapshots every
+  supported type and labels each `tradeable_now` / `session_date` / `fresh_today`,
+  so a closed venue's last completed session is usable and never reads as live.
+
+### Changed — `prompts/constitution.md` (39,976 -> 39,963 chars)
+- **Step 6 no longer reproduces the cycle's artifacts.** The journal now carries
+  reasoning only; the harness attaches the mechanical record. This was both an
+  attention tax and the journal-poisoning engine (217 thesis assertions against
+  11 records of being wrong). The in-cycle tables in steps 3/4 are UNCHANGED and
+  explicitly protected — that first transcription is the anti-confabulation
+  mechanism.
+- **News moved after the survey** (2A -> 3A; order is now 0,1,2,3,3A,4,5,6,7), so
+  the tape names the subjects and the news explains them, not the reverse.
+- Step 3 surveys every type WITH DATA rather than every OPEN type.
+- Momentum advocacy cut ("chase the runner", "the missed run is the expensive
+  one") — a directional opinion the house is not entitled to hold. Both teeth
+  kept: the FAILED-move rejection and "it already moved is not a number".
+
+### Changed — fuses ratified (`CLAUDE.md` §3, `aitrader/fuses.py`, `BRIEF.md` §6)
+- §3 said "paper-only enforcement ONLY" while the prompt carried four fuses. The
+  three added from live near-misses (no broker liquidation, no naked position
+  into a wait, cadence floors) are now named in §3 with their reasons. Only
+  paper-only is enforced in code; that asymmetry is stated rather than implied,
+  and migrating the others to the validator is recorded as open work.
+
 ## [1.56.2] — 2026-07-26 — packaging: the memory timer reaches a fresh clone (README + uninstall)
 
 ### Why

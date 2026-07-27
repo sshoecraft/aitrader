@@ -20,6 +20,17 @@ export interface Position {
   sector: string | null;
   industry: string | null;
   expiry: string;
+  // FX only: the SAME position expressed in the reciprocal pair. IBKR reports a
+  // short USD/JPY as a long JPY/USD; both are true, and the agent trades and
+  // journals in the other one. Null for every non-FX position.
+  inverse: PositionInverse | null;
+}
+
+export interface PositionInverse {
+  symbol: string;
+  side: string;
+  qty: number;
+  price: number;
 }
 
 export interface AccountInfo {

@@ -813,6 +813,11 @@ body::before {
 .ledger tfoot .totals-row td.negative { color: var(--down); }
 
 .text-muted, .ledger td.text-muted { color: var(--paper-mute); }
+/* FX reciprocal line under a position's symbol: the same position expressed in
+   the pair as traded (IBKR reports a short USD/JPY as a long JPY/USD). Sits
+   under the symbol, deliberately quiet — it is a reading aid, not a second
+   position. */
+.position-inverse { font-size: 0.85em; line-height: 1.3; white-space: nowrap; }
 
 /* Totals (cumulative) row */
 .ledger tfoot .totals-row {

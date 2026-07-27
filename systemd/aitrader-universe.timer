@@ -1,0 +1,29 @@
+# Timer for aitrader-universe.service — daily, after the US close. USER systemd unit.
+#
+# 21:30 ET is comfortably past the 16:00 close and past the vendor's daily-bar
+# consolidation, so the pull sees COMPLETED sessions rather than a partially
+# aggregated one. Expressed in UTC (02:30) because systemd OnCalendar has no
+# exchange-timezone concept; it drifts one hour against ET across DST, which is
+# harmless for a job whose input is a finished session.
+#
+# Persistent=true runs one catch-up after the machine was off/asleep — the stats
+# are a cache, and a stale cache silently empties the survey's long horizons,
+# which is exactly the blindness this job exists to remove.
+#
+# Weekends included on purpose: the job is cheap to repeat, and a Sunday run
+# guarantees the horizons are present for the Sunday-evening futures/forex
+# reopen rather than only from Monday.
+#
+# Install:  ./install.sh  ·  Enable:  systemctl --user enable --now aitrader-universe.timer
+# Check:    systemctl --user list-timers | grep aitrader-universe
+
+[Unit]
+Description=Recompute aitrader universe multi-horizon facts daily
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+Unit=aitrader-universe.service
+
+[Install]
+WantedBy=timers.target

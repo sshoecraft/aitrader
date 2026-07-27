@@ -218,6 +218,51 @@ def journal():
 
 # ── shape helpers (match trader-ui parsers) ───────────────────────────────
 
+# ISO-4217 codes we treat as fiat for pair detection. A factual list, not a
+# judgment: it only decides whether a symbol is a currency pair, never anything
+# about the trade. Crypto pairs (BTC/USD) are excluded by construction — the
+# reciprocal of a crypto quote is not a thing anyone reads.
+FIAT_CODES = frozenset(
+    "USD EUR JPY GBP CHF AUD NZD CAD SEK NOK DKK HKD SGD CNH CNY MXN ZAR TRY "
+    "PLN CZK HUF ILS KRW INR".split())
+
+
+def fx_inverse(symbol, qty, price):
+    """The SAME position expressed in the reciprocal pair, or None if not FX.
+
+    IBKR reports an FX position in its own normalized quote, so a short USD/JPY
+    arrives as a LONG JPY/USD 16,357,968 — true, but the reciprocal of how the
+    agent traded, reasons and journals it. Both statements describe one position;
+    showing only one of them means a human has to invert in their head to
+    reconcile the dashboard with the journal, which is exactly the gap that hid a
+    working stop.
+
+    Pure arithmetic on broker truth — it never overrides what the broker
+    reported, it adds the other way of saying it:
+        qty is in the pair's BASE currency, so the reciprocal pair's base
+        quantity is |qty| x price, and its price is 1/price.
+    """
+    parts = str(symbol or "").upper().split("/")
+    if len(parts) != 2:
+        return None
+    base, quote = parts
+    if base not in FIAT_CODES or quote not in FIAT_CODES:
+        return None
+    try:
+        qty = float(qty or 0)
+        price = float(price or 0)
+    except (TypeError, ValueError):
+        return None
+    if price <= 0 or qty == 0:
+        return None
+    return {
+        "symbol": f"{quote}/{base}",
+        "side": "short" if qty > 0 else "long",
+        "qty": abs(qty) * price,
+        "price": 1.0 / price,
+    }
+
+
 def map_position(p):
     """Broker position dict → the Position shape the UI expects. Defaults for
     fields filled later by mechanical enrichment against broker truth:
@@ -237,6 +282,11 @@ def map_position(p):
     cost = float(p.get("cost_basis") or (avg * qty)) or 0
     return {
         "symbol": p.get("symbol", ""),
+        # The same position in the reciprocal pair (FX only, else None). The
+        # broker's own report above is untouched — this is the other way of
+        # reading it, so the row agrees with the journal without disagreeing
+        # with get_positions.
+        "inverse": fx_inverse(p.get("symbol", ""), qty, cur),
         "qty": qty, "avg_entry_price": avg, "current_price": cur,
         "market_value": mv, "unrealized_pl": upl,
         "unrealized_plpc": (upl / cost) if cost else 0,
@@ -292,15 +342,37 @@ def enrich_positions_with_protective_orders(positions, orders):
         protective_side = "sell" if is_long else "buy"
         cur = float(p.get("current_price") or 0)
         for o in opens:
-            if str(o.get("symbol", "")).replace("/", "").upper() != sym:
-                continue
-            if str(o.get("side", "")).lower() != protective_side:
+            osym = str(o.get("symbol", "")).replace("/", "").upper()
+            # FX: IBKR reports the POSITION in its normalized quote while the
+            # ORDER keeps the pair as traded — a short USD/JPY shows as a long
+            # JPY/USD, protected by a BUY USD/JPY stop. Symbol-only matching left
+            # a genuinely protected position rendering as naked (and, via
+            # compute_heat's no-stop branch, at full notional heat). An inverted
+            # pair inverts all three things together: the symbol, the protective
+            # SIDE, and the quote the stop price is expressed in.
+            inverted = False
+            if osym != sym:
+                if (len(sym) == 6 and sym.isalpha()
+                        and osym == sym[3:] + sym[:3]):
+                    inverted = True
+                else:
+                    continue
+            want = protective_side
+            if inverted:
+                want = "buy" if protective_side == "sell" else "sell"
+            if str(o.get("side", "")).lower() != want:
                 continue
             if pos_expiry and o.get("expiry") and o.get("expiry") != pos_expiry:
                 continue
             otype = str(o.get("type", "")).lower()
             sp = float(o.get("stop_price") or 0)
             lp = float(o.get("limit_price") or 0)
+            # Re-express an inverted pair's prices in the position's own quote,
+            # or every downstream number (stop vs current_price, to_stp, heat)
+            # compares 165.60 against 0.0061.
+            if inverted:
+                sp = (1.0 / sp) if sp > 0 else 0.0
+                lp = (1.0 / lp) if lp > 0 else 0.0
             if "stop" in otype and sp > 0:
                 p["stop"] = sp
                 p["has_broker_stop"] = True

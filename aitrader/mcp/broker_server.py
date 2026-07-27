@@ -31,6 +31,7 @@ from mcp.server.fastmcp import FastMCP
 from aitrader import journal_db
 from aitrader.asset_types import AssetType, clean_symbol
 from aitrader.brokers.router import BrokerRouter
+from aitrader import universe_stats
 from aitrader.config import settings
 from aitrader.timeutil import epoch_to_iso, utcnow_iso
 
@@ -770,8 +771,33 @@ def snapshot_type_to_csv(asset_type: str = "stock") -> dict:
             "day_open", "day_high", "day_low", "prev_close",
             "prev_volume", "prev_notional",
             "pct_intraday", "gap_pct", "range_pos", "day_range_pct", "last_trade_ts"]
+
+    # Multi-horizon facts, computed daily from SPLIT-ADJUSTED bars by
+    # aitrader-universe and joined here. Every column above describes ONE session,
+    # so the only question this CSV could answer was "what jumped today" — and on
+    # ~13k names that answer is always reverse-split artifacts and micro-caps.
+    # These columns are the same class of raw fact over longer windows; a name
+    # with no row yet simply carries blanks, exactly like an untraded name today.
+    ustats = {}
+    try:
+        ucon = universe_stats.get_db()
+        try:
+            ustats = universe_stats.load_for_type(ucon, at.value)
+        finally:
+            ucon.close()         # per-call connection: never leak an fd per survey
+    except Exception:            # noqa: BLE001 - breadth is additive, never fatal
+        ustats = {}
+    stat_cols = ["ret1", "ret5", "ret20", "ret63", "ret252", "atr_pct",
+                 "pos52", "dd52", "sector", "industry"]
+    if ustats:
+        cols = cols + stat_cols
     rows = []
     today_str = utcnow_iso()[:10]
+    # Which SESSION this file describes. On a closed tape every row's daily bar
+    # is the last completed session, and saying so explicitly is the difference
+    # between "there is no data" and "this data is Friday's" — the survey step
+    # can act on the second and used to be handed neither.
+    bar_dates = []
 
     # Crypto venue volume is fractional COINS (e.g. 0.4 BTC) — int() floors
     # it to 0; keep the fraction so a thin venue reads as thin, not absent.
@@ -803,6 +829,8 @@ def snapshot_type_to_csv(asset_type: str = "stock") -> dict:
         # all, and a raw %-move ranking hands back sub-penny names with nothing
         # to judge their tradeability by.
         bar_is_today = bool(db_t) and db_t[:10] == today_str
+        if db_t:
+            bar_dates.append(db_t[:10])
         if bar_is_today:
             day_o, day_h, day_l, dvol = db.get("o"), db.get("h"), db.get("l"), db.get("v")
             prev_c, prev_v = pdb.get("c"), pdb.get("v")
@@ -886,6 +914,12 @@ def snapshot_type_to_csv(asset_type: str = "stock") -> dict:
             "last_trade_ts": (db_t if (lt_t and db_t and lt_t[:10] < db_t[:10])
                               else lt_t) or db_t or "",
         })
+        if ustats:
+            u = ustats.get(sym) or {}
+            row = rows[-1]
+            for c in stat_cols:
+                v = u.get(c)
+                row[c] = "" if v is None else v
 
     # Futures rows carry contract sizing — the agent MUST size by NOTIONAL, not
     # contract count: one ES is price × 50 ≈ $380k of exposure, MES is price × 5.
@@ -905,8 +939,15 @@ def snapshot_type_to_csv(asset_type: str = "stock") -> dict:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         w.writerows(rows)
+    # session_date = the session these rows describe (the most common daily-bar
+    # date across the universe; a handful of thin names lag). fresh_today says
+    # whether that IS today. Both are facts, and they are what lets a survey run
+    # on a shut tape without ever mistaking Friday's numbers for live ones.
+    session_date = max(set(bar_dates), key=bar_dates.count) if bar_dates else None
     result = {"path": path, "count": len(rows), "asset_type": at.value,
-              "as_of": utcnow_iso(), "columns": cols}
+              "as_of": utcnow_iso(), "session_date": session_date,
+              "fresh_today": session_date == today_str if session_date else None,
+              "columns": cols}
     if at == AssetType.CRYPTO:
         result["notes"] = ("day_volume/rel_vol are Alpaca's OWN venue only, in coin "
                            "units (quote-derived bars can show zero volume) — NOT the "
@@ -920,11 +961,17 @@ def snapshot_type_to_csv(asset_type: str = "stock") -> dict:
 @mcp.tool()
 def get_all_snapshots(asset_type: str = None) -> dict:
     """PULL THE WHOLE TAPE. Call with NO arguments as your SECOND call of every
-    cycle (right after broker_status): it snapshots EVERY asset type that is
-    open right now (stock / crypto / forex / futures — options is worked through
-    chains) to one CSV per type, and returns every file:
-        {as_of, open_types, results: {stock: {path, count, ...},
-                                      forex: {path, count, ...}, ...}}
+    cycle (right after broker_status): it snapshots EVERY asset type the broker
+    supports — OPEN OR NOT (stock / crypto / forex / futures; options is worked
+    through chains) — to one CSV per type, and returns every file:
+        {as_of, open_types, data_types,
+         results: {stock: {path, count, tradeable_now, session_date,
+                           fresh_today, ...}, ...}}
+    `open_types` is what you can TRADE this minute; `data_types` is what you can
+    LOOK AT, which on a shut tape is everything. Each result carries
+    `tradeable_now` (can I act on this now?) plus `session_date` / `fresh_today`
+    (which session do these rows describe, and is it today?) — a closed venue's
+    last completed session is still a fact, and it is never relabelled as live.
     A type that fails carries {error: "..."} instead — paste that error verbatim
     in its survey row and move on; it never blocks the other types. Passing an
     asset_type refreshes just that one type (same as get_type_snapshots).
@@ -971,13 +1018,26 @@ def get_all_snapshots(asset_type: str = None) -> dict:
     avail = broker().get_available_types()
     open_types = [t for t, is_open in avail.items()
                   if is_open and t != "options"]
+    # SNAPSHOT EVERY TYPE THE BROKER SUPPORTS, not only the ones tradeable this
+    # minute. A closed venue still has a last completed session, and its bars are
+    # exactly as factual on Sunday as on Tuesday. Gating this loop on `is_open`
+    # meant that whenever every class was shut the whole call returned {} — no
+    # rows, no paths, nothing to rank — so the survey step had zero breadth input
+    # and the only remaining source of candidates was a web search, which returns
+    # whatever it is asked about. Each result carries `tradeable_now` and
+    # `session_date` so a shut venue's data is never mistaken for live.
+    data_types = [t for t in avail if t != "options"]
     results = {}
-    for t in open_types:
+    for t in data_types:
+        tradeable = bool(avail.get(t))
         try:
-            results[t] = snapshot_type_to_csv(parse_asset_type(t))
+            r = snapshot_type_to_csv(parse_asset_type(t))
         except Exception as e:
-            results[t] = {"error": f"{type(e).__name__}: {e}"}
-    return {"as_of": utcnow_iso(), "open_types": open_types, "results": results}
+            r = {"error": f"{type(e).__name__}: {e}"}
+        r["tradeable_now"] = tradeable
+        results[t] = r
+    return {"as_of": utcnow_iso(), "open_types": open_types,
+            "data_types": data_types, "results": results}
 
 
 @mcp.tool()
@@ -1210,6 +1270,24 @@ def rank_instruments(asset_type: str = "stock", n: int = 20, by: str = "pct_1d",
                    comparable activity number (stock + crypto)
       prev_volume  the PREVIOUS session's completed units traded
       prev_notional the previous session's dollars traded (stock + crypto).
+
+    MULTI-HORIZON columns (present once aitrader-universe has run; computed daily
+    from SPLIT-ADJUSTED bars, so a reverse split is not a +1900% "return"). Every
+    column above describes ONE session and goes blank on a shut tape — these do
+    not, which makes them the lenses that still work at a weekend or overnight:
+      ret1 ret5 ret20 ret63 ret252
+                   % return over that many COMPLETED sessions. A name with too
+                   little history carries blank rather than a short-window number
+                   dressed up as a long one.
+      atr_pct      Wilder ATR(14) as % of price — realized volatility, and the
+                   honest denominator for "is a survivable stop affordable here"
+      pos52        position in the 52-week range (0=low .. 100=high)
+      dd52         % below the 52-week high
+      sector industry
+                   the vendor's factual classification — rank or group by these
+                   to see a whole complex move that no single name's %-move shows
+    None of these is scored, weighted or combined: they are facts over longer
+    windows, exactly as `pct_1d` is a fact over one. Which matters is your call.
                    Every day_* fact above is blank until the survey feed's
                    daily bar rolls ~15min into the session — so BEFORE the
                    open, and through the first minutes of it, these two are

@@ -96,7 +96,7 @@ git clone <this repo> aitrader && cd aitrader
 $EDITOR ~/.config/aitrader/settings.toml          # broker + ports
 $EDITOR ~/.config/aitrader/secrets.toml           # broker keys (mode 0600)
 systemctl --user daemon-reload
-systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer
+systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer aitrader-cycle-ledger.timer aitrader-universe.timer
 ```
 
 **IBKR backend (`--broker ibkr`).** The installer also sets up the bundled
@@ -107,7 +107,7 @@ paper), enable it **before** the trader, then start the rest:
 
 ```bash
 systemctl --user enable --now ibgateway          # bring the gateway up first
-systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer
+systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer aitrader-cycle-ledger.timer aitrader-universe.timer
 ```
 
 See [`gateway/README.md`](gateway/README.md). For non-IBKR brokers
@@ -155,7 +155,7 @@ cd aitrader
 ./install.sh
 $EDITOR ~/.config/aitrader/settings.toml   # broker + ports (defaults 2499/2500 are fine)
 $EDITOR ~/.config/aitrader/secrets.toml     # your broker keys
-systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer
+systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer aitrader-cycle-ledger.timer aitrader-universe.timer
 tmux -L aitrader attach                      # watch the live agent (Ctrl-b d to detach)
 ```
 

@@ -244,6 +244,15 @@ export default function PositionsTable({ positions, onSell, availableTypes, tota
                         {pos.symbol}
                         {pos.expiry && <span className="text-muted"> {pos.expiry.slice(0, 6)}</span>}
                       </button>
+                      {/* FX: the broker's quote is often the reciprocal of the
+                          pair as traded — a short USD/JPY arrives as a long
+                          JPY/USD. Show both so the row reconciles with the
+                          journal without contradicting get_positions. */}
+                      {pos.inverse && (
+                        <div className="text-muted position-inverse">
+                          ≡ {pos.inverse.side} {formatQty(pos.inverse.qty)} {pos.inverse.symbol} @ {formatPrice(pos.inverse.price)}
+                        </div>
+                      )}
                     </td>
                     <td className="col-qty mono">{formatQty(pos.qty)}</td>
                     <td className="mono">{formatPrice(pos.avg_entry_price)}</td>

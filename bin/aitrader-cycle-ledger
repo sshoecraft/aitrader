@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Cycle ledger runner — records what the tools did each wake, so the model needn't.
+
+Driven by a systemd timer (aitrader-cycle-ledger.timer) so it runs whether or not
+the agent wakes, and so the model can neither skip it nor malform it. That
+placement is the point: proving that infrastructure happened is not a job the
+agent's attention should be spent on.
+
+Reads the Claude Code session transcripts for the run dir READ-ONLY and writes
+`cycles.db` only, so it can never damage the diary and never contends with the
+journal MCP / dashboard API that hold journal.db open (memory
+`live-journal-db-edit-in-place`).
+
+What it produces (pure transcription of facts the session already emitted —
+CLAUDE.md §2):
+  cycles        one per wake: session, start, the RETURNED wait that closed it,
+                and the journal entry it produced (the report's join key). A
+                cycle with no returned wait stays OPEN — the honest record of a
+                cycle that ended some other way.
+  cycle_events  one per tool call: snapshot paths and counts, the movers a
+                ranking returned, order results, the search queries actually run.
+
+Nothing here ranks an instrument, scores a decision, or judges whether a cycle
+was any good. It records which observables occurred.
+
+Idempotent and resumable: re-reading a transcript converges on the same rows, and
+a partially-read session resumes at the ordinal it stopped on rather than
+re-parsing the whole file.
+
+Exit 0 on a completed pass, non-zero if the run dir's transcripts are unreadable
+(it writes nothing in that case rather than recording an empty ledger as truth).
+
+Usage:
+  aitrader-cycle-ledger                    # one pass
+  aitrader-cycle-ledger --stats            # pass, then print the store's shape
+  aitrader-cycle-ledger --run-dir DIR --cycles PATH --home DIR   # copies (testing)
+"""
+
+__version__ = "0.1.0"
+
+import argparse
+import json
+import os
+import sys
+
+from aitrader import cycle_db, cycle_ledger, cycle_validate
+from aitrader.config import settings
+from aitrader.timeutil import to_et, utcnow, utcnow_iso
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Record the mechanical cycle ledger")
+    parser.add_argument("--run-dir", help="ccloop run dir (default: configured)")
+    parser.add_argument("--cycles", help="cycles.db to write (default: configured)")
+    parser.add_argument("--home", help="home dir holding .claude/projects (testing)")
+    parser.add_argument("--stats", action="store_true",
+                        help="print the store's shape after the pass")
+    parser.add_argument("--validate", type=int, metavar="N", nargs="?", const=50,
+                        help="also report mechanical-obligation pass rates over the "
+                             "last N cycles (event facts only; never cognition)")
+    args = parser.parse_args()
+
+    s = settings()
+    run_dir = args.run_dir or s.run_dir
+    cycles_path = args.cycles or s.cycles_db
+    stamp = to_et(utcnow()).strftime("%Y-%m-%d %H:%M:%S ET")
+
+    tdir = cycle_ledger.transcript_dir(run_dir, home=args.home)
+    if not os.path.isdir(tdir):
+        # Not an error worth failing on the first run of a fresh node, but it IS
+        # the difference between "no cycles yet" and "we are reading the wrong
+        # path", so say which directory was checked.
+        print(f"{stamp}  SKIP: no transcripts at {tdir}")
+        return 1
+
+    conn = cycle_db.get_db(cycles_path)
+    try:
+        st = cycle_ledger.rebuild(run_dir, conn, utcnow_iso(), home=args.home)
+    except Exception as exc:              # noqa: BLE001 - a timer must not die silently
+        print(f"{stamp}  FAILED: {type(exc).__name__}: {exc}")
+        conn.close()
+        return 1
+
+    print(f"{stamp}  {st['sessions']} sessions · {st['events']} new events · "
+          f"{st['cycles']} cycles closed · {st['cycles_unclosed']} open")
+
+    if args.stats:
+        print(json.dumps(cycle_db.stats(conn), indent=2))
+
+    if args.validate:
+        _, totals = cycle_validate.validate_recent(conn, limit=args.validate)
+        print(f"  mechanical obligations, last {args.validate} cycles "
+              f"(reported, never gated):")
+        for check, t in totals.items():
+            a = t["applicable"]
+            rate = (100.0 * t["failed"] / a) if a else 0.0
+            print(f"    {check:16} {t['passed']:>5}/{a:<5} pass · {rate:5.1f}% miss")
+
+    conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

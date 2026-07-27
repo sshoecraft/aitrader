@@ -6,7 +6,7 @@ This is a thin convenience layer over aitrader.config so callers can keep doing
 from the settings file; change settings.toml and restart to apply.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.5.0"
 
 import os
 
@@ -23,6 +23,8 @@ LOG_DIR = _s.log_dir
 SECRETS_PATH = _s.secrets_path
 JOURNAL_DB = _s.journal_db
 MEMORY_DB = _s.memory_db
+CYCLES_DB = _s.cycles_db
+UNIVERSE_DB = _s.universe_db
 
 # Harness runtime state (last session id) for resume-on-restart.
 HARNESS_STATE = _s.harness_state

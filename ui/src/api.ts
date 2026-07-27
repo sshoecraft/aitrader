@@ -42,6 +42,16 @@ function parsePosition(raw: Record<string, unknown>): Position {
     side: String(raw.side ?? 'long'),
     cost_basis: Number(raw.cost_basis ?? 0),
     asset_class: String(raw.asset_class ?? ''),
+    // FX reciprocal (null for everything else). Parsed defensively: an older
+    // API build simply omits the key, and the row then renders as it always did.
+    inverse: raw.inverse && typeof raw.inverse === 'object'
+      ? {
+          symbol: String((raw.inverse as Record<string, unknown>).symbol ?? ''),
+          side: String((raw.inverse as Record<string, unknown>).side ?? ''),
+          qty: Number((raw.inverse as Record<string, unknown>).qty ?? 0),
+          price: Number((raw.inverse as Record<string, unknown>).price ?? 0),
+        }
+      : null,
     stop: Number(raw.stop ?? 0),
     has_broker_stop: Boolean(raw.has_broker_stop),
     trail: raw.trail != null ? Number(raw.trail) : null,

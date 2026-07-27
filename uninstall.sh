@@ -36,6 +36,8 @@ step() { echo; echo "==> $*"; }
 UNITS="aitrader.service aitrader-api.service aitrader-ui.service \
 ibgateway-ready.service aitrader-snapshot.service aitrader-snapshot.timer \
 aitrader-memory.service aitrader-memory.timer \
+aitrader-cycle-ledger.service aitrader-cycle-ledger.timer \
+aitrader-universe.service aitrader-universe.timer \
 aitrader-report@.service aitrader-report@daily.timer aitrader-report@weekly.timer \
 aitrader-report@monthly.timer aitrader-report@yearly.timer"
 

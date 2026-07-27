@@ -75,6 +75,8 @@ DEFAULTS = {
     "secrets_path": "",
     "journal_db": "",
     "memory_db": "",
+    "cycles_db": "",
+    "universe_db": "",
     "prompts_dir": "",
     "run_dir": "",
     # ccloop invocation. criteria + task are the two ccloop positional args (text
@@ -163,6 +165,21 @@ class Settings:
         # diary, and the reconciler timer never writes to a database the journal
         # MCP and the dashboard API hold open.
         return _expand(self.data.get("memory_db")) or os.path.join(self.state_dir, "memory.db")
+
+    @property
+    def cycles_db(self):
+        # The mechanical cycle ledger (what the tools actually did, per wake).
+        # Separate file for the same reasons as memory_db: it is rebuildable by
+        # re-reading the session transcripts, and its timer never writes to a
+        # database the journal MCP and the dashboard API hold open.
+        return _expand(self.data.get("cycles_db")) or os.path.join(self.state_dir, "cycles.db")
+
+    @property
+    def universe_db(self):
+        # Multi-horizon facts per symbol, recomputed daily from adjusted bars.
+        # A derived CACHE: droppable and rebuildable from the broker at any time,
+        # so it never belongs in journal.db.
+        return _expand(self.data.get("universe_db")) or os.path.join(self.state_dir, "universe.db")
 
     @property
     def harness_state(self):

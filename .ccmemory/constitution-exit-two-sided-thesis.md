@@ -64,7 +64,14 @@ local) model; prose and a bare "require a reason" do not
 Fable also flagged the new payoff COLUMN as a binding risk (new column on an
 established table can be skipped) — watch it live on the atrader/gemma node.
 
-## Status — NOT deployed
+## Status — DEPLOYED (status corrected 2026-07-26)
+
+The line below was written pre-deploy and went stale. Verified 2026-07-26: the
+run-dir `CLAUDE.md` on itrader carries the WRONG-IF/WORTH intent tags and the
+`HOLD / TRIM n% / TRAIL → X / EXIT` verdict set, so 1.52.0 IS live. The original
+pre-deploy note follows.
+
+## Status — as drafted (superseded by the line above)
 
 Drafted in `prompts/constitution.md` (source); backup
 `constitution.md.backup-20260722`; CHANGELOG 1.52.0; `docs/trading-knowledge.md`

@@ -1,0 +1,25 @@
+# Timer for aitrader-cycle-ledger.service — every 5 minutes, 24/7. USER systemd unit.
+#
+# Persistent=true runs one catch-up after the machine was off/asleep, so cycles
+# that ran during a downtime window still get recorded rather than silently
+# skipped. (Host reboots are common enough here to matter — they are what ended
+# the long waits that a memory note once mistook for a duration ceiling.)
+#
+# The cadence is deliberately independent of the agent's wake cadence and finer
+# than it: the ledger should be current when a human opens the dashboard mid-cycle,
+# and the reader is cheap — it resumes at the transcript ordinal it stopped on
+# instead of re-parsing whole files.
+#
+# Install:  ./install.sh  ·  Enable:  systemctl --user enable --now aitrader-cycle-ledger.timer
+# Check:    systemctl --user list-timers | grep aitrader-cycle-ledger
+
+[Unit]
+Description=Run the aitrader cycle ledger every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=aitrader-cycle-ledger.service
+
+[Install]
+WantedBy=timers.target

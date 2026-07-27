@@ -122,6 +122,13 @@ never an opinion on a trade. Candidates: kill switch, hard notional ceiling per
 order, buying-power ceiling, paper-only enforcement. Dumb absolute bounds, not
 risk logic.
 
+*Resolved (see CLAUDE.md §3, ratified 2026-07-26):* of these candidates only
+paper-only was adopted — no kill switch, no notional ceiling, no buying-power
+ceiling. Three further fuses were added later from live near-misses (no broker
+liquidation, no naked position into a wait, cadence floors); they are process
+obligations enforced by the loop, not absolute bounds in code, and only
+paper-only is enforced in `aitrader/fuses.py`.
+
 ## 7. Reuse vs. Clean-Room
 
 Reusable (pure plumbing, no cognition): a broker abstraction of pure primitives;
