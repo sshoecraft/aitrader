@@ -2,6 +2,29 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.67.1] — 2026-09-04 — the printed enable list had drifted from the real one
+
+### Why
+`install.sh` builds the list of units to enable into `$ENABLE`, then printed a
+**hand-copied literal** of that same list in the fresh-install NEXT block. The
+copy drifted: it was missing `aitrader-thesis-check.timer` and
+`aitrader-audit.timer`. Anyone following the printed instructions got a node
+whose invalidations were never checked while it slept and whose auditor never
+ran — the same class of silent divergence 1.66.2 fixed between the Makefile and
+install.sh, one layer further out, in the text a human reads and types.
+
+Fixed by printing `$ENABLE` instead of a second copy of it, and
+`tests/installer_coverage.py` now asserts only ONE line enumerates the list and
+that every non-template timer on disk appears in it. Negative-controlled by
+dropping a timer from the list.
+
+### Added — install.sh says what `enable --now` does not do
+`systemctl --user enable --now` **starts a stopped unit but does not restart a
+running one**, so an upgrade over a live agent leaves it running the OLD code
+and the OLD constitution until it is restarted. Nothing said so. The closing
+banner now does, with the command and the reassurance that it is safe at any
+time because the agent reconciles from the broker and the journal on relaunch.
+
 ## [1.67.0] — 2026-09-04 — the shape slot, and the record that arrives in time
 
 ### Why

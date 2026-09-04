@@ -164,6 +164,22 @@ def main():
           removed - installed <= {"trader_ui"},
           f"phantom {sorted(removed - installed - {'trader_ui'})}")
 
+    print("\nthe enable list is written once, not copied:")
+    # install.sh built $ENABLE and then ALSO printed a hand-copied literal of it
+    # in the fresh-install NEXT block. The copy drifted: it was missing
+    # aitrader-thesis-check.timer and aitrader-audit.timer, so anyone following
+    # the printed instructions got a node whose invalidations were never checked
+    # while it slept and whose auditor never ran.
+    sh = read("install.sh")
+    timers = [u for u in sorted(disk) if u.endswith(".timer") and "@" not in u]
+    enable_lines = [ln for ln in sh.splitlines()
+                    if "systemctl --user enable --now" in ln and "aitrader-snapshot" in ln]
+    check("only one line enumerates the enable list", len(enable_lines) == 1,
+          f"{len(enable_lines)} lines")
+    for unit in timers:
+        check(f"{unit} is in the enable list",
+              any(unit in ln for ln in enable_lines), unit)
+
     print("\nthe forward-state hook is written by BOTH install paths:")
     # ccloop injects <run dir>/.ccloop/state.sh into every new session's prompt.
     # An install path that skips it produces a node that wakes up with nothing.

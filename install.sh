@@ -624,7 +624,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
   NEXT — edit your two files, then start:
     1. $SETTINGS        # broker + ports (defaults 2499/2500 are fine)
     2. $SECRETS         # your broker keys
-    3. systemctl --user enable --now aitrader aitrader-api aitrader-ui aitrader-snapshot.timer aitrader-memory.timer aitrader-cycle-ledger.timer aitrader-universe.timer aitrader-report@daily.timer aitrader-report@weekly.timer aitrader-report@monthly.timer aitrader-report@yearly.timer
+    3. $ENABLE
 EOF
 fi
 cat <<EOF
@@ -634,5 +634,11 @@ cat <<EOF
   Logs          : journalctl --user -u aitrader -f
   Config        : $SETTINGS  (+ secrets.toml)
   Stop          : systemctl --user stop aitrader
+  UPGRADING?    : \`enable --now\` STARTS a stopped unit but does NOT restart a
+                  running one, so an agent that is already up keeps the OLD code
+                  and the OLD constitution until you say:
+                    systemctl --user restart aitrader aitrader-api aitrader-ui
+                  Safe at any time — the agent reconciles from the broker and
+                  the journal on relaunch.
 $( [ "$BROKER" = "ibkr" ] && echo "  Gateway       : edit ~/ibc/config.ini, then systemctl --user enable --now ibgateway (set up under gateway/)" )
 EOF
