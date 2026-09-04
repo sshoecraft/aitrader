@@ -744,14 +744,33 @@ def get_bars(symbols: list, asset_type: str = None, timeframe: str = "1Day",
     For LIVE stock/crypto bars incl. pre/after-hours, pass asset_type='stock' or
     'crypto' → routes to the Alpaca full-tape feed. WITHOUT asset_type it goes to
     IBKR, whose paper feed returns nothing pre-open. Bar shape (t/o/h/l/c/v) is
-    identical regardless of source, so always pass asset_type for stocks/crypto."""
+    identical regardless of source, so always pass asset_type for stocks/crypto.
+
+    `own_record` comes back alongside the bars for any of these symbols YOU have
+    already traded — the pre-entry check, arriving in a call you are making
+    anyway instead of one you have to remember:
+      fills          your last 7 days in the name (time · side · qty · price)
+      settled_all_time   episodes, wins, losses, stopped_out, unfilled_orders,
+                     realized_pnl
+      past_verdicts  how your previous decisions here actually ended
+      lessons        what YOU concluded about this name, each with how much
+                     evidence supports and contradicts it — weigh a contradicted
+                     lesson, do not believe it
+    Absent for a name with no history: its absence means you have no record here,
+    not that the lookup failed. Trimmed to a handful of lines — `recall(symbol)`
+    is still the full read. It states facts and decides nothing: buying back
+    above your own exit is sometimes exactly right, and this only makes sure you
+    know that you are."""
     if start is None and limit is None:
         limit = BARS_DEFAULT_LIMIT
     data = broker().get_bars(clean_symbols(symbols), asset_type=parse_asset_type(asset_type),
                              timeframe=timeframe, start=start, limit=limit)
     data, notice = cap_bars(data)
+    # Collected before `notice` is added, so a non-symbol key is never looked up.
+    symbols_returned = list(data.keys())
     if notice:
         data["notice"] = notice
+    own_record.attach_to_bars(data, symbols_returned)
     return data
 
 
@@ -1499,6 +1518,11 @@ def fit_line(points: str) -> dict:
     than being told that it does. r2 is null for a flat set, because the
     coefficient is undefined there and a number would be invented.
 
+    Also `n_points` and `fit_id`. TWO points always give r2 = 1.0 — that is
+    arithmetic, not evidence, so a fit is only as good as its n. `fit_id` is a
+    receipt for this exact point set: quote it when you record a fit, so a line
+    you actually measured is distinguishable from one read off a table by eye.
+
     `at` extends the line forward. Nothing here decides the line is meaningful,
     what it is called, or whether to trade it."""
     from aitrader import shape, thesis as thesis_mod
@@ -1530,6 +1554,15 @@ def fit_line(points: str) -> dict:
         return fit
     fit["points"] = parsed
     fit["at_last_x"] = shape.line_at(fit, parsed[-1][0])
+    fit["n_points"] = len(parsed)
+    # A receipt, not a judgement. Two points fit a line with r2 = 1 by
+    # construction, and a slope typed from eyeballing a table is indistinguishable
+    # from a computed one — so the fit carries something only this call can
+    # produce. Deterministic over the points, so it can be recomputed and
+    # checked rather than merely trusted.
+    import hashlib
+    canonical = ";".join(f"{x!r}:{y!r}" for x, y in parsed)
+    fit["fit_id"] = hashlib.sha256(canonical.encode()).hexdigest()[:8]
     return fit
 
 

@@ -118,6 +118,76 @@ def main():
     out2 = own_record.attach("not a dict", "NVDA")
     check("non-dict result passed through untouched", out2 == "not a dict")
 
+    print("\nhas_activity — what is worth showing at all:")
+    check("a name with fills qualifies", own_record.has_activity({"fill_count": 2}))
+    check("a name with only settled episodes qualifies",
+          own_record.has_activity({"fill_count": 0,
+                                   "settled_all_time": {"episodes": 3}}))
+    check("a never-traded name does not",
+          not own_record.has_activity({"fill_count": 0, "settled_all_time": None}))
+    check("an UNAVAILABLE lookup does not — silence beats a false empty",
+          not own_record.has_activity({"unavailable": "boom"}))
+    check("a non-dict does not", not own_record.has_activity("nope"))
+
+    print("\nattach_to_bars — the pre-decision channel:")
+    # attach() runs after an order is away, so it cannot inform the order being
+    # placed. Bars are pulled BEFORE the entry, so the record rides along there.
+    # These connections are opened inside the call, so point the config at the
+    # temp stores rather than asserting the call merely fails to explode.
+    import aitrader.config as cfg
+    real_settings, real_mem_get = cfg.settings, memory_db.get_db
+
+    class TempSettings:
+        journal_db = jpath
+
+    cfg.settings = lambda: TempSettings()
+    memory_db.get_db = lambda *a, **k: real_mem_get(mpath)
+    try:
+        bars = {"NVDA": [{"t": "x", "c": 1.0}], "TSLA": [{"t": "x", "c": 2.0}]}
+        out3 = own_record.attach_to_bars(bars, ["NVDA", "TSLA"])
+        rec = out3.get("own_record", {})
+        check("a traded name carries its record", "NVDA" in rec, str(list(rec)))
+        check("and is labelled traded", rec.get("NVDA", {}).get("status") == "traded")
+        check("the bars themselves are untouched", out3["NVDA"] == [{"t": "x", "c": 1.0}])
+        check("the record is the same shape the order channel returns",
+              "fills" in rec.get("NVDA", {}) and "settled_all_time" in rec.get("NVDA", {}))
+
+        # Silence is the landmine: if a never-traded name produced nothing and a
+        # broken lookup also produced nothing, a pipeline regression would be
+        # indistinguishable from a fresh symbol — undetectable history-blindness.
+        check("a never-traded name CLAIMS first-trade rather than going silent",
+              rec.get("TSLA") == {"status": "first-trade"}, str(rec.get("TSLA")))
+
+        empty = own_record.attach_to_bars({"TSLA": []}, ["TSLA"])
+        check("every requested symbol is present even with no records at all",
+              empty.get("own_record", {}).get("TSLA", {}).get("status") == "first-trade")
+
+        # cap_bars adds `notice`; get_bars collects symbol keys before that, but
+        # a stray non-symbol key must not become a lookup either way.
+        noticed = own_record.attach_to_bars({"NVDA": [], "notice": "capped"}, ["NVDA"])
+        check("a notice key is not looked up as a symbol",
+              "notice" not in noticed.get("own_record", {}))
+
+        check("non-dict passed through untouched",
+              own_record.attach_to_bars("not a dict", ["NVDA"]) == "not a dict")
+        check("empty symbol list is a no-op",
+              "own_record" not in own_record.attach_to_bars({"A": []}, []))
+    finally:
+        cfg.settings, memory_db.get_db = real_settings, real_mem_get
+
+    print("\nattach_to_bars must never break a bars pull:")
+    cfg.settings = lambda: (_ for _ in ()).throw(RuntimeError("config gone"))
+    try:
+        survived = own_record.attach_to_bars({"NVDA": [{"c": 1.0}]}, ["NVDA"])
+        check("a broken config leaves the bars intact", survived["NVDA"] == [{"c": 1.0}])
+        check("and SAYS it is unavailable rather than implying a clean record",
+              survived["own_record"]["NVDA"]["status"] == "unavailable",
+              str(survived.get("own_record")))
+        check("a broken lookup is never reported as first-trade",
+              survived["own_record"]["NVDA"]["status"] != "first-trade")
+    finally:
+        cfg.settings = real_settings
+
     mc.close()
     print(f"\n{'FAILED: ' + ', '.join(FAILURES) if FAILURES else 'all checks passed'}")
     print(f"temp dir: {tmp}")

@@ -163,9 +163,21 @@ def run_auditor(prompt, system_prompt_path, timeout, claude_bin=None,
     Both details are load-bearing and come straight from the original: stdin
     keeps the prompt out of `ps`, and clear of the ~128KB single-argument limit
     that a large corpus would breach.
+
+    ON `-p`, DELIBERATELY. Everywhere else in this project headless is banned:
+    the trading loop runs the interactive TUI inside tmux so it bills the
+    subscription, and ccloop refuses `-p` without an explicit cost opt-in.
+    That ban is about the ALWAYS-ON path. This is a one-shot batch job that has
+    to terminate and leave a file behind, which the interactive TUI cannot be
+    driven to do — so `-p` is correct here and the cost is real. It is announced
+    on every run rather than left to be discovered on a bill, and
+    `audit_claude_bin` points at a local-model shim (clyde) for zero API cost.
     """
     binary = resolve_claude_bin(claude_bin)
     model = model if model is not None else settings().audit_model
+    print(f"  billing: {os.path.basename(binary)} -p (headless) — metered API "
+          f"credits, NOT the Claude subscription. Weekly. Set audit_claude_bin "
+          f"to a local-model shim to avoid it.", flush=True)
     argv = [binary, "-p", "--output-format", "stream-json", "--verbose",
             "--system-prompt-file", system_prompt_path,
             "--allowedTools", *ALLOWED_TOOLS]

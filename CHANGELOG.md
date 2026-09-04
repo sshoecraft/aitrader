@@ -2,6 +2,139 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.67.0] — 2026-09-04 — the shape slot, and the record that arrives in time
+
+### Why
+1.63.0 built the shape primitives and 1.66.0 proved the premise behind them was
+wrong: the model names shapes from a bare CSV as well as from a picture (3/3),
+so the zero-named-patterns finding across 620 journal entries was never
+blindness. **Nothing in the loop ever asked for a shape, and nothing consumed
+one.** This adds the slot.
+
+Doing that needed characters, and the prompt sat at 39,984 of a hard 40,000
+ceiling. The only sanctioned way to free space is migration — prose whose
+obligation is now enforced elsewhere. Step 4(f) was the candidate: it had
+demanded a pre-entry history check for weeks and measured **1
+`transactions_read` against 24 `place_*` calls**.
+
+### The migration had a hole, found before it was relied on
+`own_record.attach()` says so itself — it runs AFTER the order is away, so it
+informs the next decision in a name and cannot inform the one being made. 4(f)
+was therefore NOT migrated and deleting it would have left only a post-hoc
+check. Every call site was read to confirm this rather than assumed.
+
+### Added — `own_record.attach_to_bars()`, the pre-decision half
+Bars are the call made FIRST — 4(a) pulls them for every holding, the TAKEN rule
+for every new name, which is exactly the set 4(f) covered. `get_bars` now
+returns `own_record` per symbol: fills, settled counters, `past_verdicts` (how
+past decisions there ended) and `lessons` with their supports/contradicts counts.
+Capped at 3 conclusions each; `recall(symbol)` is still the full read.
+
+**Every requested symbol always gets an entry with an explicit `status`** —
+`traded`, `first-trade`, or `unavailable` with the reason. Silence was the
+landmine: a regression that stopped populating the field would have been
+indistinguishable from a fresh symbol, i.e. permanent undetectable
+history-blindness — the exact failure the check exists to prevent.
+
+### Added — `n_points` and `fit_id` on `fit_line`
+Two points fit a line with **r² = 1.0 by construction** (verified), so a fit is
+only as good as its n. `fit_id` is the first 8 hex of a SHA-256 over the
+canonical point list: deterministic, so a recorded fit can be recomputed and
+checked rather than trusted. This model produces plausible numbers from a bare
+CSV — that is the 1.66.0 finding — so a slope typed from eyeballing a table is
+otherwise indistinguishable from a measured one. A receipt is not a decision.
+
+### Changed — `prompts/constitution.md`, 39,984 → 39,955 chars
+Step 4(f) drops the dead `transactions_read`/`recall` paste and points at
+`own_record`. The TAKEN cell now carries **three things or the row is not done**:
+the structure price, what `own_record` showed (or `first-trade`), and EITHER a
+`fit_line` of the pivots defining the edge — slope, r², n, `fit_id` — OR
+`NO-LINE (k pivots seen)` with one clause on why no line defines the trade.
+
+One composite check, not three stacked clauses: three separate "= step 4 NOT
+DONE" phrases on one cell dilute all three and the newest slips first.
+
+### What the review changed, and it was the important part
+Reviewed by GPT-5.6 and Fable-5 per the constitution edit protocol. Both
+independently rejected the same sentence, which the first draft contained:
+*"That line at your entry bar is the `invalidation` you pass with the order."*
+It turns a code-computed arithmetic output into the mandatory exit parameter of
+an order — an exit signal produced by a formula, which is on the never-port
+list. It also strips the agent's discretion over the number that most determines
+sizing, and a sloped line is stale one bar later. **Removed.** The agent sets its
+own invalidation; `thesis.py`'s `line` kind remains available and optional.
+
+Both also predicted **curve-fitting**: a mandatory fit is a machine for
+manufacturing false precision, and it quietly narrows the strategy space to the
+one shape these ops express. Hence `NO-LINE` as an equally cell-filling answer,
+with `k pivots seen` proving `measure` actually ran, and the prompt stating
+outright that if a thesis needs a line it does not have, the thesis fails, not
+the cell. A NO-LINE rate near zero is evidence of curve-fitting, not of good
+setups.
+
+### Added — `tests/constitution_contract.py`
+54 checks. The 40,000 ceiling in CHARACTERS (the file is 40,381 bytes against
+39,955 chars — `wc -c` would hide a real overrun), and every tool the prompt
+names actually existing, parsed from the servers' source rather than imported.
+
+Its first run reported the constitution naming three tools that do not exist.
+Two of them — `wait_seconds`, `wait_until` — are `async def`, and the pattern
+matched only plain `def`, so every blocking scheduler tool was invisible to it.
+The third, `memory_get`, belongs to an external MCP server this repo does not
+own. Both fixed; a misspelled bare tool name is now caught too, since several
+are named without parentheses and would otherwise sail past.
+
+Negative-controlled against a scratch copy: a misspelled bare tool name, a
+misspelled call, an over-ceiling file, and the deleted invalidation mandate
+sneaking back in all fail it.
+
+### Changed — the audit announces what it costs
+`aitrader/audit.py` runs `claude -p`, and headless billing goes to metered API
+credits, NOT the Claude subscription — which this project bans everywhere else
+(`aitrader.service` runs the TUI inside tmux precisely to stay on the
+subscription). It is correct here, because a one-shot batch job has to terminate
+and leave a file behind and the interactive TUI cannot be driven to do that. So
+it stays, and now prints the cost on every run instead of leaving it to be
+discovered on a bill. `audit_claude_bin` points at a local-model shim for zero
+API cost.
+
+**The audit was also run end to end for the first time** — previously it had only
+ever been unit-tested with no model call. It produced a valid 25,598-byte audit
+against empty databases and correctly reported them as empty, with 7 explicit
+`could_not_determine` entries rather than a manufactured finding.
+
+### Fixed — three defects the audit found by being RUN
+Running it for the first time (it had only ever been unit-tested with no model
+call) surfaced three real bugs, one of which the audit reported against itself:
+
+- **The staged system prompt leaked on every run that was not a clean success.**
+  The `os.unlink` sat after `run_auditor` returned, so `--dry-run` — which
+  returns before that — leaked one every single time, and so did any run killed
+  before the auditor came back. Ten accumulated in the audit directory in one
+  evening. The audit noticed them, because it reads its own output directory,
+  and filed them as a finding against the tool that wrote them. The unlink is
+  now in a `finally`.
+- **A bare SIGTERM skipped that `finally` anyway**, and SIGTERM is exactly what
+  an outer `timeout` and systemd's `TimeoutStopSec` send. It is now turned into
+  `SystemExit` so cleanup runs. Verified on all three paths — dry-run, SIGTERM,
+  and `--from-file` — each leaving zero files behind.
+- **Progress output was never flushed.** Piped to anything, Python fully buffers
+  stdout, so a run that had already succeeded and written its JSON printed
+  nothing at all and looked like a total failure. `flush=True` on the progress
+  line.
+
+`tests/audit_harness.py` gains 5 checks covering all three.
+
+### Fixed — a corrupted compiled memory article
+`.ccmemory/compiled-constitution-prompt-doctrine.md` had shipped as a 9-line
+stub whose entire body was the literal string `$(cat /tmp/…)`. MCP tool
+arguments are not shell, so the substitution was stored verbatim — and it
+**succeeded silently**, appearing in listings with a confident description.
+Repaired from the surviving draft: 298 lines, 20 wikilink citations. Lesson
+recorded; two separate agents made the identical mistake within an hour.
+
+**Fourteen suites, 400 checks, all passing.**
+
 ## [1.66.2] — 2026-09-03 — the two install paths are the same install again
 
 ### Why

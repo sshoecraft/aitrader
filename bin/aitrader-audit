@@ -59,6 +59,21 @@ def main():
     ap.add_argument("--timeout", type=int, help="override audit_timeout_seconds")
     args = ap.parse_args()
 
+    # A `finally` runs on return and on exceptions, but a bare SIGTERM kills the
+    # interpreter outright and skips it — and SIGTERM is exactly what a systemd
+    # TimeoutStopSec or an outer `timeout` sends. Turning it into SystemExit is
+    # what lets the cleanup below actually happen when this is stopped.
+    import signal
+
+    def on_term(signum, frame):
+        raise SystemExit(143)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, on_term)
+        except (ValueError, OSError):
+            pass
+
     s = settings()
     stamp = to_et(utcnow()).strftime("%Y-%m-%d %H:%M:%S ET")
     start, end = (args.start, args.end) if args.start and args.end else audit.week_range()
@@ -91,28 +106,38 @@ def main():
         prompt = audit.build_prompt(start, end, out_path)
         timeout = args.timeout or s.audit_timeout_seconds
 
-        if args.dry_run:
-            print(f"{stamp}  DRY RUN")
-            print(f"  binary:        {binary}")
-            print(f"  model:         {s.audit_model or '(binary default)'}")
-            print(f"  timeout:       {timeout}s")
-            print(f"  window:        {start} .. {end}")
-            print(f"  output:        {out_path}")
-            print(f"  system prompt: {system_prompt}")
-            print(f"  allowed tools: {len(audit.ALLOWED_TOOLS)} "
-                  f"(read-only; no place_*/close_position/global_cancel)")
-            print("\n--- prompt ---")
-            print(prompt)
-            return 0
-
-        print(f"{stamp}  auditing {start} .. {end} via {os.path.basename(binary)}")
-        started = time.time()
-        result = audit.run_auditor(prompt, system_prompt, timeout,
-                                   claude_bin=args.claude_bin)
         try:
-            os.unlink(system_prompt)
-        except OSError:
-            pass
+            if args.dry_run:
+                print(f"{stamp}  DRY RUN")
+                print(f"  binary:        {binary}")
+                print(f"  model:         {s.audit_model or '(binary default)'}")
+                print(f"  timeout:       {timeout}s")
+                print(f"  window:        {start} .. {end}")
+                print(f"  output:        {out_path}")
+                print(f"  system prompt: {system_prompt}")
+                print(f"  allowed tools: {len(audit.ALLOWED_TOOLS)} "
+                      f"(read-only; no place_*/close_position/global_cancel)")
+                print("\n--- prompt ---")
+                print(prompt)
+                return 0
+
+            print(f"{stamp}  auditing {start} .. {end} via "
+                  f"{os.path.basename(binary)}", flush=True)
+            started = time.time()
+            result = audit.run_auditor(prompt, system_prompt, timeout,
+                                       claude_bin=args.claude_bin)
+        finally:
+            # EVERY path, not just the happy one. The staged prompt is a temp
+            # file; the first version unlinked it only after `run_auditor`
+            # returned, so `--dry-run` (which returns above) leaked one every
+            # time, and so did any run killed before the auditor came back.
+            # Ten of them accumulated in the audit dir in a single evening —
+            # found because the audit READ its own output directory and
+            # reported them as a finding against itself.
+            try:
+                os.unlink(system_prompt)
+            except OSError:
+                pass
 
         # The original captures the return code and never checks it, so a
         # timeout that wrote a partial file earlier reads as a clean audit.

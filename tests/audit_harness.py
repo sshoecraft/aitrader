@@ -144,6 +144,33 @@ def main():
     check("states the allowlist is read-only",
           "no place_*" in r.stdout, r.stdout[-90:].strip()[:60])
 
+    print("\nthe staged system prompt is a temp file and must not accumulate:")
+    # It leaked on every --dry-run and on every run killed before the auditor
+    # returned, because the unlink sat after run_auditor instead of in a
+    # `finally`. Ten piled up in one evening. The audit found them itself, by
+    # reading its own output directory — and reported them as a finding against
+    # the tool that wrote them.
+    import glob
+    from aitrader import audit as audit_mod
+
+    pattern = os.path.join(audit_mod.audit_dir(), "aitrader_audit_sys_*.md")
+    before = set(glob.glob(pattern))
+    r2 = subprocess.run([sys.executable, os.path.join(REPO, "bin", "aitrader-audit"),
+                         "--dry-run"], capture_output=True, text=True, timeout=60)
+    leaked = sorted(set(glob.glob(pattern)) - before)
+    check("--dry-run leaves no staged prompt behind", not leaked, str(leaked))
+    check("and still exits 0", r2.returncode == 0)
+
+    src = open(os.path.join(REPO, "bin", "aitrader-audit"), encoding="utf-8").read()
+    check("the unlink is in a finally, not after the happy path",
+          "finally:" in src and "os.unlink(system_prompt)" in src)
+    # A bare SIGTERM skips `finally` entirely, and SIGTERM is what an outer
+    # `timeout` and systemd's TimeoutStopSec both send.
+    check("SIGTERM is turned into SystemExit so the finally runs",
+          "signal.SIGTERM" in src and "SystemExit" in src)
+    check("progress output is flushed, or a piped run looks like it did nothing",
+          "flush=True" in src)
+
     print(f"\n{'FAILED: ' + ', '.join(FAILURES) if FAILURES else 'all checks passed'}")
     return 1 if FAILURES else 0
 

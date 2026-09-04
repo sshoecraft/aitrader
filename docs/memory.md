@@ -173,3 +173,45 @@ Layer 3's dispatch-time capture (writing the expectation at order placement rath
 than reconstructing it) — deliberately out, so V1 touches no order path and can
 never break an order. The reconciler-derived version works on all of history,
 which the dispatch hook never could.
+
+## `own_record` — the record arrives with the bars
+
+`aitrader/own_record.py`
+
+Step 4(f) demanded a pre-entry history check for weeks: call
+`transactions_read`, paste the rows, call `recall`, paste that too. Measured
+over 40 cycles: **24 `place_*` calls, ONE `transactions_read`.** The obligation
+did not bind, and the cost was churn — NVDA four buys and two sells inside seven
+days, 51 of 78 fills collapsed into one complex.
+
+A fact the agent has to go and fetch is a fact it can skip. A fact that arrives
+in the result of a call it is already making cannot be.
+
+**`attach()`** hangs the record off a placed order's result. That was 1.58.0,
+and it has a limit stated in the module: it runs *after* the order is away, so
+it informs the NEXT decision in that name and cannot inform the one being made.
+
+**`attach_to_bars()`** is the pre-decision half. Bars are the call that is made
+first — 4(a) pulls them for every holding and the TAKEN rule for every new name,
+which is exactly the set the prose covered. It carries `fills`,
+`settled_all_time`, `past_verdicts` (how past decisions there ended) and
+`lessons` (what the agent concluded, with supports/contradicts counts, so a
+contradicted lesson can be weighed instead of believed). Conclusions are capped
+at 3 each; `recall(symbol)` remains the full read.
+
+**Every requested symbol always gets an entry, carrying an explicit `status`:**
+`traded`, `first-trade`, or `unavailable` with the reason. This is not
+decoration. If a never-traded name produced nothing *and* a broken lookup also
+produced nothing, a pipeline regression that silently stops populating the field
+would be indistinguishable from a genuinely fresh symbol — permanent,
+undetectable history-blindness, which is the precise failure the check exists to
+prevent. `first-trade` is a claim; silence is not.
+
+It decides nothing. There is no threshold, no score, and nothing that can refuse
+or resize an order. Buying back above your own exit is sometimes exactly right;
+this only makes sure the agent knows that it is.
+
+**Known gap.** The record is keyed by SYMBOL. The churn it was built for was 51
+of 78 fills *in one complex* — so an agent rotating between related names still
+sees a clean record on each. Keying by underlying/complex is the obvious next
+step and is not done.
