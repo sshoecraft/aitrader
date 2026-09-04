@@ -2,6 +2,45 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.68.1] — 2026-09-04 — a rejected order said THAT it failed, never WHY
+
+### Why
+itrader entered 2 MGC (micro gold futures) and tried three times to protect it:
+`place_stop_order` twice and `place_stop_limit_order` once. All three came back
+
+    "status": "validationerror"
+
+and **nothing else**. No message, no code, no reason. The agent behaved
+correctly — it did not claim protection, it filed the failure explicitly
+("NO broker stop (three order types rejected with validationerror)") and set a
+self-managed exit level — but it had nothing to correct, so it could not fix it,
+and the position sat unprotected at 197% of equity heading into a 3-day weekend.
+A stock stop placed moments later succeeded, so this is specific to the futures
+path.
+
+IBKR carries the reason in `trade.log`, and the adapter already knew how to read
+it — `wait_for_fill` does exactly that at `ibkr.py:1472`. The order dict simply
+dropped it.
+
+### Fixed — `aitrader/brokers/ibkr.py`
+The order dict now carries `error` whenever any log entry has an `errorCode`,
+joining IBKR's own messages. Absent entirely when there is nothing to report, so
+a clean order is unchanged.
+
+A self-managed exit level is not a stop. A resting GTC stop lives AT the broker
+and survives the agent being down — which this one was, for twelve days, three
+weeks ago. Anything that stops a protective order being placed has to say why on
+the first attempt.
+
+### Caught while writing it
+The first version of this fix referenced `REJECTED_STATUSES`, which does not
+exist in the module — and that expression evaluates on EVERY order dict build,
+so it would have raised `NameError` on every order operation, protective stops
+included. Found by grepping for the symbol before shipping rather than after.
+The check is now on `errorCode` alone, which is the thing that actually
+distinguishes a rejection, and is exercised against clean, rejected, empty and
+None logs.
+
 ## [1.68.0] — 2026-09-04 — shape is how you DECIDE, not what you record after deciding
 
 ### The bug, and it was a design bug

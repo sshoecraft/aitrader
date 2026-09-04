@@ -304,6 +304,17 @@ def normalize_order(trade):
         "stop_price": str(stop_price),
         "order_ref": getattr(order, "orderRef", "") or "",
         "created_at": str(trade.log[0].time) if trade.log else "",
+        # WHY it was rejected, not merely THAT it was. IBKR carries the reason in
+        # trade.log, and this dict used to drop it: a rejected protective stop
+        # came back as bare `status: "validationerror"` with no message, so the
+        # agent could see the failure but had nothing to correct. Observed live
+        # 2026-09-04 — three stop attempts on a futures position rejected in a
+        # row, each silent, leaving 197% of equity unprotected.
+        # Kept out of the way when there is nothing to say: absent on success.
+        **({"error": " | ".join(
+            str(m) for m in (getattr(e, "message", "") for e in (trade.log or []))
+            if m and str(m).strip()
+        )} if any(getattr(e, "errorCode", 0) for e in (trade.log or [])) else {}),
     }
     if contract.secType == "FUT":
         # Distinguishes which expiry this order targets when two contracts
