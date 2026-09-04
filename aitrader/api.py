@@ -318,6 +318,13 @@ def map_order(o):
 OPEN_ORDER_STATUSES = {
     "new", "accepted", "held", "pending_new", "pending_cancel", "pendingcancel",
     "submitted", "presubmitted", "pendingsubmit", "partially_filled",
+    # ib_async classes ValidationError as an ACTIVE state — IBKR warned about
+    # the order, it did not refuse it ("DO NOT delete the trade object because
+    # the order is STILL LIVE at the broker"). The broker layer now translates
+    # it before the dashboard sees it, but this set is the second line of
+    # defence: while it was missing, a resting protective stop rendered as no
+    # stop at all, and a position showed unprotected when it was not.
+    "validationerror",
 }
 
 
@@ -1060,6 +1067,10 @@ def actions(action: str):
 
 
 def main():
+    # Nothing in this package installed a log handler, so ib_async's record
+    # of IBKR's own order warnings went to a socket nobody reads.
+    from aitrader.logsetup import setup as setup_logging
+    setup_logging("api")
     import uvicorn
     from aitrader import portd
     s = settings()

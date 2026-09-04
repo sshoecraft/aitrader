@@ -48,6 +48,11 @@ SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.toml")
 DEFAULTS = {
     "data_dir": os.path.join(HOME, ".local", "share", "aitrader"),
     "state_dir": os.path.join(HOME, ".local", "state", "aitrader"),
+    # File logging for the long-running processes (<state_dir>/logs).
+    # WARNING keeps it a record of what went wrong rather than a
+    # transcript; widen it when diagnosing. Flat key, so it shows up in
+    # the dashboard's General settings with no UI work.
+    "log_level": "WARNING",
     "wake_floor_seconds": 5.0,
     "allow_live": False,
     # EXECUTION broker backend: "ibkr" (default), "alpaca", or "myse". Selects

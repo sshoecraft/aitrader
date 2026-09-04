@@ -635,6 +635,8 @@ def campaign_close(campaign_id: int, resolution: str,
 
 
 def main():
+    from aitrader.logsetup import setup as setup_logging
+    setup_logging("journal-mcp")
     mcp.run()
 
 

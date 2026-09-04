@@ -224,6 +224,8 @@ async def wait_until_session_close(ctx: Context) -> dict:
 
 
 def main():
+    from aitrader.logsetup import setup as setup_logging
+    setup_logging("scheduler-mcp")
     mcp.run()
 
 

@@ -2,6 +2,75 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.69.0] — 2026-09-04 — a warned order is a LIVE order
+
+### Why
+Four defects, one incident. Three protective stops on a futures position came
+back `validationerror`, and nothing in the stack could tell a **warning** from a
+**rejection** — so the agent, correctly refusing to hold what it could not
+protect, closed the position instead.
+
+### Fixed 1 — `settle()` replaces a fixed 2-second sample
+Eleven order paths did `await asyncio.sleep(2)` then judged whatever status
+happened to be showing. ib_async documents the sequence: *"If ValidationError
+happens on submit, the states go PreSubmitted -> ValidationError -> Submitted
+(if it can be ignored automatically), so order is still live."* Two seconds is
+not a settling time, it is a sample, and it lands mid-transition.
+
+`settle()` polls until the status leaves `TRANSIENT_STATUSES`
+(`""`, `pendingsubmit`, `validationerror`) then calls `check_rejected`. It
+usually returns FASTER than the sleep it replaced, and gives up after
+`SETTLE_TIMEOUT` (8s) rather than blocking an order path forever.
+`presubmitted` is deliberately NOT transient — a resting stop lives there.
+
+### Fixed 2 — the agent is never shown a word it has no meaning for
+`normalize_order` emitted `validationerror` as the order's state. The
+constitution's status vocabulary has no such entry, so it can only be read as
+"not protection" — which is exactly how a warned order became a missing stop.
+`order_status()` asks the trade whether it is live and reports `presubmitted` or
+`inactive` accordingly. The raw value is not discarded: it returns as
+`broker_status`, beside 1.68.1's `error`.
+
+A raising `isActive()` is caught and reported `inactive` — the cautious
+direction, since that reads as "no protection" and prompts a re-check rather
+than asserting a stop that may not exist.
+
+### Fixed 3 — open-order filters ask the trade, not a word list
+`get_orders(status="open")` matched a hand-maintained list of status names that
+omitted `validationerror`, which ib_async classes as an ACTIVE state. A live
+order was therefore invisible to the agent's own protection check and to the
+dashboard. It now tests `trade.isActive()`, with the old list only as a fallback
+if that raises. `api.py`'s `OPEN_ORDER_STATUSES` gains `validationerror` as a
+second line of defence.
+
+### Fixed 4 — the package installed NO logging handler, anywhere
+No `basicConfig`, no `FileHandler`, nothing. The MCP servers are stdio
+subprocesses of Claude Code under tmux, so their stderr goes to a socket nobody
+reads, and there is no systemd unit whose journal would catch it. ib_async had
+logged IBKR's actual warning — `"IBKR API validation warning: {trade}"` — and it
+went nowhere. **That is why today's root cause is still unknown**: the one piece
+of evidence that would have settled it in minutes did not exist.
+
+New `aitrader/logsetup.py`: a rotating file handler per process
+(`<state_dir>/logs/<name>.log`, 5MB x 3), wired into all four long-running
+entry points, capturing `ib_async` explicitly. WARNING by default so it records
+what went wrong rather than transcribing everything; `log_level` is a flat
+settings key, so it appears in the dashboard's General settings with no UI work.
+Never fatal — a process that cannot open its log still runs.
+
+Verified end to end, not just structurally: the handler writes, rotates, filters
+below its level, is idempotent per process, and captures
+`ib_async.wrapper: IBKR API validation warning: <Trade MGC stop 4365>` — the
+exact line that was missing.
+
+### Verified — `tests/order_status_settling.py` (29 checks)
+The documented IBKR sequence passed through; a real `Cancelled` still raising
+**with** IBKR's reason; the timeout bounded (0.051s on a never-settling order);
+a live warned order reading as working and a dead one as inactive; a raising
+`isActive()` failing safe; and all four fixes present at their call sites.
+
+**Seventeen suites, 499 checks, all passing.**
+
 ## [1.68.2] — 2026-09-04 — a held futures contract could not be ordered against
 
 ### What actually happened

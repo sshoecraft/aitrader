@@ -1754,6 +1754,11 @@ def flatten_all_residual_currencies(min_usd: float = 20.0) -> dict:
 
 
 def main():
+    # Nothing in this package installed a log handler. This server is a stdio
+    # subprocess of Claude Code under tmux, so its stderr — including
+    # ib_async's "IBKR API validation warning" lines — went nowhere.
+    from aitrader.logsetup import setup as setup_logging
+    setup_logging("broker-mcp")
     mcp.run()
 
 

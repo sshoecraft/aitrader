@@ -152,6 +152,53 @@ def pin_key_from_result(result):
 # Crypto supported on IBKR via Paxos + Zero Hash
 SUPPORTED_CRYPTO = ("BTC", "ETH", "LTC", "BCH", "SOL", "ADA", "XRP", "DOGE")
 
+# Statuses an order passes THROUGH, not ones it rests in. `settle()` waits these
+# out before judging an order.
+#
+# `validationerror` is the load-bearing one and it is NOT a rejection: in
+# ib_async, IBKR code 321 is in `warningCodes`, `ValidationError` appears in both
+# `ActiveStates` and `WorkingStates`, and the library's own comment reads "DO NOT
+# delete the trade object because the order is STILL LIVE at the broker." The
+# documented sequence is PreSubmitted -> ValidationError -> Submitted.
+#
+# PreSubmitted and Submitted are deliberately absent: a resting stop lives in
+# PreSubmitted, which is its final state, not a transition.
+TRANSIENT_STATUSES = ("", "pendingsubmit", "validationerror")
+
+# The order state the agent is shown when IBKR warned about a live order. The
+# constitution's status vocabulary has no entry for `validationerror`, so it can
+# only be read as "not protection" — which is how a warned-but-resting stop got
+# recorded as a missing one.
+WARNED_LIVE_STATUS = "presubmitted"
+
+
+def order_status(trade):
+    """The order's state, in the vocabulary the agent actually has.
+
+    `validationerror` is not in it. The constitution lists the statuses that
+    count as protection, and this is not one of them, so an order carrying it
+    can only be read as "no stop" — which is precisely how a warned-but-resting
+    stop gets recorded as a missing one, and how the same order becomes
+    invisible to every open-order filter downstream.
+
+    It is a WARNING, not a rejection. So ask the trade whether it is still live
+    and report that instead. The raw value is never discarded — it goes back as
+    `broker_status`, so nothing is hidden, and `error` (added 1.68.1) carries
+    IBKR's own words about why it warned.
+    """
+    status = str(trade.orderStatus.status).lower()
+    if status != "validationerror":
+        return status
+    try:
+        live = bool(trade.isActive())
+    except Exception:
+        # Never let a status lookup raise on an order path. An order we cannot
+        # classify is reported inactive, which is the cautious direction: it
+        # reads as "not protection" and prompts a re-check, rather than
+        # asserting a stop exists.
+        live = False
+    return WARNED_LIVE_STATUS if live else "inactive"
+
 # IBKR ZEROHASH quantity decimal limits per coin
 CRYPTO_QTY_DECIMALS = {
     "BTC": 8, "ETH": 6, "LTC": 6, "BCH": 6, "SOL": 6,
@@ -291,7 +338,7 @@ def normalize_order(trade):
         "qty": str(order.totalQuantity),
         "filled_qty": str(trade.orderStatus.filled),
         "filled_avg_price": str(trade.orderStatus.avgFillPrice),
-        "status": trade.orderStatus.status.lower(),
+        "status": order_status(trade),
         "type": normalize_order_type(order.orderType),
         "time_in_force": order.tif,
         # Factual order attribute, surfaced because it is not inspectable any
@@ -304,6 +351,10 @@ def normalize_order(trade):
         "stop_price": str(stop_price),
         "order_ref": getattr(order, "orderRef", "") or "",
         "created_at": str(trade.log[0].time) if trade.log else "",
+        # IBKR's own word for the state, kept whenever it differs from what the
+        # agent is shown — so translating `validationerror` never hides it.
+        **({"broker_status": str(trade.orderStatus.status)}
+           if str(trade.orderStatus.status).lower() != order_status(trade) else {}),
         # WHY it was rejected, not merely THAT it was. IBKR carries the reason in
         # trade.log, and this dict used to drop it: a rejected protective stop
         # came back as bare `status: "validationerror"` with no message, so the
@@ -470,6 +521,14 @@ class IBKRBroker(Broker):
     name = "ibkr"
 
     DEFAULT_POOL_SIZES = {"orders": 2, "status": 1, "data": 8}
+
+    # How long `settle()` will wait for an order status to stop transitioning,
+    # and how often it looks. The timeout is an upper bound that is almost never
+    # reached: a normal order leaves PendingSubmit in well under a second, so
+    # this typically returns FASTER than the fixed 2s sleep it replaced. It
+    # exists so a stuck status cannot block an order path forever.
+    SETTLE_TIMEOUT = 8.0
+    SETTLE_POLL = 0.25
 
     def __init__(self, host=None, port=None, client_id=None,
                  pool_mode=True, pool_sizes=None,
@@ -1229,8 +1288,7 @@ class IBKRBroker(Broker):
             order.tif = "DAY"
             self.apply_order_ref(order, client_tag)
             trade = self.ib.placeOrder(contract, order)
-            await asyncio.sleep(2)
-            self.check_rejected(trade)
+            await self.settle(trade)
             results.append(normalize_order(trade))
 
         if len(results) == 1:
@@ -1266,8 +1324,7 @@ class IBKRBroker(Broker):
         order.tif = "IOC"
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
-        await asyncio.sleep(2)
-        self.check_rejected(trade)
+        await self.settle(trade)
         return normalize_order(trade)
 
     @route_to("orders_pool")
@@ -1388,8 +1445,7 @@ class IBKRBroker(Broker):
                     order_obj = MarketOrder("BUY", qty)
                 order_obj.tif = "IOC"
                 trade = self.ib.placeOrder(contract, order_obj)
-                await asyncio.sleep(2)
-                self.check_rejected(trade)
+                await self.settle(trade)
                 order = normalize_order(trade)
                 direction = "buy"
 
@@ -1517,6 +1573,33 @@ class IBKRBroker(Broker):
             msg = errors[-1] if errors else f"Order {status}"
             raise RuntimeError(msg)
 
+    async def settle(self, trade):
+        """Wait for an order's status to stop being transient, THEN judge it.
+
+        Replaces a fixed `await asyncio.sleep(2)` followed by `check_rejected`.
+        Two seconds is not a settling time, it is a sample — and it lands in the
+        middle of a transition. ib_async documents the sequence explicitly
+        (`order.py`): "If ValidationError happens on submit, the states go
+        PreSubmitted -> ValidationError -> Submitted (if it can be ignored
+        automatically), so order is still live."
+
+        So the old code could sample `ValidationError`, hand it back as the
+        order's state, and report a live order as failed. That is what happened
+        to three protective stops on a futures position on 2026-09-04, 19 times
+        in total across the ledger, every one of them futures.
+
+        Returns as soon as the status settles — usually FASTER than the two
+        seconds it replaces — and gives up after SETTLE_TIMEOUT rather than
+        blocking an order path forever, reporting whatever state it has reached.
+        """
+        deadline = time.monotonic() + self.SETTLE_TIMEOUT
+        while time.monotonic() < deadline:
+            if str(trade.orderStatus.status).lower() not in TRANSIENT_STATUSES:
+                break
+            await asyncio.sleep(self.SETTLE_POLL)
+        self.check_rejected(trade)
+        return trade
+
     def round_crypto_price(self, price):
         """Round price to IBKR ZEROHASH minimum tick.
 
@@ -1556,8 +1639,7 @@ class IBKRBroker(Broker):
             order.tif = "IOC"
             self.apply_order_ref(order, client_tag)
             trade = self.ib.placeOrder(contract, order)
-            await asyncio.sleep(2)
-            self.check_rejected(trade)
+            await self.settle(trade)
             return normalize_order(trade)
 
         bracket = self.ib.bracketOrder(
@@ -1588,8 +1670,7 @@ class IBKRBroker(Broker):
         self.ib.placeOrder(contract, tp_order)
         self.ib.placeOrder(contract, sl_order)
 
-        await asyncio.sleep(2)
-        self.check_rejected(parent_trade)
+        await self.settle(parent_trade)
         return normalize_order(parent_trade)
 
     @route_to("orders_pool", pin_after=True)
@@ -1641,8 +1722,7 @@ class IBKRBroker(Broker):
                     order.outsideRth = True
                 self.apply_order_ref(order, client_tag)
                 trade = self.ib.placeOrder(contract, order)
-                await asyncio.sleep(2)
-                self.check_rejected(trade)
+                await self.settle(trade)
                 return normalize_order(trade)
             qty = self.round_crypto_qty(symbol, qty)
 
@@ -1652,8 +1732,7 @@ class IBKRBroker(Broker):
             order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
-        await asyncio.sleep(2)
-        self.check_rejected(trade)
+        await self.settle(trade)
         return normalize_order(trade)
 
     @route_to("orders_pool", pin_after=True)
@@ -1688,8 +1767,7 @@ class IBKRBroker(Broker):
             order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
-        await asyncio.sleep(2)
-        self.check_rejected(trade)
+        await self.settle(trade)
         return normalize_order(trade)
 
     @route_to("orders_pool", pin_after=True)
@@ -1737,8 +1815,7 @@ class IBKRBroker(Broker):
             order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
-        await asyncio.sleep(2)
-        self.check_rejected(trade)
+        await self.settle(trade)
         return normalize_order(trade)
 
     @route_to("orders_pool", pin_after=True)
@@ -1789,8 +1866,7 @@ class IBKRBroker(Broker):
             order.outsideRth = True
         self.apply_order_ref(order, client_tag)
         trade = self.ib.placeOrder(contract, order)
-        await asyncio.sleep(2)
-        self.check_rejected(trade)
+        await self.settle(trade)
         return normalize_order(trade)
 
     @route_to("orders_pool", mode="pinned", pinned_by="order_id")
@@ -1846,8 +1922,7 @@ class IBKRBroker(Broker):
             order.totalQuantity = float(qty)
 
         modified = self.ib.placeOrder(trade.contract, order)
-        await asyncio.sleep(2)
-        self.check_rejected(modified)
+        await self.settle(modified)
         return normalize_order(modified)
 
     @route_to("orders_pool", mode="scatter")
@@ -1875,13 +1950,26 @@ class IBKRBroker(Broker):
             # openTrades() can linger stale Trade objects after reconnect with
             # the same clientId. Filter to orders IBKR actually acknowledged
             # (have a permId), plus still-sending pendingsubmit orders.
+            # Ask the trade whether it is live; do NOT match a hand-maintained
+            # list of status names. The list omitted `validationerror`, which
+            # ib_async classes as an ACTIVE state — so an order IBKR merely
+            # warned about was resting at the broker and invisible here, to the
+            # dashboard, and to the agent's own protection check. A list has to
+            # be updated every time the broker adds a state; isActive() does not.
             trades = []
             for t in self.ib.openTrades():
                 status = t.orderStatus.status.lower()
                 perm_id = t.orderStatus.permId
-                if status in ("submitted", "presubmitted") and perm_id > 0:
-                    trades.append(t)
-                elif status == "pendingsubmit":
+                try:
+                    live = bool(t.isActive())
+                except Exception:
+                    live = status in ("submitted", "presubmitted", "pendingsubmit")
+                if not live:
+                    continue
+                # permId is IBKR's acknowledgement. An order still on its way out
+                # has none yet, so it is kept on status alone; a stale Trade left
+                # over from a reconnect on the same clientId is not.
+                if perm_id > 0 or status in ("pendingsubmit", "validationerror"):
                     trades.append(t)
         else:
             trades = self.ib.trades()
