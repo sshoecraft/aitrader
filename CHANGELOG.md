@@ -2,6 +2,41 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.67.2] — 2026-09-04 — journal_read could refuse to return the journal
+
+### Why
+On itrader, `journal_read(limit=20)` returned **97,861 characters across 165
+lines** and the call was REFUSED by the harness. The agent got an error and no
+journal at all — at the top of the cycle, in the step where it recovers what it
+was thinking and what it was waiting for.
+
+A journal body is the agent's own prose and has no natural size: a `reconcile`
+entry is a page of Markdown, and the default limit was **50**. Nothing capped
+the result. This is the same failure class as `get_bars`' 80-calendar-day
+default, which killed an atrader session — a tool whose output size is set by
+the data rather than by a cap.
+
+### Fixed — `cap_entries()` in the journal MCP (0.4.0 → 0.5.0)
+Bodies are trimmed to 1,200 characters and the whole result to 24,000, newest
+first. The 20-entry case that failed now returns all 20 entries as truncated
+heads inside 24,000 characters instead of failing entirely.
+
+**Nothing is silently shortened.** Each trimmed entry carries `truncated: true`
+and its real `full_length`, and the result carries a `notice` naming how many
+were cut and how to read one in full — `journal_read(limit=1)`, or narrowing by
+symbol/kind/since. A silent cap would read as "that IS the whole entry", which is
+the fabrication this project keeps having to design against.
+
+Both readers are capped, not just the one that failed: `journal_search` had the
+identical hole. Both defaults drop from 50 to 20.
+
+### Verified — `tests/journal_caps.py`
+21 checks, no server and no model: the real ~98k shape reduced under budget; the
+per-entry cap held; truncation flagged with its true length; newest-first order
+preserved; a notice that names the escape hatch; small results untouched with no
+invented flags; empty, missing and NULL bodies survived; and the caller's own
+rows not mutated.
+
 ## [1.67.1] — 2026-09-04 — the printed enable list had drifted from the real one
 
 ### Why

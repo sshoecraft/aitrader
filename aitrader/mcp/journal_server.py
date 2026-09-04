@@ -127,24 +127,86 @@ def journal_write(kind: str = None, body: str = None, symbol: str = None, tags: 
     return {"id": rowid, "ts": ts, "local": local_display(dt), "et": et_display(dt)}
 
 
+# A journal body is the agent's own prose and has no natural size. A `reconcile`
+# entry is a page; twenty of them came to 97,861 characters and the tool call was
+# REFUSED outright — the agent got an error and no journal at all, at the top of
+# the cycle where it recovers what it was thinking. The same failure class as
+# get_bars' 80-calendar-day default, which killed a session.
+BODY_CAP = 1200          # characters kept per entry
+TOTAL_CAP = 24000        # characters of body across the whole result
+
+
+def cap_entries(entries):
+    """Trim entry bodies to the caps above, newest first.
+
+    Returns (entries, notice); notice is None when nothing was dropped. Silence
+    would read as "that IS the whole entry", so every truncation is reported —
+    on the entry itself as `truncated`, and once in the notice.
+    """
+    entries = entries or []
+    kept, used, cut_bodies, dropped = [], 0, 0, 0
+    for row in entries:
+        row = dict(row)
+        body = row.get("body") or ""
+        if used >= TOTAL_CAP:
+            dropped += 1
+            continue
+        room = min(BODY_CAP, TOTAL_CAP - used)
+        if len(body) > room:
+            row["body"] = body[:room]
+            row["truncated"] = True
+            row["full_length"] = len(body)
+            cut_bodies += 1
+            used += room
+        else:
+            used += len(body)
+        kept.append(row)
+
+    if not cut_bodies and not dropped:
+        return kept, None
+    parts = []
+    if cut_bodies:
+        parts.append(f"{cut_bodies} of {len(entries)} bodies truncated to "
+                     f"{BODY_CAP} chars (each says so, with its full_length)")
+    if dropped:
+        parts.append(f"{dropped} entries omitted past the {TOTAL_CAP}-char total")
+    return kept, ("; ".join(parts) +
+                  ". Ask for one entry at a time (limit=1), or narrow by "
+                  "symbol/kind/since, to read anything in full.")
+
+
 @mcp.tool()
-def journal_read(limit: int = 50, kind: str = None, symbol: str = None,
+def journal_read(limit: int = 20, kind: str = None, symbol: str = None,
                  since: str = None) -> dict:
     """Read recent notebook entries, newest first, as {count, entries: [...]}.
 
     Filter by kind, symbol, and/or since (UTC ISO-8601). Read this at the top
     of every cycle to recover what you were thinking and waiting for.
+
+    Long bodies are TRUNCATED and the whole result is capped — see `notice` and
+    each entry's `truncated` flag. A reconcile entry is a page of prose, so 20 of
+    them ran to ~98,000 characters and the call failed outright. To read one in
+    full, ask for it alone: `journal_read(limit=1)`, or narrow with symbol/kind.
     """
     entries = J.journal_read(conn(), limit=limit, kind=kind, symbol=clean_symbol(symbol), since=since)
-    return {"count": len(entries), "entries": entries}
+    entries, notice = cap_entries(entries)
+    out = {"count": len(entries), "entries": entries}
+    if notice:
+        out["notice"] = notice
+    return out
 
 
 @mcp.tool()
-def journal_search(query: str, limit: int = 50) -> dict:
+def journal_search(query: str, limit: int = 20) -> dict:
     """Full-text-ish substring search over notebook bodies, newest first, as
-    {count, entries: [...]}."""
+    {count, entries: [...]}. Bodies are truncated and the result capped the same
+    way `journal_read` describes; `notice` says when anything was dropped."""
     entries = J.journal_search(conn(), query, limit=limit)
-    return {"count": len(entries), "entries": entries}
+    entries, notice = cap_entries(entries)
+    out = {"count": len(entries), "entries": entries}
+    if notice:
+        out["notice"] = notice
+    return out
 
 
 # ── positions of record (the "why" behind broker positions) ───────────────
