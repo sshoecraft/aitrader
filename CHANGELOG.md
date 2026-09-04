@@ -2,6 +2,65 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.68.0] — 2026-09-04 — shape is how you DECIDE, not what you record after deciding
+
+### The bug, and it was a design bug
+1.67.0 put the shape read in step 4's **TAKEN cell** — which fires only when the
+agent opens a position. Owner, on being shown a flat book with no pattern work
+anywhere: *"You don't need to hold an open position for pattern detection."*
+
+Correct, and the error is worse than misplacement. Shape is what you look at to
+decide **whether** to enter; putting the read behind the entry makes it an
+annotation on a decision already taken. That is the **identical** mistake caught
+one file earlier in this same release — `own_record.attach()` running after order
+dispatch, informing the next decision instead of the one being made — repeated
+one cell over, hours later.
+
+Observed on itrader: flat, all cash, cycling normally, and across every cycle
+since deploy there were zero calls to `measure`, zero to `fit_line`, and zero
+rows in `theses`. Nothing was broken. Nothing could fire.
+
+### Moved — the shape read now lives in 4(b) RANK
+RANK runs every cycle regardless of what is held or taken, and it is already the
+ordered list of what the agent thinks is best. Its **top three** now each carry
+either a `fit_line` (slope, r², n, `fit_id`) or `NO-LINE (k pivots seen)` with
+one clause why — *"even if you trade none — a flat book still reads shape, and
+shape is how you DECIDE, not what you record after."*
+
+The TAKEN cell keeps its structure price and its `own_record` line and carries
+the shape read over from (b) rather than repeating the requirement.
+
+### Migrated — the eyeball guard became a property of the tool
+Freeing the characters for this took a real migration, not word-shaving.
+REVIEW's structure cell carried ~300 characters explaining that a "higher-low"
+at the current price is the current price copied in, and that such a cell is not
+filled. `measure` with `op=pivots` **cannot make that error**: a pivot needs
+bars on BOTH sides, so the newest bars can never be returned as structure. The
+prose is now one sentence naming the tool and why it cannot hand you the current
+print dressed as structure.
+
+### Moved — the r²=1 warning went to the docstring
+Also cut from the prompt, and NOT lost: `fit_line`'s docstring says *"TWO points
+always give r2 = 1.0 — that is arithmetic, not evidence."* The agent reads it at
+the moment it makes the call, and a tool description costs none of the 40,000
+characters. `tests/constitution_contract.py` asserts it is stated there, because
+a mandatory fit plus an unmentioned r²=1 shortcut is a trap.
+
+**39,955 → 39,974 chars.** Deployed to itrader and restarted.
+
+### Deployment findings from the first live run
+- **The agent had been DOWN for twelve days.** `aitrader.service` stopped Aug 22
+  20:37, restarted Sep 3 20:58. Aug 21 had 36 journal entries, Aug 22 had one,
+  then nothing. Zero transactions in the window.
+- **The dashboard hid it.** `aitrader-snapshot.timer` is a separate unit polling
+  the API, which never went down, so equity kept recording 95 samples a day
+  ($44,885 → $44,915, which is what "not trading" looks like). The one signal a
+  person glances at kept moving while the trader was off. Nothing alerts on this.
+- **thesis-check is confirmed firing** every 5 minutes with clean exits, and the
+  forward-state hook is confirmed replaying real commitments (the MCL decision
+  zone, the USD/JPY stop, the crude re-decide levels) where ccloop had been
+  injecting an empty string.
+
 ## [1.67.3] — 2026-09-04 — install.sh could not read the config it was upgrading
 
 ### Why

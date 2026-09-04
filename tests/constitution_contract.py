@@ -132,7 +132,27 @@ def main():
           {"measure", "fit_line"} <= tools, str(sorted({"measure", "fit_line"} - tools)))
     check("NO-LINE is offered as an equal answer, not a penalty",
           "NO-LINE costs nothing" in text)
-    check("the 2-point r2=1 trap is stated", "r²=1 by construction" in text)
+
+    # The shape read first landed in the TAKEN cell, which fires only when the
+    # agent ENTERS something. A flat book then did no shape work at all, and the
+    # read arrived after the decision it was supposed to inform — the same
+    # mistake as own_record's attach() running after dispatch. It belongs in
+    # RANK, which runs every cycle whether or not anything is held or taken.
+    check("the shape read runs every cycle, in RANK",
+          "top THREE get a shape read" in text)
+    check("and is NOT gated on taking a position",
+          "shape is how you DECIDE" in text)
+    check("the TAKEN cell no longer carries the fit requirement",
+          "(3) EITHER `fit_line`" not in text)
+    # The trap is stated in fit_line's DOCSTRING, not the prompt: the agent
+    # reads it at the moment it makes the call, and a tool description costs
+    # none of the 40,000 characters. It has to be stated SOMEWHERE, though —
+    # a mandatory fit plus an unmentioned r²=1 shortcut is a trap.
+    server = read("aitrader/mcp/broker_server.py")
+    check("the 2-point r2=1 trap is stated on the tool that produces it",
+          "TWO points always give r2 = 1.0" in server)
+    check("and n_points is returned so the agent can see it",
+          "n_points" in server)
     check("a fit must carry its receipt", "`fit_id`" in text)
     check("the line is NOT mandated as the invalidation",
           "invalidation` you pass with the order" not in text)
