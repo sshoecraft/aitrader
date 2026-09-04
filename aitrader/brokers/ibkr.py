@@ -792,7 +792,7 @@ class IBKRBroker(Broker):
             # entirely or opens a phantom new one in the wrong contract).
             held = self.held_contracts(symbol)
             if len(held) == 1:
-                return held[0][0]  # already qualified
+                return self.orderable(held[0][0], symbol)
             if len(held) > 1:
                 raise ValueError(
                     f"{symbol} has {len(held)} distinct held contracts under "
@@ -1438,6 +1438,39 @@ class IBKRBroker(Broker):
                         return None
                     break
         return None
+
+    def orderable(self, contract, symbol):
+        """A POSITION's contract is not an ORDER's contract.
+
+        `ib.positions()` returns contracts carrying conId, symbol, expiry,
+        multiplier and currency but NO `exchange` — a position is not routed
+        anywhere, so IBKR supplies no routing destination. Handing one straight
+        to `placeOrder` is rejected: error 321, "Missing order exchange".
+
+        The SHAPE of that bug is what made it dangerous. With no position,
+        `make_contract` resolves the front month and qualifies it, so an OPENING
+        order always works. The instant the position exists, the held-contract
+        branch returns the stub instead — so every order AFTER the entry fails,
+        and the first order after an entry is the protective stop. Live on
+        2026-09-04: 2 MGC opened cleanly, then three stop attempts (two
+        stop-market, one stop-limit) were rejected in a row, leaving 197% of
+        equity unprotected into a three-day weekend. The old comment here read
+        "already qualified"; a position contract never is.
+
+        Fills the exchange from the contract spec rather than re-qualifying, so
+        it costs no round-trip on the protective-order path. Returns the
+        contract untouched when it already has one, and never mutates ib_async's
+        own position object.
+        """
+        if getattr(contract, "exchange", ""):
+            return contract
+        exchange = FUTURES_SPECS.get(symbol, {}).get("exchange")
+        if not exchange:
+            return contract
+        import copy
+        out = copy.copy(contract)
+        out.exchange = exchange
+        return out
 
     def held_contracts(self, symbol):
         """Return [(contract, qty), ...] for every DISTINCT contract (by conId)

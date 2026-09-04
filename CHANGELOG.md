@@ -2,6 +2,76 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.68.2] — 2026-09-04 — a held futures contract could not be ordered against
+
+### What actually happened
+itrader opened 2 MGC, tried three times to protect it (`place_stop_order` twice,
+`place_stop_limit_order` once), got `validationerror` on all three with no
+reason attached, and **flattened the position rather than carry it unprotected**
+— out at 4443.1/4438.7 against 4424.2/4428.6, about +$290. That is the House
+fuse working: it could not protect it, so it did not hold it.
+
+Verified directly against the gateway afterwards with a read-only probe on its
+own client id: IBKR had exactly **one** open order account-wide (the MU stop).
+Orders 762/763/764 never rested.
+
+### Established, and it is not what either first guess said
+- `validationerror` is a **warning status, not a rejection**. In ib_async 2.1.0
+  IBKR code 321 is in `warningCodes`, `ValidationError` is in both `ActiveStates`
+  and `WorkingStates`, and the library's own comment reads *"DO NOT delete the
+  trade object because the order is STILL LIVE at the broker."*
+- `get_orders(status="open")` admits only `submitted / presubmitted /
+  pendingsubmit`, and `api.py`'s `OPEN_ORDER_STATUSES` carries the same list. An
+  order in a warned-but-live state is therefore **invisible to the agent's own
+  protection check and to the dashboard**.
+- Across the whole cycle ledger: **19 `validationerror`s, every one futures**
+  (MCL/MHG/MGC), none on stock or forex — against 118 clean stock orders.
+- The precise IBKR warning text is **unrecoverable**: the package installs no
+  logging handler, the stack runs under tmux rather than a systemd unit, and the
+  state log directory is empty. 1.68.1's `error` field will name it next time.
+
+### Fixed — `orderable()` in `aitrader/brokers/ibkr.py`
+A latent defect found while investigating, and NOT the cause of the above.
+`make_contract` short-circuits to the held contract when a futures position
+exists, commented "already qualified". It is not: `ib.positions()` returns
+contracts with conId, symbol, expiry and multiplier but **no `exchange`**, and
+ib_async's `updatePortfolio` decoder likewise fills `primaryExchange` and leaves
+`exchange` empty. Handed to `placeOrder` that is IBKR error 321, "Missing order
+exchange".
+
+The shape is the hazard: with no position, `make_contract` resolves the front
+month and qualifies it, so an **opening** order always works — the stub is only
+returned once the position exists, so the first order it can break is the
+protective stop. `orderable()` fills the exchange from the contract spec (no
+round-trip on the protective-order path), returns an already-routed contract
+untouched, and never mutates ib_async's own position object.
+
+### Added — `tests/futures_orderable_contract.py` (35 checks)
+The live MGC stub reproduced exactly; every one of the 18 futures specs able to
+supply a routing exchange; every other contract field preserved; the source
+object unmutated; an unknown symbol degrading rather than inventing a venue.
+
+### Added — `tests/ibkr_open_orders_probe.py`
+Read-only. Lists every open order at IBKR with its raw status and flags any that
+the `get_orders` filter would hide, on its own client id so it cannot disturb
+the running agent. Two bugs in it, both caught by running it: `reqAllOpenOrders`
+and `reqPositions` are sync wrappers that raise "event loop is already running"
+inside `asyncio.run`, and `positions()` reads a cache that a fresh connection
+has not filled — without the request it returns `[]`, which reads as a flat
+account and is exactly the wrong answer to be confidently wrong about.
+
+### Still open
+1. All five order-placement methods sample `trade.orderStatus` a fixed 2 s after
+   `placeOrder` and treat that as final. A transient warning must be waited out,
+   not snapshotted.
+2. `normalize_order` should never surface `validationerror` as the order state —
+   the constitution's status vocabulary has no entry for it, so the agent can
+   only read it as "not protection".
+3. Open-order filters should test `trade.isActive()` rather than a
+   hand-maintained status list, so a live order can never be hidden.
+4. The package installs no logging handler at all, which is why the one piece of
+   evidence that would have closed this in minutes does not exist.
+
 ## [1.68.1] — 2026-09-04 — a rejected order said THAT it failed, never WHY
 
 ### Why
