@@ -2,6 +2,51 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.67.3] — 2026-09-04 — install.sh could not read the config it was upgrading
+
+### Why
+Re-running `./install.sh` on itrader — a live node whose `settings.toml` reads
+`broker = "ibkr"` — finished with **"Done — aitrader installed (broker=alpaca)"**.
+
+`$BROKER` only ever came from `--broker`, `--answers`, or the interactive
+wizard. Nothing read an EXISTING `settings.toml`, so every upgrade of a
+configured node ran with the default `alpaca` regardless of what that node was.
+Three things then went wrong at once, all silently:
+
+- **The IBKR client was dropped from the install.** `EXTRAS` gains `,ibkr` only
+  when `$BROKER` is `ibkr`, so the pip install ran without it. It did no visible
+  harm here only because `--force-reinstall` of a wheel without an extra does
+  not *remove* an already-present `ib_async` — a fresh clone-and-install of an
+  IBKR node from the same config would have come up with no broker at all.
+- **The gateway step was skipped** (`[ "$BROKER" = "ibkr" ]` guards it).
+- **Services were never enabled.** With no `ALPACA_KEY` in the shell, the
+  credential check set `TEMPLATE=1`, which sets `NO_SERVICES=1`. So the
+  installer printed the fresh-install *"NEXT — edit your two files"* banner, and
+  the "skipped enabling" line, to a node that had been trading for months.
+
+### Fixed
+`install.sh` now parses an existing `settings.toml` into `BROKER`,
+`DATA_BROKER`, `API_PORT`, `UI_PORT` and `MODEL` before anything branches on
+them, and reports what it read. An existing `secrets.toml` sets `CONFIGURED=1`,
+which clears `TEMPLATE` — a node that already has keys is not a fresh install
+and its services still get enabled.
+
+Verified on itrader: the same command now reports
+`read existing config: broker=ibkr data_broker=alpaca api_port=2499`, descends
+into the (idempotent) gateway installer, and takes the ibkr branch.
+
+`tests/installer_coverage.py` gains 5 checks over the upgrade path.
+
+### Deployed
+itrader upgraded to 1.67.2 and restarted: all four units active, IBKR stack
+intact, **10 timers** — `aitrader-thesis-check` (every 5 min) and
+`aitrader-audit` (Mondays) had never been enabled, being the two the drifted
+enable list of 1.67.1 omitted.
+
+The forward-state hook is live and printing real commitments into each new
+session — the MCL short's decision zone, the USD/JPY stop, the crude re-decide
+levels — where ccloop had been injecting an empty string.
+
 ## [1.67.2] — 2026-09-04 — journal_read could refuse to return the journal
 
 ### Why

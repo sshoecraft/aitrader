@@ -164,6 +164,25 @@ def main():
           removed - installed <= {"trader_ui"},
           f"phantom {sorted(removed - installed - {'trader_ui'})}")
 
+    print("\nan upgrade reads the config it is upgrading:")
+    # $BROKER used to come only from --broker/--answers/the wizard, so re-running
+    # install.sh on a configured node left it at its "alpaca" default whatever
+    # the node was. On an IBKR node that dropped ",ibkr" from EXTRAS, skipped the
+    # gateway step, and — with no ALPACA_KEY in the environment — set TEMPLATE=1,
+    # hence NO_SERVICES=1, so the services were never enabled and the
+    # fresh-install banner was printed to a node that had run for months.
+    sh_up = read("install.sh")
+    check("install.sh parses the existing settings.toml",
+          'done < "$SETTINGS"' in sh_up)
+    check("and assigns BROKER from it",
+          re.search(r"broker\)\s+BROKER=", sh_up) is not None)
+    check("an existing secrets.toml marks the node CONFIGURED",
+          "CONFIGURED=1" in sh_up)
+    check("CONFIGURED clears TEMPLATE, so an upgrade still enables services",
+          '[ "$CONFIGURED" -eq 1 ] && TEMPLATE=0' in sh_up)
+    check("the ibkr pip extra is still keyed off BROKER",
+          '[ "$BROKER" = "ibkr" ] && EXTRAS="$EXTRAS,ibkr"' in sh_up)
+
     print("\nthe enable list is written once, not copied:")
     # install.sh built $ENABLE and then ALSO printed a hand-copied literal of it
     # in the fresh-install NEXT block. The copy drifted: it was missing

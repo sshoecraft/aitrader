@@ -245,6 +245,47 @@ if [ "$INTERACTIVE" -eq 1 ]; then
 fi
 [ -z "$UI_PORT" ] && UI_PORT=$((API_PORT+1))
 
+# ── an UPGRADE must read the config it is upgrading ──────────────────────────
+# Everything below branches on $BROKER, and until now $BROKER only ever came
+# from --broker, --answers or the wizard. Re-running install.sh on a configured
+# node therefore left it at its "alpaca" default no matter what the node
+# actually was, and three things went wrong at once on every IBKR upgrade:
+#   * EXTRAS never got ",ibkr", so the IBKR client was dropped from the install;
+#   * the gateway step was skipped;
+#   * with no ALPACA_KEY in the environment the case below set TEMPLATE=1,
+#     which sets NO_SERVICES=1 — so services were never enabled, and the
+#     installer printed the fresh-install "edit your two files" banner to
+#     someone who had been running for months.
+# Observed on itrader 2026-09-04: "Done — aitrader installed (broker=alpaca)"
+# against a settings.toml reading broker = "ibkr".
+if [ -f "$SETTINGS" ] && [ "$RECONFIGURE" -eq 0 ]; then
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    case "$line" in
+      broker*=*|data_broker*=*|api_port*=*|ui_port*=*|model*=*) : ;;
+      *) continue ;;
+    esac
+    key="${line%%=*}"; val="${line#*=}"
+    key="$(printf '%s' "$key" | tr -d ' \t')"
+    val="$(printf '%s' "$val" | tr -d ' \t' | sed 's/^"//; s/"$//')"
+    [ -n "$val" ] || continue
+    case "$key" in
+      broker)      BROKER="$val" ;;
+      data_broker) DATA_BROKER="$val" ;;
+      api_port)    API_PORT="$val" ;;
+      ui_port)     UI_PORT="$val" ;;
+      model)       MODEL="$val" ;;
+    esac
+  done < "$SETTINGS"
+  info "read existing config: broker=$BROKER${DATA_BROKER:+ data_broker=$DATA_BROKER} api_port=$API_PORT"
+fi
+
+# An existing secrets.toml means this node is already configured, whatever is or
+# is not in this shell's environment — so it is not a fresh install and its
+# services must still be enabled.
+CONFIGURED=0
+[ -f "$SECRETS" ] && [ "$RECONFIGURE" -eq 0 ] && CONFIGURED=1
+
 # If the broker's creds weren't supplied (and we're not in the wizard), seed
 # editable TEMPLATES instead of failing — the user fills them in and enables. This
 # is the default "clone → install → edit two files → done" flow.
@@ -254,7 +295,10 @@ case "$BROKER" in
   ibkr)   : ;;  # no aitrader creds needed; gateway setup (gateway/) handles IBKR login
   *) die "unknown broker: $BROKER" ;;
 esac
-[ "$TEMPLATE" -eq 1 ] && NO_SERVICES=1   # don't enable services with no keys yet
+# Don't enable services with no keys yet — but a node that already HAS a
+# secrets.toml has keys, so an upgrade never takes this branch.
+[ "$CONFIGURED" -eq 1 ] && TEMPLATE=0
+[ "$TEMPLATE" -eq 1 ] && NO_SERVICES=1
 
 # ── write settings.toml + secrets.toml ───────────────────────────────────────
 step "Write config ($CONFIG_DIR)"
