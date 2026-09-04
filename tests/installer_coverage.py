@@ -212,6 +212,20 @@ def main():
     check("uninstall.sh removes the run dir that holds it",
           "$DATA_DIR/run" in read("uninstall.sh"))
 
+    print("\na timer-driven script builds its broker the way the servers do:")
+    # bin/aitrader-universe did `BrokerRouter(settings())` — a Settings object
+    # where the router wants a broker — and failed every night for six weeks
+    # with "'Settings' object has no attribute 'get_available_types'". Nothing
+    # noticed: the survey join is additive, so the multi-horizon columns simply
+    # never appeared, and the constitution kept offering them to the agent.
+    for name in sorted(scripts_in_bin()):
+        code = [ln for ln in read(f"bin/{name}").splitlines()
+                if not ln.lstrip().startswith("#")]
+        if any("BrokerRouter(" in ln.split("#", 1)[0] for ln in code):
+            check(f"bin/{name} does not construct BrokerRouter by hand", False)
+        if any("broker_server import broker" in ln for ln in code):
+            check(f"bin/{name} uses the shared broker factory", True)
+
     print(f"\n{'FAILED: ' + ', '.join(FAILURES) if FAILURES else 'all checks passed'}")
     return 1 if FAILURES else 0
 

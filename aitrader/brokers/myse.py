@@ -12,8 +12,9 @@ Stocks only. Like the IBKR/Alpaca backends here, this does NOT enforce long-only
 server-side. Configure with secrets.toml: myse_api_key (+ optional myse_host).
 """
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
+import logging
 import threading
 import time as _time
 from concurrent.futures import ThreadPoolExecutor
@@ -21,8 +22,10 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from aitrader.asset_types import AssetType
+from aitrader.asset_types import AssetType, partition_equities
 from aitrader.broker import Broker
+
+log = logging.getLogger("myse")
 
 # Fixed HTTP timeout — finite so a stalled socket can't wedge a thread forever.
 HTTP_TIMEOUT_SEC = 30.0
@@ -407,7 +410,14 @@ class MYSEBroker(Broker):
             raise ValueError(f"MYSE only supports stocks (got {asset_type})")
         rows = self.request("GET", "/assets",
                             params={"asset_class": "stock"}) or []
-        return [normalize_asset(a) for a in rows if a.get("tradable")]
+        # Same rule as Alpaca: a warrant, right or SPAC unit listed under the
+        # stock class is not a stock and is not part of the STOCK universe.
+        kept, dropped = partition_equities(
+            [normalize_asset(a) for a in rows if a.get("tradable")])
+        if dropped:
+            log.info("stock universe: %d stocks; not stocks, left out: %s",
+                     len(kept), dropped)
+        return kept
 
     def get_snapshot(self, symbol, asset_type=None):
         quote = self.request("GET", f"/quotes/{symbol}/latest")

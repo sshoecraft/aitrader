@@ -23,7 +23,7 @@ Unlike /src/trader's AlpacaBroker, this does NOT enforce long-only — the agent
 owns sizing/direction (CLAUDE.md §2), matching aitrader's IBKR backend.
 """
 
-__version__ = "0.7.2"
+__version__ = "0.7.3"
 
 import logging
 import time as _time
@@ -62,7 +62,7 @@ from alpaca.data.enums import DataFeed
 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 from alpaca.common.exceptions import APIError
 
-from aitrader.asset_types import AssetType, normalize_crypto_symbol
+from aitrader.asset_types import AssetType, normalize_crypto_symbol, partition_equities
 from aitrader.broker import Broker
 
 log = logging.getLogger("alpaca")
@@ -960,6 +960,15 @@ class AlpacaBroker(Broker):
                 "asset_class": enum_val(getattr(a, "asset_class", "")),
                 "fractionable": bool(getattr(a, "fractionable", False)),
             })
+        if asset_type == AssetType.STOCK:
+            # Alpaca's us_equity class also holds warrants, rights and SPAC
+            # units. The STOCK universe is stocks; the rest are a different
+            # instrument, not a small stock. Each is still quotable and
+            # orderable by symbol — only the enumerated list changes.
+            result, dropped = partition_equities(result)
+            if dropped:
+                log.info("stock universe: %d stocks; not stocks, left out: %s",
+                         len(result), dropped)
         return result
 
     # ── snapshots ───────────────────────────────────────────────────────

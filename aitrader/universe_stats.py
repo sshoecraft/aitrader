@@ -37,7 +37,7 @@ Runs from its own daily timer, OUTSIDE the agent loop: these values only change
 when a session completes, and computing them is not a decision the agent makes.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 import math
 
@@ -166,6 +166,12 @@ BAR_ADJUSTMENT = "split"
 BATCH_SYMBOLS = 200
 
 
+def type_key(asset_type):
+    """The store's asset_type column: the enum's value ("stock"), or the string
+    as given. Never str(enum), which is "AssetType.STOCK"."""
+    return getattr(asset_type, "value", None) or str(asset_type)
+
+
 def get_db(path=None):
     if path is None:
         path = UNIVERSE_DB
@@ -248,7 +254,12 @@ def refresh_type(broker, conn, asset_type, computed_at, start,
     if limit:
         symbols = symbols[:limit]
 
-    st = {"asset_type": str(asset_type), "universe": len(symbols),
+    # The store key is the plain type name ("stock"), which is what
+    # load_for_type is asked for at survey time. str(AssetType.STOCK) is
+    # "AssetType.STOCK": rows written under that key are never joined, and the
+    # survey reads exactly as if the job had never run.
+    key = type_key(asset_type)
+    st = {"asset_type": key, "universe": len(symbols),
           "stored": 0, "no_bars": 0, "failed_batches": 0}
 
     for group in chunks(symbols, batch):
@@ -268,7 +279,7 @@ def refresh_type(broker, conn, asset_type, computed_at, start,
             if not series:
                 st["no_bars"] += 1
                 continue
-            upsert(conn, str(asset_type), sym, compute(series), computed_at)
+            upsert(conn, key, sym, compute(series), computed_at)
             st["stored"] += 1
         if progress:
             progress(st)

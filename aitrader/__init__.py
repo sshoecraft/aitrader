@@ -10,4 +10,4 @@ See CLAUDE.md (the Founding Design Brief) for the hard boundary between
 infrastructure (allowed here) and cognition (NEVER here).
 """
 
-__version__ = "1.7.4"
+__version__ = "1.70.1"

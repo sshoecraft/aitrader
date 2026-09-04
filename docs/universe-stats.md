@@ -88,8 +88,29 @@ survey.
 
 The arithmetic was checked against an independent scan over the same real daily
 bars (56 cross-asset ETFs, 7,840 rows): **28 figures across 7 instruments matched
-exactly** (ret5, ret20, atr_pct, pos52). The broker pull itself is verified at
-deploy against its named observable — the survey ACT rate, baseline 8.3%.
+exactly** (ret5, ret20, atr_pct, pos52).
+
+The pull itself was NOT verified at deploy, whatever the earlier text here said.
+The runner built its router as `BrokerRouter(settings())` — a Settings object
+where the router wants a broker — and failed every night from its first run with
+`'Settings' object has no attribute 'get_available_types'`. Because the join is
+additive, nothing downstream noticed: the survey CSV simply never carried the
+columns, while the constitution kept offering `ret20 / pos52 / atr_pct / sector`
+to the agent as lenses. Six weeks. The tell was a `universe.db` of 16 KB with an
+mtime of its creation day. Fixed in 1.70.1: the runner now takes its broker from
+the same factory the MCP server uses (`aitrader.mcp.broker_server.broker`), and
+`tests/installer_coverage.py` refuses a `bin/` script that constructs a
+`BrokerRouter` by hand.
+
+Behind it sat a second defect that the first had hidden: `refresh_type` keyed
+rows by `str(asset_type)` — `"AssetType.STOCK"` for the enum the runner passes —
+while the join asks for `"stock"`. A populated store would still have joined
+nothing. `type_key()` stores the enum's value; `tests/universe_stats_store.py`
+drives the refresh into an in-memory store and reads it back the survey's way.
+Verify a node with:
+
+    ls -la ~/.local/state/aitrader/universe.db          # mtime = last night
+    head -1 ~/.local/state/aitrader/snapshots_stock.csv  # carries ret20 ... industry
 
 ## Open work
 

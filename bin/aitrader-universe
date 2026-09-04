@@ -32,7 +32,7 @@ Usage:
   aitrader-universe --limit 50 --stats    # small pass (testing), then the shape
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 import argparse
 import datetime
@@ -41,8 +41,12 @@ import sys
 
 from aitrader import universe_stats
 from aitrader.asset_types import AssetType
-from aitrader.brokers.router import BrokerRouter
-from aitrader.config import settings
+# The same factory the broker MCP uses: execution broker (paper fuse, client-id
+# lease) with the configured data broker in front of it. 0.1.0 built
+# `BrokerRouter(settings())` — a Settings object where the router wants a
+# broker — and failed every night, unnoticed, because the survey join is
+# additive and an absent column looks like a node that never ran the job.
+from aitrader.mcp.broker_server import broker as build_broker
 from aitrader.timeutil import to_et, utcnow, utcnow_iso
 
 
@@ -60,7 +64,12 @@ def main():
         days=universe_stats.PULL_CALENDAR_DAYS)).date().isoformat()
     now = utcnow_iso()
 
-    broker = BrokerRouter(settings())
+    try:
+        broker = build_broker()
+    except Exception as exc:                # noqa: BLE001 - say why, then exit 1
+        print(f"{stamp}  FAILED: cannot connect a broker: "
+              f"{type(exc).__name__}: {exc}")
+        return 1
     conn = universe_stats.get_db(args.universe_db)
 
     if args.asset_type:

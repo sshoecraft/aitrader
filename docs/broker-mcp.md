@@ -395,12 +395,33 @@ score: `rank_instruments(by="day_range_pct")` just works, no wiring needed,
 and the agent still floors/ranks/decides entirely on its own. See CHANGELOG
 1.49.5.
 
+1.70.0: the STOCK universe holds stocks. Alpaca files warrants, rights and
+SPAC units under the same `us_equity` class as common stock, and
+`get_tradeable_assets(STOCK)` passed all ~860 of them into the survey — so the
+floorless `pct_1d` ranking the survey step mandates was, by construction, a
+list of warrant tickers trading a few thousand dollars (ACONW, GFAIW, QUMSR,
+RIV.RT ...). On 2026-09-04 that left the agent five real companies to judge
+"is any stock worth buying" against. `aitrader.asset_types.equity_kind` now
+classifies each us_equity listing as `stock` / `warrant` / `right` / `unit`
+from the vendor's NAME, with the symbol-suffix convention (5th-letter W/U,
+`.WS*`, `.RT`, `.U`) as the backstop; `AlpacaBroker` and `MYSEBroker` keep the
+stocks and log the rest per kind. The rules are deliberately narrow — "unit"
+alone would drop every MLP ("Common Units representing limited partner
+interests"), "right" alone would drop depositary shares "representing the
+right to receive" ordinary shares — and anything unrecognised stays a stock.
+Verified on the live list: 13,393 rows → 12,531 stocks. A warrant is still
+quotable and orderable by symbol; it is no longer *offered* as a stock. Stale
+rows were never the problem: `fresh_only` already defaults on and dropped up
+to 5,647 rows per call that day. `tests/equity_kinds.py` (fixed cases, plus
+the full vendor dump from `tests/alpaca_asset_kinds_probe.py`).
+
 ## Deliberately absent (would be cognition)
 No screen/score/signal that decides what is *good* — no edge/quality shortlist,
 no confidence number, no buy/sell or indicator-gate. The movers feeds above rank
 by a raw FACT (% move, volume), not by edge; that's the line. No "get news"
-(native to Claude). `get_tradeable_assets` returns the raw LIST of what exists;
-surveying it is the agent's job.
+(native to Claude). `get_tradeable_assets` returns the raw LIST of what exists
+in a class (a warrant is not in the stock class — that is instrument kind, a
+fact, not a quality cut); surveying it is the agent's job.
 
 ## Status
 Built and **LIVE-verified (2026-06-15)** against paper account `DU0000000` via the

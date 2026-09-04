@@ -2,6 +2,111 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.70.1] — 2026-09-04 — the multi-horizon columns never existed
+
+### What
+`bin/aitrader-universe` built its router as `BrokerRouter(settings())`, handing
+the router a Settings object where it wants a broker. It has failed every night
+since it was installed — `'Settings' object has no attribute
+'get_available_types'` — and `universe.db` on itrader is 16 KB, empty, with the
+mtime of the day it was created. The survey CSV therefore never carried
+`ret20 / ret63 / ret252 / atr_pct / pos52 / dd52 / sector / industry`, while the
+constitution's step 3 kept offering them to the agent as lenses "that work on a
+shut tape". Every survey since 1.5x has been single-session only.
+
+Found while answering the lens question: a trend lens on a column that does not
+exist returns nothing, so this had to be true before any lens change could mean
+anything. `docs/universe-stats.md` said the pull was "verified at deploy". It
+was not; the doc now says so.
+
+### Why nothing noticed
+The join is additive by design — a node that has never run the job is
+"unaffected" — so the failure mode was silence, not an error. A timer unit's
+failure lands in the user journal and nowhere else.
+
+### Fixed 1 — the runner could not build a broker
+It takes its broker from the same factory the MCP server uses
+(`aitrader.mcp.broker_server.broker`), which builds the execution broker with
+its paper fuse and client-id lease and the Alpaca data broker in front of it.
+`tests/installer_coverage.py` now refuses any `bin/` script that constructs a
+`BrokerRouter` by hand.
+
+### Fixed 2 — and once it could, it stored under a key the survey never reads
+Found by running the fixed runner live against a scratch db: 39 of 40 names
+stored with real values, keyed `AssetType.STOCK`. `refresh_type` wrote
+`str(asset_type)`, the enum's repr, while `snapshot_type_to_csv` asks
+`load_for_type(conn, "stock")`. Fixing the first defect alone would have
+produced a full `universe.db` and a survey CSV still without the columns —
+the same silence, one layer down. `type_key()` now stores the enum's value.
+
+### Verified
+`tests/universe_stats_store.py` drives `refresh_type` with the enum the runner
+passes into an in-memory store and reads it back the way the survey does: rows
+land under `stock`, every horizon column is present, nothing is keyed
+`AssetType.*`. Live on itrader, second run: rows keyed `stock`, and
+`load_for_type(conn, "stock")` returns them.
+
+## [1.70.0] — 2026-09-04 — the STOCK universe holds stocks
+
+### Why
+Asked whether there was really no stock worth buying with $23k idle, the
+answer from the cycle record was that the agent had not been asked the
+question. Across nine cycles its stock survey returned 48 distinct symbols,
+and about half were warrants, rights and SPAC units — ACONW, GFAIW, QUMSR,
+RIV.RT — trading a few thousand dollars each. The floorless %-move ranking
+the survey step mandates is, by construction, a ranking of those. The real
+companies it engaged were five.
+
+Alpaca files warrants, rights and SPAC units under the same `us_equity` asset
+class as common stock, and `get_tradeable_assets(STOCK)` passed all of them
+into the universe. A warrant is not a small stock; it is a different
+instrument, and the list primitive was mislabelling it.
+
+### Added — `equity_kind` / `partition_equities` (`aitrader/asset_types.py`)
+Classifies a us_equity listing as `stock`, `warrant`, `right` or `unit` from
+the vendor's own NAME, with the exchange's symbol-suffix convention as the
+backstop (5th-letter W/U, `.WS`/`.WSA`, `.RT`, `.U`) for the names that do not
+say it — PSNYW is "Class C-1 ADS (ADW)", an American depositary warrant. This
+is a fact about the instrument, not an opinion about it, so it sits on the
+infra side.
+
+The specific rules matter because the naive ones drop real companies:
+- "unit" alone would remove Energy Transfer, Plains, Kimbell and every other
+  MLP ("Common Units representing limited partner interests"), plus preferred
+  and corporate units. A unit is a unit only when the name describes a bundle
+  ("each consisting of", an acquisition vehicle) or the symbol says `.U`/5th-U.
+- "right" alone would remove America Movil, RLX and Waterdrop, whose
+  depositary shares are "each representing the right to receive" ordinary
+  shares. The rule excludes "right to".
+- Anything unrecognised is a stock — the safe direction, since a wrong
+  `stock` is one junk row the agent's own floor still sees, and a wrong
+  `warrant` hides a company.
+
+Verified against the live list (`tests/alpaca_asset_kinds_probe.py` dumps
+it): 13,393 active tradable us_equity rows → 12,531 stocks; 437 warrants, 124
+rights, 301 units left out. Every 5th-letter W or U symbol on the whole list
+carries a matching name except that one Polestar warrant. `tests/equity_kinds.py`
+holds 50 fixed cases off the vendor's real wording and, given the dump, lists
+every row where symbol and name disagree with the classifier's call on each.
+
+### Changed — `get_tradeable_assets(STOCK)` returns stocks
+`AlpacaBroker` and `MYSEBroker` both partition the list and log what was left
+out, per kind, at INFO. The snapshot CSV, `rank_instruments` and the
+`aitrader-universe` stats refresh all enumerate through this call, so all three
+narrow together. Nothing else changes: a warrant is still quotable and
+orderable by symbol, it is simply no longer offered as a stock.
+
+### Fixed — the API reported version 1.7.4
+`aitrader/__init__.py` had not been revved since 1.7.4 and `/status` showed
+it. It now carries the package version.
+
+### Not changed, on purpose
+Stale-row exclusion was asked for and already exists: `rank_instruments`
+defaults `fresh_only=True` and today's calls dropped up to 5,647 rows each on
+it. The five calls that ran without it were the agent switching it off.
+Thinly traded common stock is not excluded either — a liquidity floor is the
+agent's number, and the survey step already forces a floored pass.
+
 ## [1.69.0] — 2026-09-04 — a warned order is a LIVE order
 
 ### Why
