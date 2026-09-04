@@ -85,8 +85,8 @@ period-window timezone bug to fix here; `day_pl` was the only UTC-vs-ET selectio
 |---|---|
 | `GET /health` | broker reachable? + version |
 | `GET /status` | account + positions + orders + `heat` aggregate + `day_pl` (cached ~3s) |
-| `POST /sell?symbol=` | mechanical `close_position` (deterministic client tag); usually one order dict, or `{count, orders}` if the symbol held more than one distinct futures contract |
-| `POST /cancel/{order_id}` | cancel one order |
+| `POST /sell?symbol=` | mechanical `close_position` (deterministic client tag); usually one order dict, or `{count, orders}` if the symbol held more than one distinct futures contract. A broker refusal returns **502 with the broker's message as the body**, not 500 |
+| `POST /cancel/{order_id}` | cancel one order; same 502-with-message on a broker refusal |
 | `GET /portfolio_history?period=&timeframe=` | equity curve from journal equity snapshots, windowed by `period` (ET-aware: 1D=since ET midnight, YTD=since ET Jan 1, else rolling N-day; `1A`/1Y=365; ALL=unbounded) |
 | `GET /bars`, `GET /snapshot/{symbol}` | raw market data passthrough (from the node's broker) |
 | `GET /benchmark?symbol=VTI&period=1D` | broker-INDEPENDENT benchmark series for the relative-performance overlay. Sourced from Yahoo's keyless v8 chart endpoint (NOT the broker), RTH-only, same `{symbol:[{t,o,h,l,c,v}]}` shape as `/bars`, keyed on chart period (server maps period→Yahoo range/interval), cached per (symbol,period) ~60s. Broker-sourced VTI made atrader (Alpaca tape) and itrader (IBKR feed) rebase to different bars and report different VTI%; a benchmark is one shared reference and an IBKR-only node has no Alpaca feed. Needs no broker connection. |
@@ -139,6 +139,13 @@ side of the hard boundary.
 
 ## History
 
+- **0.7.2** (project 1.57.2, 2026-08-07) — `POST /sell` and `POST /cancel`
+  catch broker exceptions and return **502 with the broker's message** as the
+  body. Previously an Alpaca rejection propagated as an unhandled 500 whose
+  only detail lived in the service journal, so the dashboard's Sell button
+  could say nothing but "500 Internal Server Error". The rejection that
+  exposed it (Alpaca reserving a position's qty against its own protective
+  stop) is fixed in `AlpacaBroker.close_position` — see CHANGELOG 1.57.2.
 - **0.7.1** (project 1.49.8, 2026-07-15) — `map_position`/`map_order` carry
   `expiry` through instead of dropping it; `enrich_positions_with_protective_orders`
   matches on `expiry` too when the position has one. `POST /sell` (mechanical

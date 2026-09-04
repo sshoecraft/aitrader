@@ -1,0 +1,30 @@
+# Timer for aitrader-thesis-check.service — every 5 minutes, 24/7. USER systemd unit.
+#
+# Five minutes because that is the resolution at which "the level broke" is
+# still a useful fact: the agent's own cadence floor is ~5 minutes in the first
+# half hour after an open, and its longest sleep is ~2h. Anything coarser and
+# the recorded breach price drifts far enough from the real one to be worth
+# little; anything finer buys accuracy the agent cannot act on any sooner.
+#
+# Persistent=true runs one catch-up after the machine was off, so a level that
+# broke during downtime is still evaluated rather than silently skipped. Note
+# the catch-up evaluates against the CURRENT tape, not the tape during the gap —
+# it closes the window going forward, it cannot reconstruct one that was missed.
+#
+# It holds no broker connection: it POSTs to the dashboard API, which owns
+# client_id 80. Crypto is 24/7, so this runs around the clock like the memory
+# reconciler rather than on a market calendar.
+#
+# Install:  ./install.sh  ·  Enable:  systemctl --user enable --now aitrader-thesis-check.timer
+# Check:    systemctl --user list-timers | grep aitrader-thesis-check
+
+[Unit]
+Description=Re-evaluate aitrader open theses every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=aitrader-thesis-check.service
+
+[Install]
+WantedBy=timers.target

@@ -5,6 +5,13 @@ This server OWNS the IBKR connection (the §A.3 job) and optionally fronts it wi
 a separate market-DATA feed.
 
 - Server: `aitrader/mcp/broker_server.py` (FastMCP, stdio) → `aitrader-broker-mcp`
+  - **The MCP SDK is pinned `<2` (1.57.3).** 2.0.0 removed `mcp.server.fastmcp`
+    (`FastMCP` → `mcp.server.mcpserver.MCPServer`, no alias), and all three
+    aitrader servers are FastMCP — an unpinned upgrade during `./install.sh`
+    kills broker + scheduler + journal at once, surfacing only as "Connection
+    closed" in `claude mcp list` while the agent boots toolless.
+    `aitrader/mcp/__init__.py` now fails the import loudly instead. Lifting the
+    cap means porting all three servers to the 2.0 API.
 - Execution driver: `aitrader/brokers/ibkr.py` (`IBKRBroker`), connection in
   `ibkr_connection.py` + `ibkr_pool.py`. See `docs/broker-ibkr.md` for the driver.
 - Data feed + routing: `aitrader/brokers/router.py` (`BrokerRouter`) +
@@ -136,6 +143,22 @@ data returns nothing pre-open; Alpaca's tape covers pre/after-hours. Mirrors
 IBKR-for-data (logged) — it never takes down execution. `broker_status` reports
 the active feed as `data_feed` (`"alpaca"` or `"ibkr"`). Full detail:
 `docs/broker-data-feed.md`.
+
+## Closing a protected position on Alpaca (1.57.2)
+Alpaca reserves a position's qty against its OWN resting orders, so a
+protective stop sized to the full position leaves `available=0` and `DELETE
+/v2/positions` rejects the close with code 40310000 `"insufficient balance for
+<asset> (requested: N, available: 0)"`. Since 1.55.0 every crypto entry gets a
+stop attached on fill, so that is the normal state of a protected position —
+`close_position` could not flatten anything the agent had protected (found via
+the dashboard's Sell button returning 500 on DOT/USD, 2026-08-07).
+`AlpacaBroker.close_position` now cancels the symbol's open orders on that one
+rejection and retries (3 attempts, 1s apart — the venue lags a beat releasing
+the reserve). Pure venue bookkeeping: the qty was never missing, it was held by
+the very order the close retires, and the caller asked to flatten. Any other
+`APIError` propagates untouched. IBKR needs none of this — it doesn't reserve
+position qty against resting orders. Diagnose with
+`tests/close_held_position.py` (read-only by default).
 
 ## Idempotency
 Every `place_*` and `close_position` takes a `client_tag` → stamped on IBKR

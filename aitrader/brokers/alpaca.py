@@ -23,7 +23,7 @@ Unlike /src/trader's AlpacaBroker, this does NOT enforce long-only — the agent
 owns sizing/direction (CLAUDE.md §2), matching aitrader's IBKR backend.
 """
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 
 import logging
 import time as _time
@@ -60,6 +60,7 @@ from alpaca.data.requests import (
 )
 from alpaca.data.enums import DataFeed
 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+from alpaca.common.exceptions import APIError
 
 from aitrader.asset_types import AssetType, normalize_crypto_symbol
 from aitrader.broker import Broker
@@ -90,6 +91,24 @@ def is_crypto(symbol):
     # Stock tickers never end in "USD" with a 3+ char base (no AAPLUSD, etc.).
     s = symbol.upper()
     return s.endswith("USD") and len(s) >= 6
+
+
+INSUFFICIENT_BALANCE_CODE = 40310000
+
+
+def is_insufficient_balance(exc):
+    """True for Alpaca's 'insufficient balance' rejection (code 40310000).
+
+    Match on the numeric code when it's there, and fall back to the message
+    text. `APIError.code` is a lazy property that json-parses the raw payload
+    on access, so it raises (not returns None) whenever the body isn't JSON or
+    carries no `code` — hence the broad guard rather than a getattr default."""
+    try:
+        return int(exc.code) == INSUFFICIENT_BALANCE_CODE
+    except Exception:
+        pass
+    text = str(exc).lower()
+    return "insufficient balance" in text or str(INSUFFICIENT_BALANCE_CODE) in text
 
 
 def pround(val, places=2):
@@ -359,13 +378,14 @@ class AlpacaBroker(Broker):
 
     DEFAULT_ASYNC_WORKERS = 8
 
-    def __init__(self, api_key, secret_key, paper=True, data_feed="iex"):
+    def __init__(self, api_key, secret_key, paper=True, data_feed="sip"):
         self.api_key = api_key
         self.secret_key = secret_key
         self.paper = paper
-        # Stock data feed for bars + snapshots: "iex" (real-time, IEX-only
-        # volume) or "sip" (full consolidated tape — paid plan; free/basic plans
-        # delay it ~15 min and block recent SIP). See config.alpaca_data_feed.
+        # Stock data feed for bars + snapshots: "sip" (full consolidated tape,
+        # real-time on a SIP-entitled plan), "iex" (real-time, IEX-only ~4% of
+        # volume) or "delayed_sip" (full tape, 15 min stale). Defaults to SIP;
+        # drop to "iex" on a free/basic plan. See config.alpaca_data_feed.
         self.data_feed = data_feed
         self.trading = None
         self.stock_data = None
@@ -507,7 +527,38 @@ class AlpacaBroker(Broker):
     def close_position(self, symbol, client_tag=None):
         # client_tag accepted for API parity; Alpaca's close endpoint assigns its
         # own offsetting-order id.
-        return normalize_order(self.trading.close_position(symbol.replace("/", "")))
+        #
+        # Alpaca reserves the position's qty against its OWN resting orders: a
+        # protective stop sized to the full position leaves available=0, and
+        # DELETE /v2/positions then rejects the close with 40310000
+        # "insufficient balance for <asset> (requested: N, available: 0)".
+        # That is venue bookkeeping, not a real shortfall — the qty is right
+        # there in the position, held by the very order the close would retire.
+        # So cancel the symbol's open orders and retry. Mechanical only: no
+        # view on the trade, and the caller asked to flatten, which makes those
+        # orders moot either way. Any other APIError propagates untouched.
+        sym = symbol.replace("/", "")
+        try:
+            return normalize_order(self.trading.close_position(sym))
+        except APIError as exc:
+            if not is_insufficient_balance(exc):
+                raise
+            log.info("close_position(%s): qty held by resting orders — cancelling them", symbol)
+        for o in self.get_open_orders_for_symbol(symbol):
+            self.cancel_order(o["id"])
+        # cancel_order already waits for terminal status, but the venue can lag
+        # a beat releasing the reserve; retry a few times before giving up.
+        last = None
+        for attempt in range(3):
+            if attempt:
+                _time.sleep(1)
+            try:
+                return normalize_order(self.trading.close_position(sym))
+            except APIError as exc:
+                if not is_insufficient_balance(exc):
+                    raise
+                last = exc
+        raise last
 
     # ── order placement ─────────────────────────────────────────────────
 
@@ -1043,13 +1094,11 @@ class AlpacaBroker(Broker):
             if end is not None and isinstance(end, str):
                 end = datetime.fromisoformat(end.replace("Z", "+00:00"))
 
-        # Default feed comes from config (self.data_feed): IEX is real-time but
-        # IEX-only volume; SIP is the full consolidated tape but a free/basic
-        # plan delays it ~15 min and blocks recent SIP outright (so default-SIP
-        # silently returns intraday bars ~15 min stale — useless for momentum).
-        # Default IEX keeps the live tape real-time; a SIP-entitled node sets
-        # alpaca_data_feed="sip" for full-volume coverage. Callers needing
-        # full-session historical volume can still pass feed=DataFeed.SIP.
+        # Default feed comes from config (self.data_feed), now "sip": on this
+        # SIP-entitled plan the consolidated tape is real-time, so it beats IEX
+        # on volume (~27x) with no latency cost. On a free/basic plan SIP bars
+        # come back ~15 min stale with the recent window blocked and no error —
+        # a node in that state must set alpaca_data_feed="iex" instead.
         if feed is None:
             feed = self.resolve_feed()
 

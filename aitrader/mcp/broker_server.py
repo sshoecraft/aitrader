@@ -19,7 +19,7 @@ unless settings.toml sets allow_live = true (don't). No notional/buying-power ca
 Run: aitrader-broker-mcp  (stdio)
 """
 
-__version__ = "0.12.0"
+__version__ = "0.14.0"
 
 import os
 import sys
@@ -29,7 +29,9 @@ from datetime import date
 from mcp.server.fastmcp import FastMCP
 
 from aitrader import journal_db
-from aitrader.asset_types import AssetType, clean_symbol
+from aitrader import own_record
+from aitrader import thesis
+from aitrader.asset_types import AssetType, clean_symbol, parse_asset_type
 from aitrader.brokers.router import BrokerRouter
 from aitrader import universe_stats
 from aitrader.config import settings
@@ -325,14 +327,8 @@ def clean_symbols(x):
     return [clean_symbol(s) for s in x if clean_symbol(s)]
 
 
-def parse_asset_type(s):
-    """Convert a string asset type to AssetType, or None. Accepts the enum
-    values: stock, crypto, forex, futures, options."""
-    if s is None:
-        return None
-    if isinstance(s, AssetType):
-        return s
-    return AssetType(clean_symbol(str(s)).lower())
+# parse_asset_type moved to aitrader.asset_types (imported above) — the thesis
+# evaluator needs the same conversion, and it runs from the dashboard API too.
 
 
 # ── connection / account ──────────────────────────────────────────────────
@@ -428,7 +424,9 @@ def get_open_orders_for_symbol(symbol: str) -> dict:
 @mcp.tool()
 def place_market_order(symbol: str, qty: float, side: str, tif: str = "day",
                        asset_type: str = None, outside_rth: bool = None,
-                       client_tag: str = None) -> dict:
+                       client_tag: str = None,
+                       invalidation: float = None, objective: float = None,
+                       setup: str = None, timeframe: str = None) -> dict:
     """Place a market order. side = 'buy'|'sell'. Pass a DETERMINISTIC
     client_tag (your idempotency key) — it is stamped on the order's ref so a
     relaunched you recognizes it. Record the tag in the journal first.
@@ -436,22 +434,54 @@ def place_market_order(symbol: str, qty: float, side: str, tif: str = "day",
     outside_rth: leave unset for AUTO — futures/forex (which trade nearly 24h)
     are marked eligible outside regular hours, stocks are not. Set True to
     force it, False to forbid it. Unset is right almost always; it is what
-    makes a manual overnight exit on a futures contract actually fill."""
-    return broker().place_market_order(clean_symbol(symbol), qty, side, tif=tif,
-                                       asset_type=parse_asset_type(asset_type),
-                                       outside_rth=outside_rth,
-                                       client_tag=client_tag)
+    makes a manual overnight exit on a futures contract actually fill.
+
+    The result carries `own_record`: your fills in this name over the last 7
+    days, your settled counters for it (episodes, wins, losses, stopped_out,
+    unfilled_orders), and this order's price against the last price you traded
+    on the other side. Facts about what you already did — it gates nothing.
+
+    invalidation: the bare price at which this trade is WRONG. Recorded against
+    your order and checked every cycle AND while you sleep. objective: the bare
+    price it is WORTH. setup: your own name for this kind of trade — name it and
+    the result hands back how that name has actually resolved for you."""
+    sym = clean_symbol(symbol)
+    result = broker().place_market_order(sym, qty, side, tif=tif,
+                                         asset_type=parse_asset_type(asset_type),
+                                         outside_rth=outside_rth,
+                                         client_tag=client_tag)
+    own_record.attach(result, sym, side=side)
+    return thesis.capture(result, sym, side, client_tag=client_tag,
+                          invalidation=invalidation, objective=objective,
+                          setup=setup, timeframe=timeframe, asset_type=asset_type)
 
 
 @mcp.tool()
 def place_limit_order(symbol: str, qty: float, side: str, limit_price: float,
                       tif: str = "day", asset_type: str = None,
-                      outside_rth: bool = None, client_tag: str = None) -> dict:
+                      outside_rth: bool = None, client_tag: str = None,
+                      invalidation: float = None, objective: float = None,
+                      setup: str = None, timeframe: str = None) -> dict:
     """Place a limit order at limit_price. side='buy'|'sell'. client_tag =
-    idempotency key (see place_market_order). outside_rth unset = AUTO."""
-    return broker().place_limit_order(clean_symbol(symbol), qty, side, limit_price, tif=tif,
-                                      asset_type=parse_asset_type(asset_type),
-                                      outside_rth=outside_rth, client_tag=client_tag)
+    idempotency key (see place_market_order). outside_rth unset = AUTO.
+
+    invalidation: the bare price at which this trade is WRONG. Recorded against
+    your order and checked every cycle AND while you sleep, so a level breaking
+    overnight is an event waiting for you rather than a gap. objective: the bare
+    price it is WORTH. setup: your own name for this kind of trade — name it and
+    the result hands back how that name has actually resolved for you.
+
+    The result carries `own_record` (your recent fills and settled counters for
+    this name, and your limit against the last price you traded on the other
+    side) and `thesis`. Both gate nothing."""
+    sym = clean_symbol(symbol)
+    result = broker().place_limit_order(sym, qty, side, limit_price, tif=tif,
+                                        asset_type=parse_asset_type(asset_type),
+                                        outside_rth=outside_rth, client_tag=client_tag)
+    own_record.attach(result, sym, side=side, price=limit_price)
+    return thesis.capture(result, sym, side, client_tag=client_tag,
+                          invalidation=invalidation, objective=objective,
+                          setup=setup, timeframe=timeframe, asset_type=asset_type)
 
 
 @mcp.tool()
@@ -484,7 +514,9 @@ def place_stop_limit_order(symbol: str, qty: float, side: str, stop_price: float
 @mcp.tool()
 def place_bracket_order(symbol: str, qty: float, side: str, limit_price: float,
                         stop_loss: float, take_profit: float, tif: str = "day",
-                        stop_limit_price: float = None, client_tag: str = None) -> dict:
+                        stop_limit_price: float = None, client_tag: str = None,
+                        invalidation: float = None, objective: float = None,
+                        setup: str = None, timeframe: str = None) -> dict:
     """Place a bracket (entry + stop-loss + take-profit). The prices are YOUR
     chosen numbers — plumbing, not a strategy; nothing here computes a stop or
     target for you.
@@ -501,11 +533,27 @@ def place_bracket_order(symbol: str, qty: float, side: str, limit_price: float,
     you asked for that was not placed. It does NOT raise when the entry fails to
     fill in 300s: you get `entry_filled: false` and the entry cancelled, so
     there is no unprotected position. **`stop_order_id: null` after a filled
-    entry means the position is NAKED — read it every time.**"""
-    return broker().place_bracket_order(clean_symbol(symbol), qty, side, limit_price, stop_loss,
-                                        take_profit, tif=tif,
-                                        stop_limit_price=stop_limit_price,
-                                        client_tag=client_tag)
+    entry means the position is NAKED — read it every time.**
+
+    The result also carries `own_record` — your recent fills and settled
+    counters for this name, and your entry against the last price you traded on
+    the other side — and `thesis`. Both gate nothing.
+
+    invalidation defaults to your own `stop_loss` and objective to your own
+    `take_profit`, so a bracket records where it is wrong without you doing
+    anything extra; pass them only to say something different from the orders.
+    setup: your own name for this kind of trade — name it and the result hands
+    back how that name has actually resolved for you."""
+    sym = clean_symbol(symbol)
+    result = broker().place_bracket_order(sym, qty, side, limit_price, stop_loss,
+                                          take_profit, tif=tif,
+                                          stop_limit_price=stop_limit_price,
+                                          client_tag=client_tag)
+    own_record.attach(result, sym, side=side, price=limit_price)
+    return thesis.capture(result, sym, side, client_tag=client_tag,
+                          invalidation=invalidation if invalidation is not None else stop_loss,
+                          objective=objective if objective is not None else take_profit,
+                          setup=setup, timeframe=timeframe)
 
 
 def resolve_order_id(order_id):
@@ -761,9 +809,10 @@ def snapshot_type_to_csv(asset_type: str = "stock") -> dict:
     b = broker()
     universe = b.get_tradeable_assets(asset_type=at)
     symbols = [a["symbol"] for a in universe if a.get("symbol")]
-    # Stocks survey on the consolidated (15-min delayed) tape so volume and
-    # traded-today mean the real market, not IEX's ~4% keyhole; single-symbol
-    # quotes/bars stay real-time on alpaca_data_feed.
+    # Stocks survey on the consolidated tape so volume and traded-today mean the
+    # real market, not IEX's ~4% keyhole. Now real-time SIP (was delayed_sip),
+    # so the survey no longer trails the session by 15 min; single-symbol
+    # quotes/bars run the same feed via alpaca_data_feed.
     kw = {"feed": settings().alpaca_survey_feed} if at == AssetType.STOCK else {}
     snaps = b.get_snapshots(symbols, asset_type=at, **kw)
 
@@ -1345,6 +1394,277 @@ def rank_instruments(asset_type: str = "stock", n: int = 20, by: str = "pct_1d",
       requires every survey — one call covers it."""
     return rank_snapshot_csv(asset_type, n, by, direction, min_price,
                              min_volume, fresh_only, exclude_held, lenses)
+
+
+# ── theses ────────────────────────────────────────────────────────────────
+#
+# This server is the only process that holds a feed, which is why the check
+# lives here rather than on the journal MCP — the journal server has no quote
+# and says so in its own tools, which is why `price_through` intentions have
+# never been evaluated by anything.
+
+@mcp.tool()
+def thesis_check(symbol: str = None) -> dict:
+    """Check every open thesis against the tape RIGHT NOW.
+
+    Your own recorded invalidation and objective, evaluated mechanically. This
+    reports; it never exits a position, never places an order, and never decides
+    whether you should act — what a fired level means is your call, exactly as
+    it was when you wrote the number.
+
+    Four buckets come back. `invalidated` is the one to read first: the price
+    you yourself named as proving the trade wrong has traded through.
+    `cannot_evaluate` means the input was missing — a feed gap, not an intact
+    thesis — and is reported rather than counted as fine."""
+    from aitrader import memory_db
+
+    conn = None
+    try:
+        conn = memory_db.get_db()
+        return thesis.check_open(broker(), conn,
+                                 symbol=clean_symbol(symbol) if symbol else None)
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+
+
+
+# ── shape ─────────────────────────────────────────────────────────────────
+#
+# Measurement of geometry the agent points at. These MEASURE; they do not
+# select, name or score. The moment one picks the swing set for you, returns a
+# shape name, or emits a quality number, it has become the screener.
+
+MEASURE_OPS = ("pivots", "atr", "volume_z", "range_compression")
+
+
+@mcp.tool()
+def measure(symbol: str, op: str, timeframe: str = "5Min", limit: int = 120,
+            asset_type: str = None, n: int = 3, period: int = 14,
+            lookback: int = 20, window: int = 10) -> dict:
+    """Measure one thing about a name's bars, exactly.
+
+    ops:
+      pivots              every bar whose high is the highest (or low the
+                          lowest) of the `n` bars either side. A definition YOU
+                          parameterize with n — it does not choose which pivots
+                          matter, connect them, or name what they form.
+      atr                 Wilder average true range over `period`, plus % of price.
+      volume_z            the latest bar's volume in standard deviations of the
+                          prior `lookback`. z is null when prior volume is flat.
+      range_compression   the last `window` bars' range against the `window`
+                          before it. Below 1 it narrowed, above 1 it widened.
+                          This is the multi-bar state the survey CANNOT show you
+                          — every survey column is a single-session scalar.
+
+    None of this says a number is good, or that a shape means anything. It
+    replaces eyeballing a table with arithmetic; the reading stays yours.
+
+    Use the pivot prices and times as the two points for `fit_line` when you
+    want a trendline you can then hand to an order as an invalidation."""
+    from aitrader import shape
+
+    if op not in MEASURE_OPS:
+        return {"error": f"op must be one of {MEASURE_OPS}", "got": op}
+    sym = clean_symbol(symbol)
+    data = broker().get_bars([sym], asset_type=parse_asset_type(asset_type),
+                             timeframe=timeframe, limit=limit) or {}
+    bars = data.get(sym) or []
+    if not bars:
+        return {"error": "no bars returned", "symbol": sym, "timeframe": timeframe}
+    fn = {"pivots": lambda b: shape.pivots(b, n=n),
+          "atr": lambda b: shape.atr(b, period=period),
+          "volume_z": lambda b: shape.volume_z(b, lookback=lookback),
+          "range_compression": lambda b: shape.range_compression(b, window=window)}[op]
+    return {"symbol": sym, "timeframe": timeframe, "bars": len(bars),
+            "op": op, **fn(bars)}
+
+
+@mcp.tool()
+def fit_line(points: str) -> dict:
+    """Fit a straight line through points YOU picked, and report how well it holds.
+
+    points: "time:price,time:price[,...]" — time may be a UTC ISO stamp (paste
+    a pivot's `t` straight from `measure`) or a plain number. At least two.
+
+      fit_line(points="2026-09-02T15:00:00Z:183.4,2026-09-03T13:30:00Z:186.2")
+
+    Returns slope (price per second when times are ISO), intercept, r2 and the
+    per-point residuals — so you can see how well YOUR line actually fits rather
+    than being told that it does. r2 is null for a flat set, because the
+    coefficient is undefined there and a number would be invented.
+
+    `at` extends the line forward. Nothing here decides the line is meaningful,
+    what it is called, or whether to trade it."""
+    from aitrader import shape, thesis as thesis_mod
+
+    parsed = []
+    for chunk in str(points or "").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        # rsplit: an ISO stamp contains colons of its own.
+        left, _, right = chunk.rpartition(":")
+        if not left:
+            return {"error": f"cannot read {chunk!r}; expected time:price"}
+        try:
+            price = float(right)
+        except ValueError:
+            return {"error": f"cannot read a price from {chunk!r}"}
+        try:
+            x = float(left)
+        except ValueError:
+            try:
+                x = thesis_mod.epoch(left)
+            except (TypeError, ValueError):
+                return {"error": f"cannot read a time from {left!r}"}
+        parsed.append([x, price])
+
+    fit = shape.fit_line(parsed)
+    if "error" in fit:
+        return fit
+    fit["points"] = parsed
+    fit["at_last_x"] = shape.line_at(fit, parsed[-1][0])
+    return fit
+
+
+@mcp.tool()
+def render_chart(symbol: str, timeframe: str = "5Min", limit: int = 120,
+                 asset_type: str = None, levels: str = None,
+                 lines: str = None) -> dict:
+    """Draw a name's bars as a candlestick image and hand it to you to look at.
+
+    Sanctioned infrastructure since the founding brief: "turn bars into an image
+    so the agent can look at price action visually. A rendering primitive, not
+    an analysis." It draws what is there and nothing else — no indicator is
+    added, no level is chosen for you, nothing is annotated as significant.
+
+    levels: "182.10,210.00" — horizontal lines YOU name.
+    lines:  "t1:p1>t2:p2[,...]" — segments between two points YOU chose,
+            extended to the right edge, so a trendline you are about to commit
+            to as an invalidation is visible against the bars.
+
+    Returns {path, bars, symbol} and the image itself. It reads the same bars
+    every other tool reads; it fetches nothing of its own."""
+    import base64
+    import io
+    import os as osmod
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return {"error": "matplotlib is not installed — it ships in the "
+                         "'sandbox' extra; re-run install.sh to add it"}
+
+    from aitrader import thesis as thesis_mod
+    from mcp.server.fastmcp import Image
+
+    sym = clean_symbol(symbol)
+    data = broker().get_bars([sym], asset_type=parse_asset_type(asset_type),
+                             timeframe=timeframe, limit=limit) or {}
+    bars = data.get(sym) or []
+    if not bars:
+        return {"error": "no bars returned", "symbol": sym, "timeframe": timeframe}
+
+    fig, ax = plt.subplots(figsize=(12, 6), dpi=110)
+    for i, b in enumerate(bars):
+        o, h, l, c = b.get("o"), b.get("h"), b.get("l"), b.get("c")
+        if None in (o, h, l, c):
+            continue
+        up = c >= o
+        colour = "#1a9850" if up else "#d73027"
+        ax.plot([i, i], [l, h], color=colour, linewidth=0.8, zorder=2)
+        ax.add_patch(plt.Rectangle((i - 0.3, min(o, c)), 0.6, abs(c - o) or 1e-9,
+                                   facecolor=colour, edgecolor=colour, zorder=3))
+
+    for chunk in str(levels or "").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        try:
+            y = float(chunk)
+        except ValueError:
+            continue
+        ax.axhline(y, color="#333333", linestyle="--", linewidth=1.0, zorder=4)
+        ax.annotate(f"{y:g}", xy=(len(bars) - 1, y), xytext=(4, 0),
+                    textcoords="offset points", fontsize=8, va="center")
+
+    # Map an ISO time to its bar index so an agent-supplied line lands where the
+    # agent meant it, then extend to the right edge — a trendline's point is
+    # where it goes next.
+    stamps = []
+    for b in bars:
+        try:
+            stamps.append(thesis_mod.epoch(b.get("t")))
+        except (TypeError, ValueError):
+            stamps.append(None)
+
+    def to_index(token):
+        try:
+            return float(token)
+        except ValueError:
+            pass
+        try:
+            target = thesis_mod.epoch(token)
+        except (TypeError, ValueError):
+            return None
+        best, best_gap = None, None
+        for i, s in enumerate(stamps):
+            if s is None:
+                continue
+            gap = abs(s - target)
+            if best_gap is None or gap < best_gap:
+                best, best_gap = i, gap
+        return best
+
+    for seg in str(lines or "").split(","):
+        seg = seg.strip()
+        if ">" not in seg:
+            continue
+        a, b = seg.split(">", 1)
+        try:
+            ax_, ay = a.rpartition(":")[0], float(a.rpartition(":")[2])
+            bx_, by = b.rpartition(":")[0], float(b.rpartition(":")[2])
+        except ValueError:
+            continue
+        i0, i1 = to_index(ax_), to_index(bx_)
+        if i0 is None or i1 is None or i1 == i0:
+            continue
+        slope = (by - ay) / (i1 - i0)
+        x_end = len(bars) - 1
+        ax.plot([i0, x_end], [ay, ay + slope * (x_end - i0)],
+                color="#2166ac", linewidth=1.4, zorder=5)
+
+    ax.set_title(f"{sym} · {timeframe} · {len(bars)} bars", fontsize=11)
+    ax.set_xlim(-1, len(bars))
+    ax.grid(alpha=0.15, zorder=0)
+    ax.set_xlabel(f"{bars[0].get('t')}  ->  {bars[-1].get('t')}", fontsize=8)
+    fig.tight_layout()
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png")
+    plt.close(fig)
+    png = buf.getvalue()
+
+    path = osmod.path.join(settings().state_dir,
+                           f"chart_{sym.replace('/', '-')}_{timeframe}.png")
+    try:
+        with open(path, "wb") as fh:
+            fh.write(png)
+    except OSError:
+        path = None
+
+    return {"symbol": sym, "timeframe": timeframe, "bars": len(bars),
+            "path": path,
+            "image": Image(data=png, format="png"),
+            "png_base64_len": len(base64.b64encode(png))}
 
 
 @mcp.tool()

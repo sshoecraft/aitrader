@@ -99,10 +99,23 @@ MCP). Revert: unset `data_broker` in `settings.toml`.
 
 ## Notes / caveats
 
-- **SIP vs IEX.** `get_bars` (stock) defaults to the SIP consolidated feed for
-  full-session coverage. If the Alpaca plan lacks recent-SIP, callers can bound
-  `end` to a completed month or the adapter can be called with `feed=IEX`.
-  Snapshots use the default (IEX) feed, which is what gives live pre-market.
+- **SIP vs IEX.** As of 2026-07-27 the account is on Alpaca **Algo Trader Plus**,
+  so SIP is real-time *and* consolidated and is the default for bars, snapshots
+  and the survey alike (`alpaca_data_feed` = `alpaca_survey_feed` = `sip`).
+  Verified live with `tests/feed_entitlement.py`: AAPL prior-session volume
+  47.7M (sip) vs 1.77M (iex) — a 26.9x gap — and sip latest-trade age 0.0 min
+  vs delayed_sip's 15.0 min. Before this, snapshots ran on the server-default
+  IEX feed (~4% of consolidated volume), which made every volume/liquidity
+  reading a keyhole view.
+
+  Two failure modes to keep in mind if the plan ever changes. On a free/basic
+  plan SIP **snapshots** 403 outright, while SIP **bars** silently come back
+  ~15 min stale with no error; and this account has previously been seen
+  returning IEX's numbers under `feed=sip` rather than erroring. Never infer
+  entitlement from the subscription page — run `tests/feed_entitlement.py`,
+  which compares all three feeds and fails on the silent-fallback case.
+  Downgrade path: `alpaca_data_feed="iex"` (live) plus
+  `alpaca_survey_feed="delayed_sip"` (breadth).
 - **Tape vs fills basis.** Bars/snapshots come from Alpaca; fills happen on IBKR.
   For stocks the basis difference is negligible; for crypto (different venues) it
   can be larger. Symbol coverage can also differ — a symbol in Alpaca's list

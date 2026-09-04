@@ -39,6 +39,21 @@ def clean_symbol(s):
     return s.strip().strip("`'\"").strip()
 
 
+def parse_asset_type(s):
+    """Convert a string asset type to AssetType, or None. Accepts the enum
+    values: stock, crypto, forex, futures, options.
+
+    Lives here rather than on the broker MCP because more than one caller needs
+    it now — the thesis evaluator runs the same code from the MCP server and
+    from the dashboard API's own connection.
+    """
+    if s is None:
+        return None
+    if isinstance(s, AssetType):
+        return s
+    return AssetType(clean_symbol(str(s)).lower())
+
+
 def normalize_pair_symbol(symbol):
     """Normalize a currency-pair separator from dot to slash.
 

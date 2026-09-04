@@ -73,6 +73,11 @@ def main():
             conn, now,
             retire_cutoff=iso_days_ago(memory_db.RETIRE_DAYS),
             expire_cutoff=now)
+        # Theses the LEDGER settled: an order that never filled, a position that
+        # went flat, a horizon that passed. The two LIVE outcomes (invalidation
+        # fired, objective reached) belong to thesis_check on the broker MCP,
+        # which is the only process holding a feed.
+        theses = memory_reconcile.settle_theses(journal_path, conn, now)
     except Exception as exc:                      # noqa: BLE001 - a timer must not die silently
         print(f"{stamp}  FAILED: {type(exc).__name__}: {exc}")
         conn.close()
@@ -84,7 +89,9 @@ def main():
           f"{stats['decisions']} decisions "
           f"[{resolved['succeeded']} succeeded / {resolved['failed']} failed / "
           f"{resolved['abandoned']} abandoned] · "
-          f"{len(swept['lessons_retired'])} lessons retired")
+          f"{len(swept['lessons_retired'])} lessons retired · "
+          f"theses [{theses['still_open']} open / {theses['closed']} closed / "
+          f"{theses['unfilled']} unfilled / {theses['expired']} expired]")
 
     if args.stats:
         print(json.dumps(stats, indent=2))

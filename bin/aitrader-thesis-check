@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Re-evaluate the agent's open theses while it sleeps.
+
+The agent calls `thesis_check` once per cycle, and a cycle can be two hours
+long. Between those calls a level it named as proving a trade wrong can trade
+through and back, and the next wake sees only the price at the wake — not the
+breach. This closes that window.
+
+It does NOT open a broker connection. It POSTs to the already-running dashboard
+API, which owns client_id 80 — the same pattern the equity recorder uses, and
+for the same reason: a second connection would contend for an IBKR client id.
+If the API is not running, this exits 0 having done nothing, because a missing
+dashboard is not a trading failure.
+
+Mechanical only. It settles conditions the agent itself wrote; it places no
+order, closes no position, and decides nothing.
+
+    aitrader-thesis-check              # check every open thesis
+    aitrader-thesis-check --symbol NVDA
+    aitrader-thesis-check --quiet      # only print when something fired
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from aitrader.config import settings              # noqa: E402
+from aitrader.timeutil import to_et, utcnow       # noqa: E402
+
+
+def resolve_api_port(s):
+    """The port the API actually bound (portd may have moved it), falling back
+    to the configured one."""
+    try:
+        with open(s.api_port_file) as f:
+            return int(f.read().strip())
+    except Exception:
+        return s.api_port
+
+
+def post(port, symbol, timeout=90):
+    query = f"?symbol={urllib.parse.quote(symbol)}" if symbol else ""
+    url = f"http://127.0.0.1:{port}/thesis/check{query}"
+    req = urllib.request.Request(url, data=b"", method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--symbol", default="", help="check one symbol only")
+    ap.add_argument("--quiet", action="store_true",
+                    help="print only when something fired")
+    args = ap.parse_args()
+
+    s = settings()
+    stamp = to_et(utcnow()).strftime("%Y-%m-%d %H:%M:%S ET")
+    port = resolve_api_port(s)
+
+    try:
+        out = post(port, args.symbol)
+    except urllib.error.URLError as exc:
+        # The dashboard being down is not a trading failure, and a timer that
+        # exits non-zero for it just fills the journal with noise.
+        if not args.quiet:
+            print(f"{stamp}  SKIP: dashboard API not reachable on :{port} ({exc.reason})")
+        return 0
+    except Exception as exc:
+        print(f"{stamp}  FAILED: {type(exc).__name__}: {exc}")
+        return 1
+
+    if isinstance(out, dict) and out.get("error"):
+        print(f"{stamp}  FAILED: {out['error']}")
+        return 1
+
+    fired = (out.get("invalidated") or []) + (out.get("objective_met") or [])
+    blind = out.get("cannot_evaluate") or []
+
+    if args.quiet and not fired and not blind:
+        return 0
+
+    print(f"{stamp}  checked {out.get('checked', 0)} · "
+          f"{len(out.get('invalidated') or [])} invalidated · "
+          f"{len(out.get('objective_met') or [])} objective met · "
+          f"{len(out.get('intact') or [])} intact · {len(blind)} unreadable")
+    for row in (out.get("invalidated") or []):
+        print(f"    INVALIDATED  {row['symbol']} @ {row.get('price')} · {row.get('detail')}")
+    for row in (out.get("objective_met") or []):
+        print(f"    OBJECTIVE    {row['symbol']} @ {row.get('price')} · {row.get('detail')}")
+    for row in blind:
+        # Never silent: an unchecked stop is not an intact one.
+        print(f"    UNREADABLE   {row['symbol']} · {row.get('why')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

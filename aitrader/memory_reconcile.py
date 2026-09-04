@@ -393,3 +393,79 @@ def sweep(memory_conn, now, retire_cutoff, expire_cutoff):
     retired = memory_db.lesson_sweep(memory_conn, now, retire_cutoff)
     memory_db.intention_expire(memory_conn, now, expire_cutoff)
     return {"lessons_retired": retired}
+
+
+# ── theses ─────────────────────────────────────────────────────────────────
+
+UNFILLED_ORDER_STATUSES = ("canceled", "cancelled", "rejected", "expired")
+
+
+def settle_theses(journal_path, memory_conn, now):
+    """Close out theses whose outcome the LEDGER already settled.
+
+    `thesis_check` on the broker MCP handles the two live outcomes — the
+    invalidation firing and the objective being reached. This handles the three
+    that are only visible from the record afterwards, and it runs in the timer
+    because encoding is not a decision the agent makes:
+
+      unfilled  the order carrying this tag never produced a fill and has
+                reached a terminal non-filled state. Counted, never hidden: six
+                orders and zero fills on one name, while the journal booked it
+                at 18.3% of equity, is exactly the blindness `unfilled_orders`
+                was added for.
+      closed    the position went flat after the thesis opened. The thesis was
+                neither proven wrong nor reached — the agent exited on its own
+                judgement, which is a legitimate and different outcome.
+      expired   past the horizon the agent itself wrote, still unresolved.
+
+    Nothing here judges whether any of those was the right call.
+    """
+    journal = open_journal(journal_path)
+    stats = {"unfilled": 0, "closed": 0, "expired": 0, "still_open": 0}
+
+    for row in memory_db.theses_open(memory_conn, limit=1000):
+        tag = row["client_tag"]
+        opened_at = row["opened_at"]
+
+        if tag:
+            filled = rows(journal,
+                          "SELECT 1 FROM transactions WHERE order_ref = ? LIMIT 1",
+                          (tag,))
+            if not filled:
+                order = rows(journal,
+                             "SELECT status FROM orders_of_record WHERE client_tag = ?",
+                             (tag,))
+                status = (order[0]["status"] or "").strip().lower() if order else ""
+                if status in UNFILLED_ORDER_STATUSES:
+                    memory_db.thesis_resolve(
+                        memory_conn, now, row["thesis_id"], "unfilled",
+                        resolution=f"order {status} without a fill")
+                    stats["unfilled"] += 1
+                    continue
+
+        # A round trip that closed after this thesis opened settles it. Episodes
+        # are derived from broker fills, so this is the ledger's own verdict.
+        closed = memory_db.rows_of(memory_db.exec_retry(
+            memory_conn,
+            """SELECT closed_at FROM episodes
+               WHERE symbol = ? AND status = 'closed' AND closed_at >= ?
+               ORDER BY closed_at LIMIT 1""",
+            (row["symbol"], opened_at)))
+        if closed:
+            memory_db.thesis_resolve(
+                memory_conn, now, row["thesis_id"], "closed",
+                resolution=f"position flat at {closed[0]['closed_at']}")
+            stats["closed"] += 1
+            continue
+
+        horizon = row["horizon_utc"]
+        if horizon and str(horizon) <= str(now):
+            memory_db.thesis_resolve(
+                memory_conn, now, row["thesis_id"], "expired",
+                resolution=f"past its own horizon {horizon}")
+            stats["expired"] += 1
+            continue
+
+        stats["still_open"] += 1
+
+    return stats

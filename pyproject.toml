@@ -4,12 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aitrader"
-version = "1.57.0"
+version = "1.66.2"
 description = "Persistent autonomous AI trader — infrastructure MCP servers (broker/scheduler/journal). The AI is the entire decision-maker; runtime is ccloop; this package is plumbing only."
 requires-python = ">=3.12"
 license = "PolyForm-Noncommercial-1.0.0"
 dependencies = [
-    "mcp>=1.2.0",
+    # PINNED BELOW 2.0. The SDK's 2.0.0 removed `mcp.server.fastmcp` (FastMCP ->
+    # mcp.server.mcpserver.MCPServer), so an unpinned upgrade makes all three
+    # aitrader servers die at import with ModuleNotFoundError and the agent boots
+    # with NO broker, NO scheduler and NO journal. That is exactly what a routine
+    # ./install.sh on atrader did (2026-08-07). Lift the cap only together with a
+    # port of aitrader/mcp/*_server.py to the 2.0 API.
+    "mcp>=1.2.0,<2",
     "tzdata",
     # Alpaca SDK — base dep because Alpaca is both a selectable EXECUTION backend
     # (broker="alpaca") and the common market-DATA feed (data_broker="alpaca",
@@ -23,7 +29,13 @@ dependencies = [
 [project.optional-dependencies]
 ibkr = ["ib_async>=2.0.0"]
 calendar = ["pandas_market_calendars"]
-sandbox = ["pandas", "numpy"]
+sandbox = [
+    "pandas", "numpy",
+    # Pinned. render_chart needs it, and an UNPINNED dependency under
+    # install.sh's --force-reinstall is exactly how mcp 2.0.0 arrived and
+    # took all three MCP servers down (see 1.57.3).
+    "matplotlib>=3.8,<4",
+]
 api = ["fastapi>=0.115.0", "uvicorn[standard]>=0.30.0", "tomli-w>=1.0.0"]
 dev = ["pytest>=7.0", "pytest-cov>=4.0"]
 

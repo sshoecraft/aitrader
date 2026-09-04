@@ -11,15 +11,14 @@ gateway. A human action here (e.g. a manual sell) is just broker truth the agent
 will reconcile next cycle — no coordination needed.
 
 Matches the contract ui/src/api.ts expects (the UI reaches the API on api_port,
-default 2499). Endpoints aitrader has no concept of (strategies, analyze) return
-safe empties so the UI doesn't crash; those tabs are inert. `/review` is NOT inert:
+default 2499). `/review` is real:
 it assembles the agent's own recorded rationale (position-of-record + the symbol's
 journal entries) — a pure read of what the agent wrote, no reviewer cognition.
 
 Run: aitrader-api  (host/port from settings.toml: api_host, api_port=2499)
 """
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 import glob
 import json
@@ -590,7 +589,51 @@ def sell(symbol: str):
     if err:
         return Response(err["error"], status_code=503)
     tag = f"ui-sell-{symbol}-{utcnow().date().isoformat()}"
-    return b.close_position(symbol, client_tag=tag)
+    try:
+        return b.close_position(symbol, client_tag=tag)
+    except Exception as exc:
+        # A broker rejection is not a server fault: an unhandled exception here
+        # became a bare 500 whose only detail lived in the service journal, so
+        # the UI could say nothing but "500 Internal Server Error". Return the
+        # broker's own words as the body instead.
+        return Response(f"{type(exc).__name__}: {exc}", status_code=502)
+
+
+@app.post("/thesis/check")
+def thesis_check(symbol: str = ""):
+    """Re-evaluate the agent's own open theses against the live tape.
+
+    This exists so a level that breaks WHILE THE AGENT SLEEPS becomes a recorded
+    event at the price that broke it, rather than something noticed on the next
+    wake at whatever the price is by then. The agent sleeps for up to ~2h at a
+    time; an invalidation is worth much less if it is only ever read late.
+
+    It runs here rather than in a new process because this service already holds
+    a broker connection (client_id 80). A second connection would contend for a
+    client id on IBKR — the same reason the equity recorder reads `/status` over
+    HTTP instead of connecting.
+
+    Mechanical only, and identical to what the agent's own `thesis_check` tool
+    runs: it records what it saw and settles conditions the agent itself wrote.
+    It places no order, closes no position, and decides nothing.
+    """
+    from aitrader import memory_db, thesis as thesis_mod
+
+    b, err = broker_or_error()
+    if err:
+        return Response(err["error"], status_code=503)
+    conn = None
+    try:
+        conn = memory_db.get_db(settings().memory_db or None)
+        return thesis_mod.check_open(b, conn, symbol=symbol.strip() or None)
+    except Exception as exc:
+        return Response(f"{type(exc).__name__}: {exc}", status_code=502)
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
 
 
 @app.post("/cancel/{order_id}")
@@ -598,7 +641,10 @@ def cancel(order_id: str):
     b, err = broker_or_error()
     if err:
         return Response(err["error"], status_code=503)
-    return b.cancel_order(order_id)
+    try:
+        return b.cancel_order(order_id)
+    except Exception as exc:
+        return Response(f"{type(exc).__name__}: {exc}", status_code=502)
 
 
 # ── market data ───────────────────────────────────────────────────────────
@@ -920,21 +966,11 @@ def log(bytes: int = 100000):
             "content": content}
 
 
-# ── inert stubs for old-system concepts aitrader has no equivalent of ─────
-
-@app.get("/strategies")
-def strategies():
-    return {"active": None, "strategies": []}
-
-
-@app.get("/methods")
-def methods():
-    return {"methods": []}
-
-
-@app.get("/reviews")
-def reviews():
-    return {"reviews": []}
+# The /strategies, /methods and /reviews stubs lived here to keep a dashboard
+# forked from the old trader UI from crashing on concepts aitrader has none of.
+# Their last callers were removed with the Strategy and Retirement Allocation
+# panels, so the stubs went with them — a strategy CRUD surface is exactly what
+# this system is built not to have, and leaving the endpoint invited it back.
 
 
 def fmt_et(ts):

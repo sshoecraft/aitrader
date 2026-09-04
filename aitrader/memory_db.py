@@ -38,7 +38,7 @@ and the dashboard API hold open (see memory `live-journal-db-edit-in-place`).
 Times are UTC ISO-8601 strings supplied by the caller — this module has no clock.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 import json
 import os
@@ -95,6 +95,7 @@ def get_db(path=None, check_same_thread=True):
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     create_schema(conn)
+    migrate(conn)
     return conn
 
 
@@ -247,6 +248,94 @@ def create_schema(conn):
         );
         CREATE INDEX IF NOT EXISTS idx_int_status ON intentions(status);
         CREATE INDEX IF NOT EXISTS idx_int_symbol ON intentions(symbol);
+
+        -- A campaign: what the agent is trying to achieve over days to months.
+        -- The layer the loop has never had — above it there was only a mandate
+        -- ("grow the account") and below it a per-cycle procedure, so every wake
+        -- re-derived the world from nothing.
+        --
+        -- The safety property is NOT that it persists; an inherited theme that
+        -- persisted and could never be shown wrong is what ran this book into
+        -- one complex for three weeks. It is that `failure_json` is checked by
+        -- code EVERY cycle, so a campaign is re-won on current numbers whether
+        -- or not the agent thinks to, and dies on its own terms when it is not.
+        -- A campaign with no failure condition is refused at the tool.
+        CREATE TABLE IF NOT EXISTS campaigns (
+            campaign_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            parent_id        INTEGER REFERENCES campaigns(campaign_id) ON DELETE SET NULL,
+            title            TEXT NOT NULL,
+            intent           TEXT,            -- the agent's own words: why
+            success_json     TEXT,            -- condition dict: done when
+            failure_json     TEXT NOT NULL,   -- condition dict: abandon when
+            horizon_utc      TEXT,
+            progress_json    TEXT NOT NULL DEFAULT '{}',
+            status           TEXT NOT NULL DEFAULT 'open',
+                             -- open|succeeded|failed|abandoned|expired
+            resolution       TEXT,
+            opened_at        TEXT NOT NULL,
+            resolved_at      TEXT,
+            last_eval_at     TEXT,
+            last_eval_state  TEXT,
+            last_eval_detail TEXT,
+            updated_at       TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_camp_status ON campaigns(status);
+        CREATE INDEX IF NOT EXISTS idx_camp_parent ON campaigns(parent_id);
+
+        -- A thesis: what the agent committed to at the moment it placed the
+        -- order, in a form code can check. `positions_of_record` cannot hold
+        -- this — it is PK'd on symbol and upserted, so re-entering a name
+        -- overwrites the previous thesis and closing it loses the thesis
+        -- entirely. Keyed on client_tag instead: one row per entry, immutable,
+        -- and it survives both re-entry and the position closing.
+        --
+        -- `setup` is the agent's own label and is NEVER read by code except as
+        -- a GROUP BY key. Evidence joins on client_tag, so a drifting
+        -- vocabulary costs grouping and never data.
+        CREATE TABLE IF NOT EXISTS theses (
+            thesis_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_tag       TEXT UNIQUE,     -- joins orders_of_record + decisions
+            campaign_id      INTEGER REFERENCES campaigns(campaign_id) ON DELETE SET NULL,
+            symbol           TEXT NOT NULL,
+            asset_type       TEXT,
+            side             TEXT,
+            setup            TEXT,            -- agent-authored label, normalized only
+            timeframe        TEXT,            -- agent-authored, e.g. '5Min'
+            structure_json   TEXT,            -- the agent's own points/lines
+            invalidation_json TEXT,           -- condition dict: where it is WRONG
+            objective_json   TEXT,            -- condition dict: what it is WORTH
+            horizon_utc      TEXT,
+            opened_at        TEXT NOT NULL,
+            status           TEXT NOT NULL DEFAULT 'open',
+                             -- open|invalidated|objective_met|closed|unfilled|expired
+            resolution       TEXT,
+            resolved_at      TEXT,
+            last_eval_at     TEXT,
+            last_eval_state  TEXT,            -- met|unmet|cannot_evaluate
+            last_eval_detail TEXT,
+            updated_at       TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_thesis_symbol ON theses(symbol);
+        CREATE INDEX IF NOT EXISTS idx_thesis_status ON theses(status);
+        CREATE INDEX IF NOT EXISTS idx_thesis_setup ON theses(setup);
+
+        -- Every mechanical transition, with what caused it. `bar_t` is the
+        -- completed bar a close-basis condition read: a given bar fires a given
+        -- condition AT MOST ONCE, so re-evaluation converges instead of
+        -- re-firing, and a breach that happened while the agent slept is a
+        -- recorded event rather than a gap.
+        CREATE TABLE IF NOT EXISTS thesis_events (
+            event_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+            thesis_id    INTEGER NOT NULL REFERENCES theses(thesis_id) ON DELETE CASCADE,
+            at           TEXT NOT NULL,
+            kind         TEXT NOT NULL,   -- opened|invalidated|objective_met|closed|unfilled|expired|noted
+            state        TEXT,            -- met|unmet|cannot_evaluate
+            price        REAL,
+            bar_t        TEXT,
+            detail       TEXT,
+            UNIQUE (thesis_id, kind, bar_t)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thevent_thesis ON thesis_events(thesis_id);
 
         -- Injection ledger: what was in context when it did that.
         CREATE TABLE IF NOT EXISTS recalls (
@@ -744,3 +833,289 @@ def recall_log(conn, now, symbol, item_ids):
         "INSERT INTO recalls (at, symbol, item_ids_json, item_count) VALUES (?,?,?,?)",
         (now, symbol, json.dumps(ids, sort_keys=True), len(ids)),
     )
+
+
+def migrate(conn):
+    """Add columns `CREATE TABLE IF NOT EXISTS` cannot add to a file that already
+    exists. Additive only — nothing here rewrites or drops data.
+
+    No version counter on purpose: each step asks "is this column present",
+    which is idempotent, order-independent, and cannot get out of step with a
+    database restored from an older backup.
+    """
+    present = {r["name"] for r in
+               rows_of(exec_retry(conn, "PRAGMA table_info(theses)"))}
+    if present and "campaign_id" not in present:
+        exec_retry(conn, "ALTER TABLE theses ADD COLUMN campaign_id INTEGER")
+
+
+# ── campaigns ──────────────────────────────────────────────────────────────
+#
+# Code holds and checks; the agent authors. Nothing here writes a goal, ranks
+# one, or decides whether a campaign was worth running.
+
+CAMPAIGN_STATUSES = ("open", "succeeded", "failed", "abandoned", "expired")
+
+CAMPAIGN_OPEN = "open"
+
+
+def campaign_open(conn, now, title, failure, intent=None, success=None,
+                  horizon_utc=None, parent_id=None):
+    """File a multi-day goal.
+
+    `failure` is REQUIRED and has no default. A goal that cannot be shown wrong
+    is the failure mode this whole layer exists to avoid — the account has
+    already paid for one, and the prior open-ended memory layer produced 571
+    observations, 6 hypotheses and zero resolutions before it was deleted.
+    """
+    if not failure:
+        raise ValueError(
+            "a campaign needs a failure condition — what would make you abandon it. "
+            "Without one it can never be shown wrong and will never resolve.")
+    cur = exec_retry(
+        conn,
+        """INSERT INTO campaigns (parent_id, title, intent, success_json,
+                                  failure_json, horizon_utc, progress_json,
+                                  status, opened_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (parent_id, title, intent,
+         json.dumps(success, sort_keys=True) if success else None,
+         json.dumps(failure, sort_keys=True),
+         horizon_utc, "{}", CAMPAIGN_OPEN, now, now),
+    )
+    return campaign_get(conn, cur.lastrowid)
+
+
+def campaign_get(conn, campaign_id):
+    rows = rows_of(exec_retry(conn, "SELECT * FROM campaigns WHERE campaign_id = ?",
+                              (campaign_id,)))
+    return rows[0] if rows else None
+
+
+def campaigns_open(conn, limit=50):
+    return rows_of(exec_retry(
+        conn,
+        "SELECT * FROM campaigns WHERE status = ? ORDER BY opened_at LIMIT ?",
+        (CAMPAIGN_OPEN, int(limit))))
+
+
+def campaign_progress(conn, now, campaign_id, key, value=None, delta=None):
+    """Set or increment one counter the campaign's conditions read.
+
+    `delta` never coerces a float to an int — a running dollar total that
+    silently became an integer would be a fabricated number.
+    """
+    row = campaign_get(conn, campaign_id)
+    if row is None:
+        return None
+    try:
+        progress = json.loads(row["progress_json"] or "{}")
+    except ValueError:
+        progress = {}
+    if delta is not None:
+        current = progress.get(key)
+        progress[key] = (current + delta) if isinstance(current, (int, float)) else delta
+    else:
+        progress[key] = value
+    exec_retry(conn,
+               "UPDATE campaigns SET progress_json = ?, updated_at = ? WHERE campaign_id = ?",
+               (json.dumps(progress, sort_keys=True), now, campaign_id))
+    return campaign_get(conn, campaign_id)
+
+
+def campaign_note_eval(conn, now, campaign_id, state, detail=None):
+    exec_retry(
+        conn,
+        """UPDATE campaigns SET last_eval_at = ?, last_eval_state = ?,
+                                last_eval_detail = ?, updated_at = ?
+           WHERE campaign_id = ?""",
+        (now, state, detail, now, campaign_id))
+
+
+def campaign_resolve(conn, now, campaign_id, status, resolution=None):
+    if status not in CAMPAIGN_STATUSES:
+        raise ValueError(f"unknown campaign status {status!r}; expected {CAMPAIGN_STATUSES}")
+    exec_retry(
+        conn,
+        """UPDATE campaigns SET status = ?, resolution = ?, resolved_at = ?,
+                                updated_at = ?
+           WHERE campaign_id = ? AND status = ?""",
+        (status, resolution, now, now, campaign_id, CAMPAIGN_OPEN))
+    return campaign_get(conn, campaign_id)
+
+
+def campaign_thesis_counts(conn, campaign_id):
+    """How the theses filed under this campaign actually resolved. Counting
+    only — the agent reads it and draws its own conclusion."""
+    rows = rows_of(exec_retry(
+        conn,
+        "SELECT status, COUNT(*) AS n FROM theses WHERE campaign_id = ? GROUP BY status",
+        (campaign_id,)))
+    return {r["status"]: r["n"] for r in rows}
+
+
+# ── theses ─────────────────────────────────────────────────────────────────
+#
+# Code records, counts and surfaces. Nothing here authors a thesis, judges one,
+# or can refuse an order. `setup` is the agent's own word and is only ever
+# grouped by — never parsed, never matched against a vocabulary this file knows.
+
+THESIS_STATUSES = ("open", "invalidated", "objective_met", "closed",
+                   "unfilled", "expired")
+
+THESIS_OPEN = "open"
+
+
+def normalize_setup(setup):
+    """Mechanical only: casefold, collapse anything that is not a letter or
+    digit into a single hyphen, trim. NO fuzzy matching — deciding that 'asc'
+    means 'ascending' is a judgement, and it stays out of code."""
+    if not setup:
+        return None
+    out = []
+    for ch in str(setup).strip().casefold():
+        out.append(ch if ch.isalnum() else "-")
+    slug = "".join(out)
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    return slug.strip("-") or None
+
+
+def thesis_add(conn, now, symbol, client_tag=None, asset_type=None, side=None,
+               setup=None, timeframe=None, structure=None, invalidation=None,
+               objective=None, horizon_utc=None, campaign_id=None):
+    """Record a thesis at dispatch. Idempotent on client_tag — a relaunched
+    agent re-placing its own tagged order gets the existing row back, the same
+    contract `order_record` already has."""
+    tag = client_tag or None
+    if tag:
+        existing = thesis_get(conn, client_tag=tag)
+        if existing:
+            return existing
+    cur = exec_retry(
+        conn,
+        """INSERT INTO theses (client_tag, campaign_id, symbol, asset_type, side,
+                               setup, timeframe, structure_json, invalidation_json,
+                               objective_json, horizon_utc, opened_at, status,
+                               updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (tag, campaign_id, symbol, asset_type, side, normalize_setup(setup), timeframe,
+         json.dumps(structure, sort_keys=True) if structure else None,
+         json.dumps(invalidation, sort_keys=True) if invalidation else None,
+         json.dumps(objective, sort_keys=True) if objective else None,
+         horizon_utc, now, THESIS_OPEN, now),
+    )
+    row = thesis_get(conn, thesis_id=cur.lastrowid)
+    thesis_event_add(conn, cur.lastrowid, now, "opened",
+                     detail=f"{side or ''} {symbol}".strip())
+    return row
+
+
+def thesis_get(conn, thesis_id=None, client_tag=None):
+    if thesis_id is not None:
+        sql, params = "SELECT * FROM theses WHERE thesis_id = ?", (thesis_id,)
+    elif client_tag is not None:
+        sql, params = "SELECT * FROM theses WHERE client_tag = ?", (client_tag,)
+    else:
+        return None
+    rows = rows_of(exec_retry(conn, sql, params))
+    return rows[0] if rows else None
+
+
+def theses_open(conn, symbol=None, limit=200):
+    sql = "SELECT * FROM theses WHERE status = ?"
+    params = [THESIS_OPEN]
+    if symbol:
+        sql += " AND symbol = ?"
+        params.append(symbol)
+    sql += " ORDER BY opened_at LIMIT ?"
+    params.append(int(limit))
+    return rows_of(exec_retry(conn, sql, tuple(params)))
+
+
+def thesis_event_add(conn, thesis_id, at, kind, state=None, price=None,
+                     bar_t=None, detail=None):
+    """One transition. INSERT OR IGNORE against UNIQUE(thesis_id, kind, bar_t)
+    so a given completed bar fires a given condition at most once — re-running
+    the evaluator converges instead of re-firing."""
+    exec_retry(
+        conn,
+        """INSERT OR IGNORE INTO thesis_events
+               (thesis_id, at, kind, state, price, bar_t, detail)
+           VALUES (?,?,?,?,?,?,?)""",
+        (thesis_id, at, kind, state, price, bar_t, detail),
+    )
+
+
+def thesis_events_for(conn, thesis_id, limit=50):
+    return rows_of(exec_retry(
+        conn,
+        "SELECT * FROM thesis_events WHERE thesis_id = ? ORDER BY event_id DESC LIMIT ?",
+        (thesis_id, int(limit)),
+    ))
+
+
+def thesis_note_eval(conn, now, thesis_id, state, detail=None):
+    """Record that it was checked, and what was seen — including
+    'cannot_evaluate', which must be visible rather than silently absent."""
+    exec_retry(
+        conn,
+        """UPDATE theses SET last_eval_at = ?, last_eval_state = ?,
+                             last_eval_detail = ?, updated_at = ?
+           WHERE thesis_id = ?""",
+        (now, state, detail, now, thesis_id),
+    )
+
+
+def thesis_resolve(conn, now, thesis_id, status, resolution=None, price=None,
+                   bar_t=None, detail=None):
+    """Terminal transition. Only ever moves a row OUT of 'open'."""
+    if status not in THESIS_STATUSES:
+        raise ValueError(f"unknown thesis status {status!r}; expected one of {THESIS_STATUSES}")
+    exec_retry(
+        conn,
+        """UPDATE theses SET status = ?, resolution = ?, resolved_at = ?,
+                             updated_at = ?
+           WHERE thesis_id = ? AND status = ?""",
+        (status, resolution, now, now, thesis_id, THESIS_OPEN),
+    )
+    thesis_event_add(conn, thesis_id, now, status, price=price, bar_t=bar_t,
+                     detail=detail or resolution)
+    return thesis_get(conn, thesis_id=thesis_id)
+
+
+def setup_keys(conn, limit=40):
+    """The agent's OWN setup vocabulary, with counts — handed back so reusing a
+    key is cheaper than inventing one. Code never picks a word."""
+    return rows_of(exec_retry(
+        conn,
+        """SELECT setup, COUNT(*) AS n FROM theses
+           WHERE setup IS NOT NULL
+           GROUP BY setup ORDER BY n DESC, setup LIMIT ?""",
+        (int(limit),),
+    ))
+
+
+def setup_stats(conn, setup):
+    """How this setup has actually resolved. Counts only — no score, no verdict,
+    no opinion about whether the number is good."""
+    slug = normalize_setup(setup)
+    if not slug:
+        return None
+    rows = rows_of(exec_retry(
+        conn,
+        "SELECT status, COUNT(*) AS n FROM theses WHERE setup = ? GROUP BY status",
+        (slug,),
+    ))
+    buckets = {r["status"]: r["n"] for r in rows}
+    return {
+        "setup": slug,
+        "n": sum(buckets.values()),
+        "by_status": buckets,
+        "open": buckets.get("open", 0),
+        "invalidated": buckets.get("invalidated", 0),
+        "objective_met": buckets.get("objective_met", 0),
+        "closed": buckets.get("closed", 0),
+        "unfilled": buckets.get("unfilled", 0),
+        "expired": buckets.get("expired", 0),
+    }

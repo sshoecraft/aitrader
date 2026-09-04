@@ -7,7 +7,7 @@ prose the agent authors in its own words.
 Run: aitrader-journal-mcp  (stdio)
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 import json
 import re
@@ -16,6 +16,9 @@ from mcp.server.fastmcp import FastMCP
 
 from aitrader import journal_db as J
 from aitrader import memory_db as M
+# aliased: `thesis` is also a PARAMETER name on position_record_upsert, and a
+# bare import would be shadowed inside it the moment that function needs this.
+from aitrader import thesis as TH
 from aitrader.asset_types import clean_symbol
 from aitrader.timeutil import utcnow_iso, parse_iso, local_display, et_display
 
@@ -449,10 +452,124 @@ def intentions_due() -> dict:
             due.append(row)
         else:
             waiting.append({**row, "trigger_value": value})
-    return {"due": due, "waiting": waiting,
-            "note": ("price_through and session_open triggers are listed under "
-                     "waiting with their level — this server has no quote feed, "
-                     "so you compare them against the price you already read")}
+    out = {"due": due, "waiting": waiting,
+           "note": ("price_through and session_open triggers are listed under "
+                    "waiting with their level — this server has no quote feed, "
+                    "so you compare them against the price you already read")}
+    # Campaigns ride along on the call reconcile already makes, so the plan
+    # arrives without costing a step or a line of the prompt.
+    try:
+        out["campaigns"] = TH.check_campaigns(mem, now)
+    except Exception as exc:
+        out["campaigns"] = {"unavailable": f"{type(exc).__name__}: {exc}"}
+    return out
+
+
+# ── campaigns ──────────────────────────────────────────────────────────────
+#
+# The layer above one cycle. Everything else this system stores looks backward:
+# the journal is what you did, transactions what filled, episodes how it ended,
+# lessons what you concluded. A campaign is the only thing that says what you
+# are TRYING to do, and it is the reason a fresh session need not start from
+# nothing.
+#
+# The agent authors every one. Code holds them, checks them, and hands them
+# back. Nothing here writes a goal, ranks one, or judges whether it was worth
+# running — and a campaign never filters what you look at. Step 3 still surveys
+# the whole tape every wake; the moment a goal narrows that, it has become the
+# screener this system exists to avoid.
+
+
+@mcp.tool()
+def campaign_open(title: str, fails_when_key: str, fails_when_value: float,
+                  fails_when_op: str = "<=", intent: str = None,
+                  succeeds_when_key: str = None, succeeds_when_value: float = None,
+                  succeeds_when_op: str = ">=", horizon_utc: str = None,
+                  parent_id: int = None) -> dict:
+    """File a goal that spans days to months — what you are working toward.
+
+    A campaign is not a theme and not a stance. It is a named objective with a
+    number that ends it, and code re-checks that number every cycle whether or
+    not you think to. That is what makes carrying it across sessions safe: it is
+    re-won on current facts automatically, and it dies on its own terms.
+
+    `fails_when_*` is REQUIRED — what would make you abandon this. A goal that
+    cannot be shown wrong never resolves; the last open-ended layer here
+    produced 571 observations, 6 hypotheses and zero resolutions.
+
+    Conditions compare a counter you maintain (`campaign_progress`) against your
+    number. Some counters are folded in for you from the theses filed under this
+    campaign: theses_total, theses_open, theses_invalidated, theses_objective_met,
+    theses_closed, theses_unfilled.
+
+      campaign_open(title="Cut energy under 20% of equity",
+                    intent="one driver wearing five tickers stops out as one loss",
+                    fails_when_key="energy_pct", fails_when_op=">=", fails_when_value=45,
+                    succeeds_when_key="energy_pct", succeeds_when_op="<=",
+                    succeeds_when_value=20, horizon_utc="2026-09-19T20:00:00Z")
+
+    Filing one does not commit you to any trade, and it never narrows your
+    survey. Returns the stored campaign."""
+    failure = {"kind": "counter",
+               "params": {"key": fails_when_key, "op": fails_when_op,
+                          "target": fails_when_value, "source": "world"}}
+    success = None
+    if succeeds_when_key is not None and succeeds_when_value is not None:
+        success = {"kind": "counter",
+                   "params": {"key": succeeds_when_key, "op": succeeds_when_op,
+                              "target": succeeds_when_value, "source": "world"}}
+    try:
+        row = M.campaign_open(memory_conn(), utcnow_iso(), title, failure,
+                              intent=intent, success=success,
+                              horizon_utc=horizon_utc, parent_id=parent_id)
+    except ValueError as exc:
+        return {"filed": False, "error": str(exc)}
+    return {"filed": True, "campaign": dict(row),
+            "fails_when": TH.describe(failure),
+            "succeeds_when": TH.describe(success) if success else None}
+
+
+@mcp.tool()
+def campaigns() -> dict:
+    """Your open campaigns, each re-evaluated against its own numbers right now.
+
+    Returns the same buckets the reconcile call returns: `open` with their
+    progress and what would end them, plus anything that just failed, succeeded
+    or ran past its horizon. Reading this changes nothing you have to act on —
+    a campaign that ended is a fact, and what you do about it is your call."""
+    return TH.check_campaigns(memory_conn(), utcnow_iso())
+
+
+@mcp.tool()
+def campaign_progress(campaign_id: int, key: str, value: float = None,
+                      delta: float = None) -> dict:
+    """Update one number a campaign's conditions read.
+
+    Pass `value` to set it or `delta` to add to it. The counters folded from
+    your theses are maintained for you; this is for the ones only you can
+    measure — a concentration percentage, a size accumulated, a count of
+    something you decided to track."""
+    row = M.campaign_progress(memory_conn(), utcnow_iso(), campaign_id, key,
+                              value=value, delta=delta)
+    if row is None:
+        return {"updated": False, "error": f"no campaign {campaign_id}"}
+    return {"updated": True, "campaign_id": campaign_id,
+            "progress": json.loads(row["progress_json"] or "{}")}
+
+
+@mcp.tool()
+def campaign_close(campaign_id: int, resolution: str,
+                   status: str = "abandoned") -> dict:
+    """End a campaign yourself, with your reason.
+
+    status: abandoned (you changed your mind), succeeded, or failed. Use this
+    when the outcome is one only you can see — the numeric conditions settle the
+    rest on their own."""
+    row = M.campaign_resolve(memory_conn(), utcnow_iso(), campaign_id, status,
+                             resolution=resolution)
+    if row is None:
+        return {"closed": False, "error": f"no campaign {campaign_id}"}
+    return {"closed": True, "campaign": dict(row)}
 
 
 def main():

@@ -61,16 +61,22 @@ DEFAULTS = {
     # Which asset types' market data the data_broker serves; the rest stay on
     # IBKR. Alpaca only covers stock + crypto (no forex/futures).
     "data_broker_types": ["stock", "crypto"],
-    # Alpaca stock data feed: "iex" (real-time, but only IEX's ~2.5% of volume)
-    # or "sip" (full consolidated tape, but a free/basic plan delays it ~15 min
-    # AND blocks recent SIP entirely). Default IEX so intraday bars/snapshots are
-    # REAL-TIME — a 15-min-stale tape is useless for momentum. Set "sip" only on
-    # a SIP-entitled (paid) plan, where it gives full-volume real-time data.
-    "alpaca_data_feed": "iex",
-    # Feed for the WHOLE-TAPE survey CSVs only: "delayed_sip" (free tier, 100%
-    # of consolidated volume, 15 min stale) beats real-time IEX (~4% of volume)
-    # for breadth/liquidity ranking; live quotes/bars stay on alpaca_data_feed.
-    "alpaca_survey_feed": "delayed_sip",
+    # Alpaca stock data feed: "sip" (full consolidated tape), "iex" (real-time
+    # but only IEX's ~4% of volume), or "delayed_sip" (full tape, 15 min stale).
+    # Default SIP — this account is on Algo Trader Plus, where SIP is real-time
+    # AND consolidated, so it dominates the other two on both axes. Verified
+    # 2026-07-27: AAPL prior-session volume 47.7M (sip) vs 1.77M (iex), sip
+    # latest-trade age 0.0 min vs delayed_sip's 15.0 min. On a free/basic plan
+    # SIP snapshots 403 and SIP bars go ~15 min stale — use "iex" there. Confirm
+    # with tests/feed_entitlement.py, which defeats the silent-fallback mode
+    # where feed=sip returns IEX's numbers instead of erroring.
+    "alpaca_data_feed": "sip",
+    # Feed for the WHOLE-TAPE survey CSVs only. Also "sip" now: real-time SIP is
+    # strictly better than delayed_sip (same 100% of volume, none of the 15-min
+    # lag), which also retires the delayed_sip trap where dailyBar did not roll
+    # to today until ~15 min into the session. Kept as its own knob so a plan
+    # downgrade can put breadth back on delayed_sip without touching live quotes.
+    "alpaca_survey_feed": "sip",
     # explicit path overrides; "" -> derived from data_dir/state_dir/CONFIG_DIR
     "secrets_path": "",
     "journal_db": "",
@@ -106,6 +112,19 @@ DEFAULTS = {
     # report_email_from: envelope/From address (empty -> "aitrader@<hostname>").
     # report_name: instance label in report subjects/headers (empty -> the unix
     # user, e.g. "atrader" vs "itrader") so multiple stacks on one host are distinct.
+    # ── audit (bin/aitrader-audit) ────────────────────────────────────────
+    # The auditor is an AGENTIC Claude Code run: it reads files, greps the
+    # source, queries the sqlite stores and calls the MCP servers, because that
+    # investigative reach IS the product. Which binary runs it is a setting:
+    # "claude" uses the subscription, "/usr/local/bin/clyde" points the same
+    # Claude Code at the local model instead.
+    "audit_claude_bin": "claude",
+    # Passed as --model only when non-empty. Leave empty for clyde, which pins
+    # --model opus to its own served slot.
+    "audit_model": "",
+    "audit_timeout_seconds": 3600,
+    # Falls back to report_email_to when empty.
+    "audit_email_to": "",
     "report_email_to": "",
     "report_email_from": "",
     "report_name": "",
@@ -232,13 +251,13 @@ class Settings:
 
     @property
     def alpaca_data_feed(self):
-        # "iex" (real-time, IEX-only volume) or "sip" (full tape, paid plan).
+        # "sip" (full tape, real-time on a SIP-entitled plan) | "iex" | "delayed_sip".
         return (self.data.get("alpaca_data_feed")
                 or DEFAULTS.get("alpaca_data_feed"))
 
     @property
     def alpaca_survey_feed(self):
-        # Feed for the whole-tape survey CSVs: "delayed_sip" | "iex" | "sip".
+        # Feed for the whole-tape survey CSVs: "sip" | "delayed_sip" | "iex".
         return (self.data.get("alpaca_survey_feed")
                 or DEFAULTS.get("alpaca_survey_feed"))
 
@@ -279,6 +298,32 @@ class Settings:
         name). The API registers under "<portd_name>-api" (see api.py / bin)."""
         val = self.data.get("portd_name")
         return val if val else f"{getpass.getuser()}-aitrader"
+
+    # ── weekly audit ────────────────────────────────────────────────────
+    @property
+    def audit_claude_bin(self):
+        """Which Claude Code binary runs the auditor. "claude" uses the
+        subscription; "/usr/local/bin/clyde" points the same Claude Code at the
+        local model. Validated before exec — a typo fails with the resolved
+        path rather than somewhere far from the cause."""
+        return self._get("audit_claude_bin")
+
+    @property
+    def audit_model(self):
+        """Passed as --model only when non-empty. Leave empty for clyde, which
+        pins --model opus to its own served slot."""
+        return self._get("audit_model")
+
+    @property
+    def audit_timeout_seconds(self):
+        return int(self._get("audit_timeout_seconds") or 3600)
+
+    @property
+    def audit_email_to(self):
+        """Recipient of the weekly audit. Empty -> falls back to
+        report_email_to; empty there too -> the audit renders but sends
+        nothing."""
+        return self._get("audit_email_to")
 
     # ── daily report ────────────────────────────────────────────────────
     @property

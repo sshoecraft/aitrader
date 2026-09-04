@@ -2,6 +2,931 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.66.2] — 2026-09-03 — the two install paths are the same install again
+
+### Why
+aitrader is installed by two independent paths — `./install.sh` and `make
+install` — and removed by a third, `./uninstall.sh`. Each carried its own
+hand-maintained list of systemd units and CLI scripts, and nothing ever checked
+that the three agreed. They had already drifted twice, both times silently:
+
+- `aitrader-cycle-ledger`, `aitrader-universe` and `aitrader-report` were
+  installed and absent from `uninstall.sh`, so an uninstall left three timers
+  behind **still enabled**, firing against a package that was gone. (Found and
+  fixed by hand in 1.61.0.)
+- The Makefile lagged `install.sh` by **six units** — cycle-ledger, universe,
+  thesis-check and audit — and by the `.ccloop/state.sh` forward-state hook. So
+  `make install` produced a node whose sessions woke up with **no commitments**,
+  whose invalidations were never checked while it slept, and whose auditor never
+  ran. Two supposedly equivalent install paths, one of them quietly building a
+  lesser system.
+
+### Fixed — `Makefile`
+- The unit list is now a single `UNITS` variable, consumed by both
+  `install-units-ifabsent` and `install-service`, holding all 21 units.
+- `run-dir` writes `<run dir>/.ccloop/state.sh` (mode 755, `exec`ing
+  `aitrader-state`), byte-identical in effect to install.sh's. ccloop builds
+  every new session's prompt as `preamble + prior-session pointer + resume.md +
+  state_block()`, and that last slot has been an empty string on any node
+  installed with `make`.
+- `make install` now prints the enable lines for the thesis-check and audit
+  timers alongside the existing ones.
+
+### Added — `tests/installer_coverage.py`
+34 checks, no model call and no network: it parses the three files as text and
+compares sets, with `systemd/` as ground truth. The Makefile's list is expanded
+by asking **make itself** for its variable database rather than by regex, since
+that is the only reading that cannot disagree with what make will do.
+
+It asserts all three lists equal the units on disk, that the Makefile and
+install.sh agree with each other, that nothing installed is missing from the
+removal list, that every unit's `ExecStart` names a program that actually exists
+in `bin/` or `[project.scripts]`, and that **both** install paths write the
+state hook.
+
+**Negative-controlled.** Against a scratch copy it was confirmed to fail on each
+of the three real drift classes: a unit dropped from `uninstall.sh` (the exact
+1.61.0 bug), the state hook removed from the Makefile, and a unit file that
+nobody installs.
+
+### One bug in the test, caught by the test printing nothing
+The Exec-line section reported all-clear while matching **zero** of the 14 Exec
+lines: it split each path on `"%"` to strip `%h`, which is the *first* character
+of every one of them, so every candidate became the empty string and was
+skipped. A section that silently checks nothing passes for the wrong reason, so
+it now also asserts that Exec lines were parsed at all.
+
+## [1.66.1] — 2026-09-03 — checked the primitives against a pattern reference
+
+### Why
+A chart-pattern reference (FOREX.com, "11 chart patterns you should know") was
+raised as possible input. Most of it is not usable here and one part of it is
+actively hazardous, but it is a good SPECIFICATION to check the new measurement
+primitives against, because it defines every shape purely in terms of turning
+points and the lines through them.
+
+### Not adopted, and why
+- **The taxonomy teaches the agent nothing.** `shape_channel_probe` already
+  showed the local model naming "Ascending Channel" and "Rectangular Range" from
+  a bare CSV, unprompted. Seeding eleven definitions spends budget on something
+  already present.
+- **The directional table must not be seeded.** *ascending triangle → bullish
+  continuation*, *double top → bearish reversal* is a lookup from shape to
+  prediction — a fixed opinion about edge, and the same class of inherited prior
+  that produced 51 of 78 fills in one complex. The wisdom-seeding pass already
+  dropped 195 items of exactly this kind.
+- **"Profit target = the height of the pattern" and "1:2 risk-reward"** are
+  `compute_order_prices` in prose, which is on the never-port list.
+
+### Added — `tests/pattern_expressible.py`
+22 checks proving `shape.pivots` + `shape.fit_line` express the defining
+geometry of all eleven, with the pattern names living only in the test as
+fixture labels:
+
+staircases (both slopes same sign) · ascending triangle (highs slope 0 with
+zero residuals; lows +0.35) · descending triangle (lows flat, highs −0.35) ·
+symmetrical triangle (slopes of opposite sign) · **flag vs wedge**, which the
+reference distinguishes *only* by parallel versus converging — one comparison of
+two fitted slopes (−0.3000 vs −0.3000, against −0.150 vs +0.250) · double top
+and bottom (two comparable extremes plus the neckline between) · head and
+shoulders (three highs, middle highest, neckline fitted through the lows) ·
+rounded bottom (a straight fit gives r² ≈ 0 with a 7.39 residual, so curvature
+needs no new primitive).
+
+Two of the reference's non-directional ideas turn out to be things already
+built: *"set your stop where it is clear the pattern has failed"* is the
+invalidation, and *"wait a session to confirm"* is `basis: close`.
+
+### Two bugs in the test itself, both mine
+- Bar-by-bar alternation produced **no pivots at all** under any trend, because
+  each bar was higher than the last and no local extreme formed. Swings have to
+  span more bars than the lookback. `pivots` was right; the fixture was wrong.
+- The boundary check grepped `shape.py` for words like "bullish" and failed on
+  **prose explaining what the code does not do** — the identical mistake already
+  made and fixed in `tests/chart_render.py`. It now checks the exported surface
+  and asserts no primitive returns a verdict string.
+
+## [1.66.0] — 2026-09-03 — perception was never the lever, and naming a setup pays
+
+### The premise, tested — and it did not hold
+The chart renderer was built on an untested assumption: that the model cannot
+assemble multi-bar geometry from a numeric table, and therefore needs to *look*.
+`tests/shape_channel_probe.py` puts the same three deterministic cases to the
+model three ways — bars only, a rendered chart, and bars with the pivots already
+extracted — with an open question and **no menu of pattern names**, because a
+menu leads the witness.
+
+Against the LOCAL model (`gemma-4-31B-it-INT8`, the weak node, which is the right
+place to test this):
+
+| arm | named a shape | gave ≥2 coordinate pairs |
+|---|---|---|
+| A · numeric bars only | **3/3** | 3/3 |
+| B · rendered chart | 2/3 | 3/3 |
+| C · bars + pivots | **3/3** | 3/3 |
+
+All three alike. Given nothing but `idx,open,high,low,close,volume`, arm A
+returned *"Ascending Channel — Lower Bound: (0, 90.0) to (45, 107.5)"*,
+*"Bearish Channel"*, *"Rectangular Range"*.
+
+**So the zero-named-patterns finding across 620 journal entries is not
+blindness.** Nothing in the loop ever asked for a shape and nothing consumed
+one — which is the slot argument, now confirmed from the other side.
+
+Consequence: **the renderer is not load-bearing.** It works, it is tested, and
+it costs one pinned dependency — keep it as a cheap capability, rest nothing on
+it. The numeric path is at least as good and returns exact prices a thesis can
+be built on. Pre-extracted pivots bought *precision* on one case (only arm C
+called case 1 an *Ascending Triangle* with a flat resistance and a rising
+support); that is a hint at n=1, not a result.
+
+Caveats recorded rather than buried: three synthetic cases, one model. It kills
+the strong claim and does not settle the fine-grained one.
+
+### Added — `tests/vision_probe.py`, and the near-miss that shaped it
+Its first run reported **"the model cannot see images."** That was wrong, and
+the wrongness was mine. The local server runs with `enable_thinking: true` by
+default, so the model spent its entire 64-token budget reasoning and returned
+`content: null` with `finish_reason: length` — indistinguishable from blindness
+unless you read the finish reason.
+
+A **text-only control** caught it. With `enable_thinking: false` and a real
+`max_tokens`, both the control and the image answered correctly: the local model
+reads images fine. The probe now runs that control **first** and exits
+`3 INCONCLUSIVE` if it fails, so a broken probe can never again masquerade as a
+finding about the model's eyes.
+
+Still unknown and stated as such: whether **Claude Code** (via the clyde shim)
+forwards an MCP `ImageContent` result through to the model. The model can see;
+whether the harness delivers is a separate, untested question.
+
+### Changed — naming a setup returns what you concluded, not just what happened
+`setup_stats` says how a setup resolved. It could not say what the agent had
+*decided* that meant — `lessons` already accepts a `setup:<slug>` scope key, and
+nothing ever read them back. Now the entry tool's result carries
+`what_you_concluded` alongside `setup_record`.
+
+That closes the calibration loop without a new dependency: the counts are the
+tally, the lesson is the conclusion, and both arrive in the result of the call
+the agent is already making.
+
+**On `aimemory`, again, and with a different reason than before.** The gap it
+was wanted for — "what have I concluded about situations like this" — turns out
+to be a scope-key read on a table that already exists. Adding an embedder, three
+hard dependencies and a ~300-line consolidation pass to retrieve a handful of
+model-authored lessons is not warranted by the size of the gap. If the lesson
+corpus grows past exact-key retrieval, that is the moment to revisit it.
+
+### Verified — `tests/setup_calibration.py`
+14 checks: a five-call history counted with `unfilled` in its own bucket; the
+lesson gate satisfied honestly rather than bypassed; the label normalising to
+the same key as the history; both the record and the prior conclusion returned;
+not naming a setup offering the vocabulary already in use instead; and omitting
+an invalidation surfacing one **positive** line with a bare value and **no
+negative example** to template off.
+
+**Eleven suites, all passing. `wc -m prompts/constitution.md` = 39,984 —
+unchanged, as it must be.**
+
+## [1.65.0] — 2026-09-03 — the audit, ported
+
+### Why
+aitrader had no audit. `/src/trader` has one — a weekly agentic run that reads
+the databases, greps the source and calls the MCP servers to reconcile the
+record against the broker. That investigative reach is the product: an auditor
+that can only see a pre-assembled fact pack can never find what nobody thought
+to include.
+
+### Added — `aitrader/audit.py`, `bin/aitrader-audit`, `aitrader-audit.{service,timer}`
+Monday 07:00 ET for the Monday–Sunday week that just ended (**Sunday-inclusive**
+— crypto trades the weekend, so a Mon–Fri window would silently drop two real
+sessions). `Persistent=true`; re-running a window is harmless because the window
+is closed history.
+
+**`audit_claude_bin` picks the binary** — `claude` for the subscription,
+`/usr/local/bin/clyde` to point the same Claude Code at the local model. With
+`audit_model`, `audit_timeout_seconds` and `audit_email_to`. All four are flat
+keys, so they appear in the dashboard's General settings with no UI work.
+
+Ported intact from the original: the prompt fed on **stdin** (keeps it out of
+`ps` and clear of the ~128KB single-argument limit), the system prompt passed by
+**path**, the stream-json progress reader, `--json-only`, `--no-email`, and
+`--from-file`, which re-renders and re-emails an existing audit with **no model
+call** — rendering decoupled from generation is the best idea in the original.
+
+### Three fixes applied while porting
+1. **`--allowedTools` is passed.** The flag exists in the trader's runner and its
+   audit never uses it, so the auditor inherits a permissions bypass against a
+   broker MCP carrying `place_market_order`, `close_position` and
+   `global_cancel`. Here the allowlist is explicit — 25 read-only tools — rather
+   than a deny list, so an order tool added later cannot silently become
+   reachable. A test asserts no order tool is in it.
+2. **The return code is checked.** The original captures it and never looks, so
+   a run that timed out after writing a partial file earlier reads as a clean
+   audit. Success now requires exit 0 **and** an output file newer than the run
+   start.
+3. **`audit_claude_bin` is validated before exec.** It is editable from the
+   dashboard, so a typo is plausible; it fails with the resolved path rather
+   than somewhere far from the cause.
+
+The model still writes its own JSON to disk rather than returning it — that was
+deliberate in the original and is kept, because `clyde` pins
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000` and a whole audit cannot come back in one
+response.
+
+### The prompt is written fresh, not copied
+Out: all five scored components — **Return** graded against hardcoded bands
+("2.0: ≥30% annualized"), **Risk-Adjusted** ranking by edge ("a 35% WR with 2.5
+PF is better than 60% WR with 1.1 PF"), and one literally named **Strategy
+Quality** — plus the doctrine block ("We are a momentum/trend-following system…
+Diversification for its own sake dilutes edge"), the mandate to emit named
+threshold changes ("raise stock min_score to 7 because X"), and the renderer
+that compiled `score > 7 → green` into code.
+
+In: reconciliation of broker fills against the ledger and episodes; obligation
+pass rates from the cycle ledger; claims against settlements, including theses
+whose invalidation nothing could read; engineering integrity; plain activity
+counts; and week-over-week change read from prior audits and the CHANGELOG so it
+never re-raises something already fixed.
+
+The prompt says explicitly: do not grade the week, do not judge whether a trade
+was good, do not recommend a threshold or parameter, do not rank anything, and
+do not infer intent from outcomes. *"An audit that finds nothing is a real
+result; a manufactured finding is worse than silence."*
+
+Same cut `aitrader-report` made when it dropped its 0–10 daily score.
+
+### The agent never reads it
+Output goes to `state_dir/audit/` and to email — never the run dir, never
+`.ccmemory`, never the journal. A model-written assessment of the agent, fed
+back to the agent, is an unaudited prompt surface, and self-authored notes here
+already have a 2-for-2 record of steering behaviour wrongly.
+
+### Verified — `tests/audit_harness.py`
+30 checks, no model call and no network: no order tool in the allowlist; a bad
+or non-executable `audit_claude_bin` refused; `week_range` returns the last
+complete Mon–Sun including when run on a Sunday; **a stale output file is
+refused** and so are a missing and an unparseable one; every `{{TOKEN}}` is
+substituted; the prohibitions are present and the trader's doctrine words
+(`profit factor`, `annualized`, `min_score`, `momentum`, `strategy quality`,
+`diversification`) are all absent; no score or grade is rendered; `--from-file`
+re-renders without a model call; `--dry-run` shows the command and runs nothing.
+
+Unit and CLI coverage across `install.sh` / `uninstall.sh` re-audited: clean.
+
+## [1.64.0] — 2026-09-03 — the dashboard stops offering a strategy editor
+
+### Why
+Opening Settings showed **Strategy** and **Retirement Allocation** sections.
+Neither concept exists in this system. The dashboard was forked from the
+`/src/trader` UI and the panels came with it: `SettingsPanel.tsx` rendered both
+unconditionally, before anything checked whether the concept was real.
+
+`StrategySection` was full CRUD — create, duplicate and delete strategies, add
+and remove **methods**, and a **Reviewer** toggle. That is the configuration
+surface for the exact machinery this project was built not to have, sitting in
+its own dashboard.
+
+It was backed by nothing: `/strategies` returned `{"active": null,
+"strategies": []}`, under a comment reading *"inert stubs for old-system
+concepts aitrader has no equivalent of"*.
+
+`RetirementAllocationSection` was the live hazard. Its own comment said the key
+lives in **`engine.settings`** — the trader engine — but here it resolved
+against aitrader's config, and `PUT /settings` does `data.update(changes)` then
+`write_settings_file(data)`. Saving that panel wrote a dead
+`[retirement_allocation]` block straight into `~/.config/aitrader/settings.toml`.
+
+### Removed
+- `ui/src/components/SettingsPanel.tsx` (**1,421 → 476 lines**):
+  `StrategySection`, `RetirementAllocationSection`, `ParkingPicker`, the icon and
+  style helpers used only by them, both render sites, and the `filteredKeys`
+  filter that existed only to stop those panels editing the same keys twice.
+- `ui/src/api.ts` (615 → 392 lines): the strategy interfaces and functions and
+  the retirement block. Surgical line removals, not a rewrite — that file
+  carries uncommitted work, and `ui/src/api.ts.backup` is left beside it.
+- `aitrader/api.py` (0.7.2 → 0.8.0): the `/strategies`, `/methods` and
+  `/reviews` stubs. Their last callers went with the panels, and leaving an
+  endpoint that answers "what strategies do you have" invites the concept back.
+
+**`/review` is untouched and stays** — it is real, assembling the agent's own
+recorded rationale from its position-of-record plus that symbol's journal
+entries. `AnalyzePanel` uses only `getApiBase` and was not involved. `types.ts`'s
+`strategy` field on the trade payload is a field, not a panel, and is left alone.
+
+Settings now shows **General** and the genuine nested config — broker, data
+broker, feeds, ports, wake floor — and nothing else.
+
+### Verified
+`npm run build` (`tsc -b && vite build`) passes: 275 modules, no type errors.
+That is the real check here, since every reference to a deleted export fails the
+type-check. A repo-wide grep for the removed names returns nothing outside the
+kept backup.
+
+## [1.63.0] — 2026-09-03 — eyes: measure the geometry, and draw the bars
+
+### Why
+The agent reads structure off a numeric table by eye, and the only geometric
+thing the loop consumes is a single swing point — so a single swing point is the
+only geometry it ever produces. Measured across 620 journal entries on two
+models: "higher-low" appears 135 times, and every named chart pattern appears
+**zero** times. A multi-bar coil is not representable anywhere upstream of a
+per-name bars pull, so it is never named.
+
+Two gaps, both closed here: the measurement was eyeballed rather than exact, and
+a LINE could not be expressed where only a point could.
+
+The chart renderer has been sanctioned since the founding brief — *"turn bars
+into an image so the agent can look at price action visually. A rendering
+primitive, not an analysis"* — and was never built. matplotlib was not even
+installed, so the agent could not have drawn one had it wanted to.
+
+### Added — `aitrader/shape.py`
+`pivots(bars, n)` — every bar whose high is the highest, or low the lowest, of
+the `n` bars either side. `fit_line(points)` — least squares through points the
+agent chose, returning slope, intercept, r² **and the per-point residuals**, so
+the agent sees how well its own line actually holds instead of being told that
+it does. Plus `atr`, `volume_z`, `range_compression`.
+
+Pure stdlib — no pandas, no numpy — because it runs inside an MCP server that
+must import fast and a sandbox that may have neither.
+
+**The tripwire, stated in the module and enforced in the tests:** a function here
+may MEASURE what the agent points at; the moment one SELECTS the swing set,
+RETURNS a shape name, or EMITS a score, it has become the screener. So `pivots`
+takes `n` from the agent and hands back every extreme, unranked, with no opinion
+about which matter or what they form.
+
+Nothing fabricates. A missing field shortens a series rather than becoming zero;
+r² is `null` for a flat set because the coefficient is undefined there; `z` is
+`null` when prior volume is flat rather than an infinity; too few bars is a
+stated error rather than a number.
+
+### Added — `measure`, `fit_line`, `render_chart` (`broker_server.py` 0.13.0 → 0.14.0)
+`measure` runs one op over a name's bars. `fit_line` takes
+`"time:price,time:price"` — a comma string, because a weak model handles bare
+values and mangles nested structure, and `time` accepts a pivot's `t` pasted
+straight from `measure`.
+
+`render_chart` draws candlesticks from the same bars every other tool reads and
+returns the image itself plus a PNG in `state_dir`. `levels` and `lines` draw
+**only what the agent supplied**; an agent-supplied line is placed by matching
+its timestamps to bar indices and extended to the right edge, because a
+trendline's point is where it goes next. No indicator is added and nothing is
+annotated as significant.
+
+matplotlib is pinned into the `sandbox` extra (`>=3.8,<4`) — an unpinned
+dependency under `--force-reinstall` is exactly how mcp 2.0.0 arrived and took
+all three servers down.
+
+### Verified — `tests/shape_measures.py` (32) + `tests/chart_render.py` (24)
+Every expected value is hand-checkable: a flat run reports **no** pivots rather
+than every bar; a perfect fit gives r² 1 and zero residuals; constant 2.0 ranges
+give ATR exactly 2.0; a range that halves twice reports ratio 0.2 and its
+reverse reports 5.0. The renderer writes a real PNG, changes when overlays are
+added, returns to byte-identical size when they are removed, and skips garbage
+overlays rather than crashing.
+
+The boundary check is **structural, not textual**: it asserts no exported
+function name classifies or scores, and that every `measure` result contains no
+string outside `{symbol, timeframe, op, error, t}` — so no verdict can be
+returned at all. A first draft grepped for words like "triangle" in the source
+and failed on prose explaining what the code does *not* do; grepping comments
+was never the test.
+
+## [1.62.0] — 2026-09-03 — campaigns: the layer above one cycle
+
+### Why
+There has never been a plan in this system. Every store looks backward — the
+journal is what it did, transactions what filled, episodes how things ended,
+lessons what it concluded. The single forward-looking structure was a flat list
+of one-shot reminders whose price triggers nothing evaluated. Above the cycle
+sat a mandate ("grow the account") and below it an eight-step procedure, with
+nothing in between, so every wake re-derived the world from zero.
+
+The words "multi-day", "campaign", "goal", "objective" and "milestone" do not
+appear in `BRIEF.md` at all. The loop ends at "Then repeat from step 0. This
+never ends."
+
+**The design constraint is history, not theory.** Two prior forward-memory
+layers ran this experiment here already: an open-ended pattern-miner produced
+**571 observations → 6 hypotheses → zero resolutions** and was deleted, while a
+claim/deadline/outcome layer resolved **23 forecasts, 14 hit and 9 miss**, and
+was removed only for being superseded. A commitment that cannot die never
+resolves.
+
+And the safety property is not persistence — persistence is what hurt before. An
+inherited THEME survived sessions in prose, nothing ever tested it, and it ran
+the book to 51 of 78 fills in one complex over three weeks. A campaign is
+different in one specific way: **its failure condition is checked by code every
+cycle, whether or not the agent thinks to.** Persistent-and-falsifiable is a
+different object from inherited-and-unfalsifiable.
+
+### Added — `campaigns` (`memory_db.py` 0.1.0 → 0.2.0)
+Title, the agent's own `intent` prose, `success_json`, **`failure_json` (NOT
+NULL)**, horizon, progress counters, parent for nesting. `theses` gains
+`campaign_id`, so a position is filed under the goal it serves.
+
+`campaign_open()` **refuses a campaign with no failure condition** — that is a
+constructor-level refusal, not advice.
+
+Also added `migrate()`, the additive-column pattern: each step asks "is this
+column present", which is idempotent, order-independent, and cannot get out of
+step with a database restored from an older backup.
+
+### Added — `thesis.check_campaigns()`
+Evaluates open campaigns against progress counters and the clock; no broker
+needed. Failure is checked before success, and both before the horizon, so a
+campaign that genuinely ended on its own terms is recorded that way rather than
+as merely stale.
+
+**Counters fold in from the theses filed under the campaign** — `theses_total`,
+`theses_invalidated`, `theses_objective_met`, `theses_unfilled` and the rest —
+so "take the next three of this setup and measure it" completes itself with no
+agent bookkeeping at all. Code counts; the agent concludes.
+
+### Added — four tools on the journal MCP (0.3.0 → 0.4.0)
+`campaign_open`, `campaigns`, `campaign_progress`, `campaign_close`. Conditions
+are supplied as three bare scalars (`key`, `op`, `value`) rather than a nested
+dict, because a weak model handles bare values and mangles structure.
+
+**`intentions_due()` now also returns campaign state.** Reconcile already calls
+it every cycle, so the plan arrives without a new step and without a single
+character of prompt. A campaign never filters the survey — step 3 still looks at
+the whole tape, and the moment a goal narrows that it has become the screener.
+
+### Changed — `bin/aitrader-state` leads with the plan
+The session-start block now opens with **WORKING TOWARD** before OPEN THESES:
+each goal with the number that would end it, its progress, and its horizon.
+448 characters for a goal plus a position.
+
+### One design bug the tests caught
+A count of things that have not happened is **0**, not unknown. Leaving the
+folded thesis counters absent made "no thesis has been invalidated yet"
+evaluate as `cannot_evaluate`, which would have stranded every campaign as
+unreadable from the moment it was filed until its first bad outcome. Every
+status is now seeded at zero before the real counts are overlaid — distinct from
+a price that could not be read, which is genuinely unknown and stays so.
+
+### Note on `intent` / `intent-mcp`
+Evaluated and not adopted. The server exists and its persistence is sound
+(journal replay on restart, proven by its own tests), but its dependency pin is
+a macOS path that cannot resolve here, and it has **no multi-process safety** —
+with stdio transport each client spawns its own process, and two overlapping
+sessions corrupt the journal. A relay is exactly two overlapping sessions.
+
+Conditions here are stored in its `{kind, params}` shape anyway, so adopting the
+library later remains a persistence swap rather than a redesign.
+
+### Verified — `tests/campaigns.py`
+20 checks: a goal with no failure condition is refused; a campaign with no
+counter yet is unreadable rather than "fine"; crossing its own success number
+ends it; the failure condition fires unprompted with the arithmetic that did it;
+failure beats success and both beat the horizon; thesis counters fold in without
+bookkeeping; progress deltas never coerce a float to an int; and the
+session-start block leads with the plan and stays under 1,600 characters.
+
+## [1.61.0] — 2026-09-03 — the invalidation is checked while the agent sleeps
+
+### Why
+The agent calls `thesis_check` once per cycle, and its own cadence floors allow
+a cycle up to ~2h long. Between those calls a level it named as proving a trade
+wrong can trade through and back, and the next wake sees only the price at the
+wake. An invalidation that is only ever read late is worth much less than one
+recorded at the moment it broke.
+
+### Added — `POST /thesis/check` (`api.py`)
+Runs the identical `thesis.check_open` the agent's own tool runs. It lives on
+the dashboard API because that service **already holds a broker connection**
+(client_id 80); a new process would contend for an IBKR client id, which is the
+same reason the equity recorder reads `/status` over HTTP rather than
+connecting.
+
+Mechanical only: it settles conditions the agent itself wrote and records what
+it saw. No order, no close, no ranking, no decision.
+
+### Added — `bin/aitrader-thesis-check` + `aitrader-thesis-check.{service,timer}`
+Every 5 minutes, 24/7, `Persistent=true`. Five minutes because that is the
+resolution at which "the level broke" is still a useful fact — the agent's own
+floor is ~5 minutes after an open — and anything finer buys accuracy it cannot
+act on sooner.
+
+The script holds no broker connection; it POSTs to the API. **A dashboard that
+is not running is not a trading failure**, so it exits 0 having done nothing
+rather than filling the journal with red. An unreadable thesis prints as
+`UNREADABLE` and stays open — never counted as intact.
+
+Stated honestly in the unit file: the catch-up after downtime evaluates against
+the *current* tape. It closes the window going forward; it cannot reconstruct a
+breach that was missed.
+
+### Fixed — uninstall left five CLI scripts behind
+`aitrader-cycle-ledger`, `aitrader-universe` and `aitrader-report` were
+installed but absent from `uninstall.sh`'s removal list — pre-existing, found
+while adding the two new scripts, fixed in the same pass. Unit coverage across
+`install.sh` and `uninstall.sh` re-audited: clean, no gaps.
+
+**Not added to the Makefile's unit lists** — editing the Makefile is the owner's
+call, so `make install` will not place the new units until those lines are added.
+
+## [1.60.0] — 2026-09-03 — a session that wakes up still committed
+
+### Why
+Every session has started from zero. ccloop builds each new session's prompt as
+`preamble + prior-session pointer + resume.md + state_block()`, where
+`state_block()` is the output of `<run dir>/.ccloop/state.sh`. **aitrader has
+never shipped one**, so ccloop's designated *forward* half of the handoff has
+always injected an empty string.
+
+What survives a relay today is therefore prose: `memory_list` returns notes, the
+journal returns more notes, and both must be re-read and re-interpreted. The only
+structured thing the agent wakes with is a market calendar. Its own live
+commitments — and the price at which each is wrong — survive only if it happens
+to re-derive them from a diary.
+
+That slot costs no constitution characters, which is the whole point: the prompt
+sits at 39,984 of its 40,000-char ceiling and nothing can be added to it.
+
+### Added — `bin/aitrader-state`
+Prints the still-open commitments: each open thesis with its invalidation,
+objective, normalized setup and horizon, plus what the agent is waiting on. 502
+characters on a two-position book — deliberately small, because it is paid on
+every session start and the prompt already has a measured attention-tax problem.
+
+A thesis whose last check returned `cannot_evaluate` is flagged **LAST CHECK
+COULD NOT READ IT** rather than listed as if it were fine. An unchecked stop
+must never read as an intact one, in this block least of all.
+
+It is not instruction. Every line is something the agent itself wrote, replayed
+with its current mechanical state attached, and the block says so and points at
+`thesis_check()` for re-verification. No theme is carried, nothing is ranked,
+and no candidate is named — only levels that code checks every cycle and that
+die on their own terms. That distinction is the difference between this and the
+inherited-stance failure the loop already paid for.
+
+`--db` selects a store (operators and tests), `--json` emits the same facts for
+the dashboard.
+
+### Added — the hook itself (`install.sh`)
+Writes `<run dir>/.ccloop/state.sh` as a one-line `exec` of `aitrader-state`,
+mode 755. `bin/*` is already installed wholesale, so the script ships with it.
+
+**Not added to the Makefile's `run-dir` target** — editing the Makefile is the
+owner's call, so `make run-dir` will not create the hook until that line is
+added by hand.
+
+### Fixed — a silent hook is an undebuggable hook
+The first version swallowed every exception and printed an empty block, which is
+indistinguishable from "nothing to report". It hid a real bug for two runs:
+`trigger_json` is a free-form column that has held both `{"value": x}` and a
+bare scalar, and assuming the dict shape blanked the whole block. It now reads
+whatever is actually there, and still degrades to an empty block on failure —
+but says why on stderr.
+
+### Verified — `tests/state_block.py`
+17 checks, running the real script as a subprocess because that is how ccloop
+runs it: the invalidation, objective, setup, horizon and unreadable-check flag
+all appear; an empty store renders nothing at all rather than empty scaffolding;
+a resolved thesis drops out; a nonexistent database exits 0 with an empty block;
+and the whole thing stays under 1,600 characters.
+
+## [1.59.0] — 2026-09-03 — a thesis that can die: the invalidation is captured at dispatch and checked mechanically
+
+### Why
+The agent asserts a thesis constantly and almost never records being wrong —
+217 assertions against 11 such records on one node, with XRP restated across 61
+entries while the position ran red. The prompt has asked for a pre-registered
+`WRONG-IF:` invalidation at two separate steps for weeks; the live result is
+**5 rows across both nodes, ~6 pre-registrations against ~13,000 fills.**
+
+`docs/memory.md` already named the fix and deliberately deferred it: *"Layer 3's
+dispatch-time capture (writing the expectation at order placement rather than
+reconstructing it)… so V1 touches no order path and can never break an order."*
+Reconstruction works on closed history and cannot work at all on a position
+that is still open — which is the only time an invalidation is any use.
+
+Two further things were inert. `positions_of_record` is PK'd on symbol and
+upserted, so re-entering a name overwrites the previous thesis and closing the
+position loses it. And `price_through` intentions were **evaluated by nothing**
+— the string appears four times in the repo (the enum, a schema comment, a
+docstring, and a note explaining it is not evaluated), because the journal MCP
+has no feed.
+
+### Added — `aitrader/thesis.py`
+A three-valued evaluator over `{kind, params}` conditions, shaped after the
+`intent` library so a later move onto that package is a persistence change
+rather than a redesign. `counter`, `flag`, `line`, `all`, `any`, `manual`; six
+comparison operators. Three deliberate departures, each paid for:
+
+- **A missing input is `cannot_evaluate`, never a default.** intent's evaluator
+  coerces an absent key to 0, which would make an absent price satisfy
+  `price <= 47.80` and manufacture an invalidation out of a feed outage.
+- **Three-valued throughout**, with Kleene composition, so "I could not tell"
+  can never arrive as "your thesis is fine". A type mismatch is likewise
+  `cannot_evaluate`: a quote that arrived as a string is a broken read, not an
+  intact thesis.
+- **A `line` kind.** A trendline's level moves with time, so it is interpolated
+  from two points the agent chose and extended forward — which is what drawing
+  one means. Arithmetic on its own inputs.
+
+`normalize()` turns what the agent actually writes (a bare price) into a
+condition, taking the DIRECTION from the order's own side: a long is wrong
+below, a short above. That inversion is the only thing derived, and it is
+arithmetic, not a view about the trade.
+
+### Added — `theses` + `thesis_events` (`memory_db.py`)
+Keyed on `client_tag`: one row per entry, immutable, surviving both re-entry and
+the position closing. `thesis_events` carries `UNIQUE (thesis_id, kind, bar_t)`
+so a given completed bar fires a given condition **at most once** — re-running
+the evaluator converges instead of re-firing.
+
+`setup` is the agent's own label, normalized mechanically only (casefold,
+collapse non-alphanumerics). No fuzzy matching: deciding that `asc` means
+`ascending` is a judgement and stays out of code. Evidence joins on
+`client_tag`, never on the name, so a drifting vocabulary costs grouping and
+never data. `setup_keys()` hands the agent back its own vocabulary with counts,
+so reusing a key is cheaper than inventing one.
+
+### Added — `thesis_check()` on the broker MCP
+Evaluates every open thesis against the live tape and records what it saw. It
+lives on the broker server because that is the only process holding a feed —
+the reason `price_through` was never evaluated anywhere. Returns
+`invalidated` / `objective_met` / `intact` / `cannot_evaluate`, and **reports
+only**: it never exits a position, never places an order, and never decides
+whether a fired level should be acted on.
+
+`last_completed_bar()` will not treat a still-forming bar as a close. That is
+the same fabrication class as pairing a live trade with a dailyBar that had not
+rolled, which this project shipped once and had to fix.
+
+### Changed — entry tools (`broker_server.py` 0.12.0 → 0.13.0)
+`place_market_order`, `place_limit_order` and `place_bracket_order` accept
+`invalidation`, `objective`, `setup` and `timeframe`, and record a thesis at
+dispatch. **`place_bracket_order` defaults invalidation to your own `stop_loss`
+and objective to your own `take_profit`** — a bracket therefore records where it
+is wrong with no extra argument at all.
+
+**Staged, deliberately.** This records what was given and surfaces what was
+not; it cannot refuse an order. Omitting an invalidation returns one positive
+line naming the field with a bare value — never a negative example, because a
+weak model templates off the last example it saw. Making it mandatory waits on
+measured compliance from both nodes, because a rejected argument has wedged the
+local model in a retry loop before.
+
+Naming a `setup` returns how that name has actually resolved. That is the whole
+incentive to name one, and it costs nothing in the prompt.
+
+### Verified
+- `tests/thesis_eval.py` — 45 checks. The full truth table: six operators,
+  dotted paths, line interpolation *and extension past the drawn segment*,
+  undefined slope, all nine two-child Kleene combinations, and every route by
+  which a missing or malformed input must fail to satisfy.
+- `tests/thesis_lifecycle.py` — 24 checks, and the load-bearing one: a thesis is
+  written here, then evaluated **from a separate python3 interpreter**, because
+  the agent relays to a fresh session whenever context fills and restarts on
+  every reboot. It survives, stays unmet at 188.40, reports `cannot_evaluate`
+  rather than "fine" during a simulated feed outage, and fires at 181.05 with
+  the causing price recorded. Re-running the same bar does not double-fire, a
+  resolved thesis cannot be re-resolved, and an order that never filled lands in
+  its own `unfilled` bucket rather than disappearing.
+
+### Added — `memory_reconcile.settle_theses()`, wired into `bin/aitrader-memory`
+The three outcomes only the ledger can see, settled in the timer because
+encoding is not a decision the agent makes:
+
+- **`unfilled`** — the order carrying the tag never produced a fill and has
+  reached a terminal non-filled state. Counted, never hidden: six orders and
+  zero fills on one name, while the journal booked it at 18.3% of equity, is
+  exactly the blindness `unfilled_orders` was added for.
+- **`closed`** — the position went flat after the thesis opened. Neither proven
+  wrong nor reached; the agent exited on its own judgement, which is a
+  legitimate and *different* outcome and is recorded as one.
+- **`expired`** — past the horizon the agent itself wrote, still unresolved.
+
+Idempotent like the rest of the reconciler: a second pass settles nothing new.
+An episode that closed *before* a thesis opened does not settle it.
+
+### Changed — the evaluator core moved into `thesis.check_open(broker, …)`
+Parameterized by a broker object so the identical code can run from the MCP tool
+the agent calls each cycle and from an always-on connection later. `now` is a
+parameter rather than a wall-clock read: which bars count as CLOSED depends on
+it, so a run must be reproducible.
+
+`parse_asset_type` moved from `broker_server.py` into `aitrader/asset_types.py`,
+where it belongs now that more than one caller needs it.
+
+### Two bugs the tests caught before they shipped
+- **An unreadable invalidation could be rescued by a readable objective.** The
+  original control flow reported `intact` when the invalidation returned
+  `cannot_evaluate` but the objective merely wasn't met — an unchecked stop
+  reported as fine, which is the precise failure this layer exists to prevent.
+  Failure is now decided first and on its own.
+- **`parse_asset_type` did not exist where the evaluator imported it from**, so
+  every check would have returned `cannot_evaluate` in production while looking
+  healthy in isolation.
+
+### Not done yet
+Sleep-time evaluation still has no runner — the agent's own `thesis_check` call
+each cycle is the only thing driving it, so a level that breaks mid-sleep is
+seen on the next wake at the wake price rather than at the breach. `check_open`
+is now shaped to be driven by a timer or the dashboard API; neither is wired.
+
+## [1.58.0] — 2026-09-03 — the entry tool hands back your own record
+
+### Why
+The prompt has required a history check before any entry for weeks: its own
+lettered sub-step, `transactions_read` then `recall`, a forced artifact, and an
+explicit "= step-4 failure" clause. Measured over 40 cycles:
+
+| agent | `place_*` calls | `transactions_read` | `recall` |
+|---|---|---|---|
+| atrader | 24 | **1** | **0** |
+| itrader | 19 | 8 | 8 |
+
+Twenty-four orders, one history check. The obligation does not bind on the
+local model, and there is no wording left to try — the prompt is at 39,984 of
+its 40,000-character ceiling with every step-4 letter used.
+
+What it costs is churn, and churn is the most expensive measured failure in the
+ledger: NVDA four buys and two sells inside seven days, AMD three and two, and
+51 of 78 fills collapsed into a single complex over three weeks. A crypto
+round-trip is 25bp. The account has also exited a name and re-entered it $5
+higher after watching its own identified leader run.
+
+A fact the agent has to go and fetch is a fact it can skip. A fact that arrives
+in the result of the call it is already making cannot be. Every constitution
+clause this project has ever retired was retired the same way — by the fact
+moving into a tool result.
+
+### Added — `aitrader/own_record.py`
+`for_symbol()` assembles, for one name: its fills over a 7-day window (time,
+side, qty, price, and the first line of the recorded reason), buy/sell counts,
+the last fill on each side, and the settled all-time counters from `memory.db`
+(episodes, wins, losses, stopped_out, unfilled_orders, realized P&L).
+
+Plus one arithmetic statement: the price of the order being placed against the
+last price actually traded on the *other* side, as a percentage. Buying back
+above your own exit is sometimes exactly right — the number is stated, never
+judged.
+
+`attach()` folds that onto a placed order's result and **never raises**: an
+order that reached the broker must not come back as an error because a history
+lookup failed. A lookup that could not run reports `unavailable` rather than an
+empty record, because "no rows" and "could not read" must never look alike.
+
+### Changed — `broker_server.py` (0.12.0 → 0.13.0)
+`place_market_order`, `place_limit_order` and `place_bracket_order` now return
+`own_record` alongside the order. The lookup runs **after** the order is away.
+
+It decides nothing. No threshold, no score, no opinion on whether a re-entry is
+wise, and nothing that can refuse or resize an order — the same posture as the
+transactions ledger it reads: surface, never gate.
+
+`reason` is shown but never matched against. It holds either the sync's factual
+exit label or the agent's own free prose, and substring-matching that field once
+read *"EXIT on falsified mechanism, NOT on the stop"* as a stop-out and
+misclassified 26 of 29 episodes.
+
+### Verified — `tests/own_record.py`
+Eighteen checks against real sqlite stores built in a temp dir and written
+through the package's own writers. Covers the churn case exactly: bought at
+189.50, stopped out at 182.10, buying back at 191.00 → the re-entry is compared
+against the **sell**, at +4.89%. Also: the 7-day window excludes a 30-day-old
+fill, other symbols are excluded, a sell flips the comparison to the last buy, a
+never-traded name returns `fill_count: 0` with no invented comparison and an
+explicit `null` settled record, a closed connection reports `unavailable` and
+does **not** claim zero fills, and `attach()` survives a garbage symbol and a
+non-dict result.
+
+## [1.57.3] — 2026-08-07 — pin mcp<2: a routine install took every tool away
+
+### Why
+`clyde mcp list` on atrader after a plain `./install.sh`:
+
+    broker:    ✘ Failed to connect — -32000: MCP error -32000: Connection closed
+    scheduler: ✘ Failed to connect — -32000: MCP error -32000: Connection closed
+    journal:   ✘ Failed to connect — -32000: MCP error -32000: Connection closed
+
+Running the server by hand gives the real reason:
+
+    from mcp.server.fastmcp import FastMCP
+    ModuleNotFoundError: No module named 'mcp.server.fastmcp'
+
+The MCP SDK's **2.0.0** removed `mcp.server.fastmcp` — `FastMCP` became
+`mcp.server.mcpserver.MCPServer`, with no compatibility alias. Our dependency
+was `mcp>=1.2.0` (no upper bound) and install.sh installs with
+`--force-reinstall`, so the next install after 2.0.0 shipped pulled it in and
+broke all three servers at import. atrader now has mcp 2.0.0; itrader is still
+on 1.28.1 and unaffected — until its next install.
+
+This is the worst shape of failure the runtime has: the agent still launches,
+the harness reports only "Connection closed", and the agent comes up with NO
+broker, NO scheduler and NO journal.
+
+### What
+- `pyproject.toml`: `mcp>=1.2.0` → `mcp>=1.2.0,<2`, with the reason inline.
+  Lift the cap only together with a port of `aitrader/mcp/*_server.py` to the
+  2.0 API.
+- `aitrader/mcp/__init__.py`: import-time check for `mcp.server.fastmcp`,
+  raising an ImportError that names the installed SDK version and the fix,
+  instead of a bare ModuleNotFoundError three frames into a server module.
+  It fires for all three servers from one place.
+
+Recovery on a node already carrying 2.0.0: re-run `./install.sh` (the pin
+downgrades it under `--force-reinstall`), or
+`pip install --user --break-system-packages 'mcp<2'`.
+
+## [1.57.2] — 2026-08-07 — the Sell button: a protected position couldn't be closed
+
+### Why
+Clicking Sell on atrader's dashboard returned a bare `500 Internal Server
+Error`. The service journal held the real cause:
+
+    POST /sell?symbol=DOT%2FUSD HTTP/1.1" 500 Internal Server Error
+    alpaca.common.exceptions.APIError: {"available":"0",
+      "balance":"24969.999999999","code":40310000,
+      "message":"insufficient balance for DOT (requested: 24969.999999999,
+      available: 0)","symbol":"USD"}
+
+Alpaca reserves a position's qty against its own resting orders. DOT/USD held
+24,969.999999999 units and carried a protective stop-limit for exactly that
+size (`entry_dot_20260803_1_sl`), so `available` was 0 and `DELETE
+/v2/positions` refused the close. The qty was never missing — it was held by
+the very order the close would have retired. Since 1.55.0 every crypto entry
+gets a stop attached on fill, so this is the NORMAL state of a protected
+position: the Sell button could not close anything the agent had protected,
+which is nearly everything.
+
+Two separate defects: the venue-bookkeeping rejection itself, and the fact
+that a broker refusal surfaced as a server fault with its only explanation in
+a journal the operator can't see from the browser.
+
+### What
+- `AlpacaBroker.close_position` (0.7.1 → 0.7.2): on a 40310000 rejection,
+  cancel the symbol's open orders (`get_open_orders_for_symbol` +
+  `cancel_order`, which already waits for terminal status) and retry the close,
+  up to 3 attempts a second apart — the venue can lag a beat releasing the
+  reserve. Mechanical only, and only for this code: the caller asked to
+  flatten, which makes those orders moot either way, and any other `APIError`
+  propagates untouched. Fixes the agent's `close_position` MCP tool on the same
+  path, not just the dashboard.
+- `is_insufficient_balance(exc)` — new module helper. Matches the numeric code
+  first, message text second. `APIError.code` is a lazy property that
+  json-parses the raw body on access, so it RAISES rather than returning None
+  when the body isn't JSON; hence a guarded call, not `getattr(exc, "code", None)`.
+- `api.py` (0.7.1 → 0.7.2): `/sell` and `/cancel/{id}` catch broker exceptions
+  and return **502 with the broker's own words** as the body, instead of an
+  unhandled 500 whose detail existed only in the service journal.
+- `ui/src/api.ts` (ui 1.6.2 → 1.6.3): `sellPosition` reads the error body and
+  throws it, matching what `cancelOrder` already did — so the alert says
+  "insufficient balance for DOT…", not "500 Internal Server Error".
+- New `tests/close_held_position.py`. Read-only by default: checks the
+  classifier against the captured 40310000 payload, then prints every open
+  position with its resting orders and whether a close would currently be
+  rejected. `--close SYMBOL` runs the real close (it flattens the position).
+  Confirmed live on atrader before the fix: DOT/USD, 1 order reserving the full
+  24,969.999999999 → WOULD REJECT.
+
+## [1.57.1] — 2026-07-27 — the tape is real: Algo Trader Plus, everything on SIP
+
+### Why
+The account moved to Alpaca Algo Trader Plus, so real-time SIP is now entitled.
+That collapses a compromise the whole data layer was built around. Since 1.20.1
+live quotes and bars ran on `iex` (real-time but a single exchange, ~4% of
+consolidated volume) and since 1.37.3 the survey CSVs ran on `delayed_sip`
+(100% of volume, 15 minutes stale) — because no free feed was both complete and
+current. Real-time SIP is both, so it strictly dominates each of them and both
+settings collapse onto one feed.
+
+Verified live before changing anything, because the failure modes here are
+silent: `survey-prev-session-liquidity-columns` records this account returning
+IEX's numbers under `feed=sip` rather than erroring, and on the free tier SIP
+bars go ~15 min stale with no error raised. `tests/feed_entitlement.py` (new)
+compares all three feeds against live credentials and fails the silent-fallback
+case. Result at 16:21 UTC: SIP entitled, distinct from IEX, latest-trade age
+0.0 min vs delayed_sip's 15.0 min, prior-session volume AAPL 47.7M vs 1.77M
+(26.9x), NVDA 26.0x, SPY 29.3x.
+
+### What
+- `config.alpaca_data_feed` `iex` -> `sip`; `config.alpaca_survey_feed`
+  `delayed_sip` -> `sip`. Both knobs kept separate so a plan downgrade can put
+  breadth back on `delayed_sip` without dragging live quotes off real-time.
+- `AlpacaBroker.__init__` default `data_feed` `iex` -> `sip`.
+- New `tests/feed_entitlement.py` — the entitlement harness described above. It
+  calls the SDK directly rather than `get_stock_snapshots`, whose `resolve_feed`
+  swallows a 403 and falls back, masking exactly what the test is checking.
+- Comments corrected in `brokers/alpaca.py`, `config.py`, `mcp/broker_server.py`
+  and `docs/broker-data-feed.md`, all of which described the free-tier world.
+
+### Note
+Real-time SIP also retires the `delayed_sip` trap where `dailyBar` did not roll
+to today until ~15 minutes into the session (1.50.0). Pre-market blankness is
+unchanged and correct — before the open there is no today-bar on any feed at
+any price, which is what `prev_volume`/`prev_notional` exist to cover.
+
+Per-node `~/.config/aitrader/settings.toml` may still pin the old values; these
+are DEFAULTS only. Check each node before assuming the change took.
+
 ## [1.57.0] — 2026-07-26 — level-set: the harness records, the tape gets horizons, the prompt shrinks
 
 ### Why

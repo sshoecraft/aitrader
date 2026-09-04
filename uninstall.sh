@@ -38,6 +38,8 @@ ibgateway-ready.service aitrader-snapshot.service aitrader-snapshot.timer \
 aitrader-memory.service aitrader-memory.timer \
 aitrader-cycle-ledger.service aitrader-cycle-ledger.timer \
 aitrader-universe.service aitrader-universe.timer \
+aitrader-thesis-check.service aitrader-thesis-check.timer \
+aitrader-audit.service aitrader-audit.timer \
 aitrader-report@.service aitrader-report@daily.timer aitrader-report@weekly.timer \
 aitrader-report@monthly.timer aitrader-report@yearly.timer"
 
@@ -52,6 +54,8 @@ systemctl --user daemon-reload 2>/dev/null || true
 step "Remove CLI scripts ($LOCAL_BIN)"
 for f in aitrader aitrader-api aitrader-broker-mcp aitrader-scheduler-mcp \
          aitrader-journal-mcp aitrader-snapshot aitrader-memory aitrader-ui aitrader-gateway-wait \
+         aitrader-cycle-ledger aitrader-universe aitrader-report \
+         aitrader-state aitrader-thesis-check aitrader-audit \
          positions trader_ui; do
   rm -f "$LOCAL_BIN/$f" && info "removed $f" || true
 done
