@@ -157,6 +157,55 @@ def main():
     check("the line is NOT mandated as the invalidation",
           "invalidation` you pass with the order" not in text)
 
+    # The measurement primitives ran for days against no vocabulary: `measure`
+    # and `fit_line` fired every cycle while every named chart pattern stayed at
+    # zero across 620 journal entries, because nothing told the agent what the
+    # geometry it had just measured was CALLED. The card supplies the names and
+    # costs no prompt characters, the same channel card-crypto already uses.
+    check("the shape read must name what it found", "card-patterns" in text)
+    check("naming has a first-class out, so a shape is never forced",
+          "`none` if it is none" in text)
+    # A fit costs a tool call and yields a fit_id; a NAME costs nothing and
+    # yields nothing checkable, so the cheapest artifact in the cell was the one
+    # being made mandatory. The name has to cite the fits that produced it, and
+    # a fit under n=3 means nothing (two points give r2=1 by construction).
+    check("a name must cite the fits that produced it",
+          "citing the `fit_id`s" in text)
+    check("a name needs enough points to mean anything", "two fits of n≥3" in text)
+    # The naming fragment first landed after "one clause why", i.e. inside the
+    # NO-LINE branch — mandating a name exactly when there is no line to read it
+    # off. Naming belongs to the fit branch; NO-LINE carries no name at all.
+    check("NO-LINE carries no name", "one clause why, no name" in text)
+    # Deleted once to buy characters for this very clause. It is the only line
+    # that says the loop is not itself a strategy, and it earns its keep most in
+    # the edit that adds a per-cycle classification step.
+    check("the loop-is-not-a-method frame survives", "operating hygiene" in text)
+    card = os.path.join(REPO, "prompts/ccmemory-seed/card-patterns.md")
+    check("the card the prompt points at exists", os.path.exists(card))
+    if os.path.exists(card):
+        body = read("prompts/ccmemory-seed/card-patterns.md")
+        # Eleven is the count the prompt's own escape hatch names. If the card
+        # ever carries fewer, `none of the eleven` becomes a lie the agent is
+        # instructed to write.
+        for shape_name in ("staircase", "Ascending triangle", "Descending triangle",
+                           "Symmetrical triangle", "flag", "wedge", "Double top",
+                           "Double bottom", "Head and shoulders", "Rounded top",
+                           "Cup and handle"):
+            check(f"the card defines {shape_name}", shape_name in body)
+        # The card names shapes; it must not rank names against each other or
+        # size anything. That is the same boundary shape.py holds in code.
+        for banned in ("rank_instruments", "position size", "% of equity"):
+            check(f"the card does not reach into selection: {banned!r}",
+                  banned not in body)
+        # Two reviewers killed "that line at your entry bar is the invalidation
+        # you pass with the order" at 1.67.0, on the grounds that it makes a
+        # computed number the order's mandatory exit parameter. The card's first
+        # draft reproduced it almost verbatim. It must stay a candidate the
+        # agent authors from, never the invalidation itself.
+        check("the card does not mandate the geometry as the invalidation",
+              "is what you pass as your invalidation" not in body)
+        check("and says so positively", "never the invalidation itself" in body)
+
     print("\nthe history channel:")
     check("own_record is named", "`own_record`" in text)
     check("first-trade sentinel is named", "`first-trade`" in text)

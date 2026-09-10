@@ -45,10 +45,21 @@ def main():
     env["ANTHROPIC_AUTH_TOKEN"] = "local"
     # Ceiling on ONE turn's generation. Load-bearing for a local model: when it
     # falls into a verbatim repetition loop it will generate until something
-    # stops it, and this is the something. 8000 leaves ample headroom over the
-    # largest real artifact measured (a full step-6 journal entry, ~1,755
-    # tokens) while bounding a runaway to one bounded turn instead of minutes.
-    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "8000"
+    # stops it, and this is the something.
+    #
+    # 8000 was sized against ANSWER length (a full step-6 journal entry, ~1,755
+    # tokens), before a reasoning model ran through here. Thinking tokens count
+    # against this same ceiling, and a request that hits it comes back
+    # finish_reason=length with content EMPTY -- not truncated, empty -- which
+    # reads as a wedge rather than a cap. Measured 2026-09-10: Qwen3.8-27B with
+    # thinking on returned 0 chars on 7 of 9 chart-reading prompts at a 4000
+    # ceiling, while gemma-4-31B finished the same prompts in ~1028 tokens.
+    #
+    # 16000 is what the slowest model here (gemma, 55.78 tok/s measured) can emit
+    # inside API_TIMEOUT_MS below: 287s of 600s. 32000 would need 574s of pure
+    # decode and leave no margin for prefill -- raise API_TIMEOUT_MS to 1200000
+    # first if you want that.
+    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "16000"
     # 10 minutes. A local server generating up to MAX_OUTPUT_TOKENS at modest
     # tok/s can exceed Claude Code's default request timeout and have the turn
     # aborted mid-generation, which looks like a wedge rather than a timeout.

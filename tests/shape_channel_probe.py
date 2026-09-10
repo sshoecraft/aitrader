@@ -169,7 +169,7 @@ def post(url, payload, headers, timeout=300):
         return json.load(resp)
 
 
-def ask(provider, model, key, base_url, text, png=None):
+def ask(provider, model, key, base_url, text, png=None, max_tokens=16000):
     if provider == "anthropic":
         content = []
         if png:
@@ -178,7 +178,7 @@ def ask(provider, model, key, base_url, text, png=None):
                 "data": base64.b64encode(png).decode()}})
         content.append({"type": "text", "text": text})
         body = post("https://api.anthropic.com/v1/messages",
-                    {"model": model, "max_tokens": 900,
+                    {"model": model, "max_tokens": max_tokens,
                      "messages": [{"role": "user", "content": content}]},
                     {"x-api-key": key, "anthropic-version": "2023-06-01"})
         return "".join(b.get("text", "") for b in body.get("content", []))
@@ -188,12 +188,15 @@ def ask(provider, model, key, base_url, text, png=None):
         content.append({"type": "image_url", "image_url": {
             "url": "data:image/png;base64," + base64.b64encode(png).decode()}})
     content.append({"type": "text", "text": text})
-    payload = {"model": model, "max_tokens": 900,
+    payload = {"model": model,
                "messages": [{"role": "user", "content": content}]}
-    if provider == "local":
-        # Thinking is ON by default on this server; leave it on and the whole
-        # budget goes to reasoning and `content` comes back null.
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    # gpt-5-series rejects max_tokens outright and wants max_completion_tokens;
+    # vLLM takes max_tokens. Same ceiling, different spelling per backend.
+    payload["max_completion_tokens" if provider == "openai" else "max_tokens"] = max_tokens
+    # Thinking is left ON. Both local servers enable it in the chat template and
+    # ccloop drives them that way, so measuring with it off measures a
+    # configuration that never runs. --max-tokens has to cover the reasoning pass
+    # and the answer together, or `content` comes back empty.
     body = post(f"{base_url.rstrip('/')}/chat/completions", payload,
                 {"Authorization": f"Bearer {key or 'local'}"})
     return ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -211,11 +214,26 @@ def score(answer):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--provider", choices=["local", "anthropic", "openai"], default="local")
-    ap.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
+    ap.add_argument("--base-url", default=None,
+                    help="default depends on --provider: the local vLLM for "
+                         "local, api.openai.com for openai")
     ap.add_argument("--model", default=None)
     ap.add_argument("--cases", default="", help="comma list; default all three")
+    ap.add_argument("--max-tokens", type=int, default=16000,
+                    help="generation cap per answer. Meant to be non-binding, "
+                         "not a budget: Anthropic REQUIRES max_tokens, and an "
+                         "uncapped local model in a repetition loop runs to the "
+                         "full context. 16000 is ~25x the longest real answer "
+                         "and Anthropic's own guidance for non-streaming calls")
     ap.add_argument("--out", default=None, help="write full answers as JSON here")
     args = ap.parse_args()
+
+    # One default for both providers meant --provider openai posted the OpenAI
+    # key to whatever was listening on localhost, which 404s and hands a live
+    # credential to a local process.
+    if args.base_url is None:
+        args.base_url = ("https://api.openai.com/v1" if args.provider == "openai"
+                         else "http://127.0.0.1:8000/v1")
 
     key = None
     model = args.model
@@ -249,7 +267,8 @@ def main():
         for arm, (label, body, png) in arms.items():
             prompt = f"{QUESTION}\n\n{body}" if body else QUESTION
             try:
-                answer = ask(args.provider, model, key, args.base_url, prompt, png=png)
+                answer = ask(args.provider, model, key, args.base_url, prompt,
+                             png=png, max_tokens=args.max_tokens)
             except Exception as exc:
                 print(f"  {arm} {label:16} ERROR {type(exc).__name__}: {exc}")
                 record.append({"case": name, "arm": arm, "error": str(exc)})

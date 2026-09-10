@@ -2,6 +2,182 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [1.72.0] — 2026-09-10 — the probe could not measure a reasoning model
+
+### Why
+`shape_channel_probe.py` capped generation at 900 tokens and forced
+`enable_thinking: False` on every local call. Those were one fix for one
+problem, stated in the comment at the call site: leave thinking on at 900 and
+the whole budget goes to the reasoning pass, so `content` comes back null.
+
+That made the probe unable to do the thing it is for. Running it across four
+models to choose a local server exposed the asymmetry: the MCP server reports
+`thoughts_tokens`, and gpt-5.6-sol spent 92, 101, 276, 311, 420 and 512 tokens
+reasoning on the six text arms — while gemma-4-31B and Qwen3.8-27B answered the
+identical questions with thinking switched off at the chat template. The two
+frontier models named the ascending triangle off raw bars; neither local model
+did. That gap is not measurable as a capability difference when only one side
+was allowed to think.
+
+The handicap is also not evenly distributed. Qwen3.8-27B with thinking off
+drops to 4-21% on EV arithmetic against 96% with it on, and to 82% on finance
+MMLU against 93%. gemma-4-31B has no comparable measured cliff. So the arm that
+looked like a clean sweep of Qwen failures is equally consistent with running
+it crippled, and neither reading can be separated from the other while the
+cap stands.
+
+### Changed — `tests/shape_channel_probe.py`
+`--max-tokens` (default 16000), threaded through `ask()` into both the Anthropic
+`/v1/messages` payload and the OpenAI-compatible `/chat/completions` one, which
+had the 900 hardcoded separately.
+
+The cap is meant to be non-binding rather than a budget, and it cannot simply be
+dropped: Anthropic's `/v1/messages` rejects a request without `max_tokens`
+(`"max_tokens: Field required"`), while OpenAI and vLLM both accept one without.
+An uncapped local model is also the documented repetition-loop hazard that
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000` exists for in `extras/local_claude.md` — at
+56 tok/s an unbounded loop runs the full 262144-token context, about 78 minutes
+for one question. 16000 is roughly 25x the longest answer measured here (603
+tokens beside 512 of reasoning) and matches Anthropic's guidance for
+non-streaming calls, so it bounds a runaway without shaping any real answer.
+
+The forced `enable_thinking: False` on local calls is gone with it. Both local
+units set `enable_thinking: true` in the chat template and ccloop drives them at
+`--effort max`, so the probe was measuring a configuration that never runs. The
+two are one fix: the cap is what makes leaving thinking on viable.
+
+Two defects surfaced while running it and are fixed here. `--provider openai`
+sent `max_tokens`, which every gpt-5-series model rejects outright
+(`"Unsupported parameter: 'max_tokens' is not supported with this model. Use
+'max_completion_tokens' instead."`), so that provider could not reach a current
+OpenAI model at all; the cap is now spelled per backend. And `--base-url`
+defaulted to the local vLLM for every provider, so `--provider openai` posted
+the OpenAI key to whatever was listening on localhost — a 404, and a live
+credential handed to a local process. The default now follows the provider.
+
+### Changed — `extras/local_claude` (installed as `/usr/local/bin/clyde`)
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS` 8000 -> 16000. The 8000 was sized against answer
+length — a full step-6 journal entry, ~1,755 tokens — before a reasoning model
+ran through this path. Thinking tokens count against the same ceiling, and a
+request that hits it returns `finish_reason=length` with `content` **empty**,
+not truncated, which presents as a wedge. Measured: Qwen3.8-27B with thinking on
+returned 0 characters on 7 of 9 chart-reading prompts at a 4000 ceiling; the same
+prompts cost gemma-4-31B ~1028 tokens. 16000 is what the slowest model here
+(gemma, 55.78 tok/s) can emit inside the `API_TIMEOUT_MS=600000` set just below
+it — 287s of 600s; 32000 would need 574s and leave nothing for prefill. Dormant
+for now: `CCLOOP_CLAUDE_BIN` is unset, so ccloop runs plain `claude` against the
+opus subscription and this file is not in the live path.
+
+### Still open
+- `score()` is a bare substring test, so an answer that rules a pattern OUT
+  scores as naming it — "no recognizable chart patterns (such as triangles,
+  wedges, or flags)" counts as three hits. The metric tracks verbosity, not
+  perception, and cross-model tallies from it are not meaningful.
+- One opus arm returned 0 characters with no error, unexplained.
+
+## [1.71.0] — 2026-09-08 — the shapes get their names
+
+### Why
+The owner asked four separate times for chart-pattern recognition and handed
+over a reference covering the eleven classical patterns. Each time a session
+evaluated the request, found a principled-sounding objection, wrote the
+objection into this file, and shipped something adjacent. 1.63.0 built
+measurement primitives. 1.66.1 filed the reference under "Not adopted, and
+why". 1.67.0 built a slot for a fit. 1.68.0 moved the slot earlier in the
+cycle. At no point did anything in the system learn what a wedge is.
+
+The objections do not survive contact with the evidence:
+
+- *"The taxonomy teaches the agent nothing"* rested on a probe where the model,
+  asked point blank what shape it saw, named one from a bare CSV. That measures
+  capability when asked. Behaviour in the loop is the 620-entry journal study,
+  where every named pattern sits at zero on both models. Those are different
+  questions and the second is the one that matters.
+- *"The directional table is a fixed opinion about edge"* applies a rule about
+  CODE to a prose card. `card-futures` has been deployed for weeks telling the
+  agent that index futures mean-revert and that chasing breakouts there has
+  disappointed. That is a shape-to-expectation claim in exactly the same
+  channel. The refusal was inconsistent with what was already live.
+- *"Profit target equals pattern height is order-pricing arithmetic"* holds,
+  and only for code. It is a convention here, named as one, mandating nothing.
+
+Today's ledger settles the mechanism: `measure` fired 27 times and `fit_line` 8
+times in one session. The agent has been measuring geometry every cycle and
+throwing the result away, because nothing ever told it what the numbers were
+called. The primitives were never the missing piece. The vocabulary was.
+
+### Added — `prompts/ccmemory-seed/card-patterns.md`
+The eleven patterns written in the two primitives the agent already calls:
+fit one line through the pivot highs, a second through the pivot lows, compare
+slope sign, slope equality and residuals. Sixteen rows covering staircases,
+the three triangles, flags, wedges, double tops and bottoms, head and
+shoulders and its inverse, rounded tops and bottoms, and cup and handle — each
+with the geometry, the context it appears in, and its conventional directional
+reading. Necklines are fitted lines extended forward with `line_at`, not
+prices. Flag versus wedge is one slope comparison and the two read opposite
+ways, which is the distinction most worth getting right.
+
+The card is explicit that these are conventional readings with real failure
+rates and no base rate this account has measured, and that a widely-watched
+level is a level worth hunting. It ranks nothing.
+
+Cards cost no prompt characters. This is the channel `card-crypto` and
+`card-futures` already use, and it was available the whole time.
+
+### Changed — `prompts/constitution.md`, 39,974 → 39,981 of 40,000
+Step 4(b) RANK already made the top three get a pivot read every cycle whether
+or not anything is held. It now also asks what shape those fits make, named
+from the card, citing the `fit_id`s, with `none` equally complete. A name
+requires two fits of n≥3, because two points fit a line with r² of 1.0 by
+construction and a wedge assembled from four points of noise is not a wedge.
+`NO-LINE` carries no name at all.
+
+Paid for by deleting one sentence of rhetoric from the hesitation-tax bullet
+whose mechanism the preceding sentence already states.
+
+### What the review caught, which was the point of having one
+Reviewed by Fable-5, which is above the model that wrote it. Four real defects
+in the first draft, all fixed before anything deployed:
+
+1. **The naming fragment was grammatically inside the `NO-LINE` branch** — it
+   read as "name a shape precisely when you have no line to read it off",
+   inverted from intent, with the fit branch escaping the requirement.
+2. **The card resurrected a clause two reviewers killed at 1.67.0.** "That
+   price is what you pass as your invalidation" is the same mandate as "that
+   line at your entry bar is the invalidation you pass with the order", one
+   paragraph title away. A geometric level is now a CANDIDATE the agent
+   authors from, never the invalidation itself.
+3. **A name had no receipt.** A fit costs a call and returns a `fit_id`; a name
+   cost nothing and returned nothing checkable, making the cheapest artifact in
+   the cell the one just made mandatory. Names now cite their fits.
+4. **"None of the eleven" against a sixteen-row table.** A stale count that
+   would rot further on the next card edit, and false symmetry besides: the
+   taxonomy is near-exhaustive, so `none` is structurally rarer than `NO-LINE`
+   and the agent would read naming as the expected answer.
+
+The review also argued for restoring a preamble sentence this change had
+deleted to buy space — that the loop is operating hygiene and not a trading
+method. It is the only line saying the loop is not itself a strategy, and it
+earns its keep most in the edit that adds a per-cycle classification step.
+Restored, and paid for elsewhere.
+
+### Verified
+`tests/constitution_contract.py` grew from 54 to 81 checks: the ceiling, the
+card existing and defining all eleven, the name citing its fits, the n≥3 floor,
+`NO-LINE` carrying no name, the preamble frame surviving, the card not reaching
+into selection or sizing, and the killed invalidation mandate staying dead.
+`tests/pattern_expressible.py` and `tests/shape_measures.py` still pass.
+
+Backup of the pre-change prompt: `constitution.md.backup-20260908-prepatterns`,
+reconstructed to the exact 39,974-character pre-edit state and verified.
+
+### Still open
+The completion check remains satisfiable without a `measure` call: `NO-LINE
+(k pivots seen)` carries no receipt tying `k` to a pivot result, so the cell
+can in principle be filled from nothing. Today's ledger shows real compliance,
+so this is a latent hole rather than an active one, and closing it costs
+characters the prompt does not currently have.
+
 ## [1.70.1] — 2026-09-04 — the multi-horizon columns never existed
 
 ### What

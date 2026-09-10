@@ -47,11 +47,27 @@ measure and never conclude.
 
 ## The slot
 
-Step 4's TAKEN cell is the consumer. A new-name entry's action cell carries
-**three things or the row is not done**: the structure price entered beyond,
-what `own_record` showed (or `first-trade`), and **either** a `fit_line` of the
-pivots defining the edge — slope, r², n, `fit_id` — **or** `NO-LINE (k pivots
-seen)` with one clause on why no line defines the trade.
+Step 4(b) RANK is the consumer, and the placement is the whole point. The slot
+first landed in the TAKEN cell, which fires only when the agent enters
+something — so a flat book did no shape work at all and the read arrived after
+the decision it was meant to inform. 1.68.0 moved it to RANK, which runs every
+cycle regardless of what is held.
+
+The top three ranked names each get: `measure op=pivots` on the timeframe the
+agent would trade, then **either** a `fit_line` of the pivots defining the edge
+— slope, r², n, `fit_id` — **and a name for the shape those fits make**, drawn
+from `card-patterns`, citing the `fit_id`s, with `none` equally complete; **or**
+`NO-LINE (k pivots seen)` with one clause on why, and no name at all.
+
+A name requires two fits of n≥3. Two points fit a line with r² of 1.0 by
+construction, so a wedge assembled from four points of noise is not a wedge.
+
+Naming belongs to the fit branch and nowhere else. The first draft of the 1.71.0
+clause attached it after the `NO-LINE` text, which read as an instruction to
+name a shape precisely when there is no line to read one off. A name also has to
+cite its fits: a fit costs a tool call and returns a receipt, while a name costs
+nothing and returns nothing checkable, so without the citation the cheapest
+artifact in the cell would have been the one made mandatory.
 
 It is one composite check, not three stacked ones. Three separate "= step 4 NOT
 DONE" clauses on a single cell dilute all three, and the newest slips first.
@@ -105,15 +121,39 @@ The agent sets `invalidation` itself. `thesis.py` has a `line` condition kind if
 it *chooses* a trendline, interpolated from two points it picked and extended
 forward — but that is an option, never the requirement.
 
-**No pattern vocabulary is in the code.** `tests/pattern_expressible.py` proves
-`pivots` + `fit_line` express the defining geometry of all eleven patterns in a
-standard reference, with the pattern names living only in the test as fixture
-labels. The reference's shape→prediction table (*ascending triangle → bullish
-continuation*) was refused: a fixed opinion about edge is the same class of
-inherited prior that produced 51 of 78 fills in one complex.
+**No pattern vocabulary is in the code**, and that part still holds.
+`tests/pattern_expressible.py` proves `pivots` + `fit_line` express the defining
+geometry of all eleven patterns in a standard reference, with the pattern names
+living only in the test as fixture labels.
+
+**The vocabulary itself now lives in `card-patterns` (1.71.0), and the earlier
+refusal of it was wrong.** Three releases declined to name the shapes, the last
+of them on the grounds that a shape→prediction table (*ascending triangle →
+bullish continuation*) is a fixed opinion about edge. That rule governs CODE.
+`card-futures` had by then been deployed for weeks telling the agent that index
+futures mean-revert and that chasing breakouts there has disappointed — the same
+kind of claim, in the same prose channel, already live. The distinction being
+defended did not exist.
+
+What the objection was groping at, and it is worth keeping in view: the futures
+card makes an *a posteriori* claim about this account's own record, falsifiable
+from its journal. The pattern table is *a priori* convention with no base rate
+this account has measured. The card says so in those words. That is a reason to
+hold the readings loosely, not a reason to withhold the names.
 
 ## Open
 
+- **`NO-LINE` carries no receipt.** The fit branch is anchored by `fit_id`, but
+  `NO-LINE (k pivots seen)` ties `k` to nothing — no `measure` result is quoted,
+  so the completion check can in principle be satisfied with no tool call at
+  all. Live ledgers show real compliance (`measure` 27, `fit_line` 8 in one
+  session), so this is a latent hole rather than an active one. Closing it costs
+  prompt characters that do not currently exist.
+- **The naming mandate is a composition worth watching.** Each part is prose the
+  agent applies with judgment, but `pivots → fit → name → look up direction`,
+  required every cycle on the top three, behaves more like a pipeline than like
+  guidance. Watch for mechanical application: a rising `NO-LINE` rate is the
+  honest signal, and a name rate near 100% is the warning.
 - **Lookahead.** A right-side pivot is only confirmed once `n` later bars exist.
   `pivots` cannot return an unconfirmed one, so the primitive is safe, but
   nothing yet labels confirmation *time* in the result.
