@@ -13,3 +13,6 @@ secrets.toml
 
 # transient runtime lock
 .claude/scheduled_tasks.lock
+
+# macOS AppleDouble sidecars the NFS mount creates beside every edited file
+._*
