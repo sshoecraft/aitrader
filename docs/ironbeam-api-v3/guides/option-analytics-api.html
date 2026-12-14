@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Option Analytics — Greeks, Implied Vol &amp; Volatility Surface - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Option Analytics — Greeks, Implied Vol &amp; Volatility Surface</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Option Analytics — Greeks, Implied Vol &amp; Volatility Surface</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Option Analytics API — Greeks, Implied Volatility, and the Volatility Surface
+
+This API gives you the risk analytics for a listed option: its implied volatility, its "greeks" (the
+standard sensitivity measures), the fitted volatility smile for its expiry, and a smile-aware hedge
+ratio. It is the same math that drives the charts, exposed over REST (a point-in-time snapshot) and
+over the WebSocket stream (live, updating as the market moves).
+
+For the contract's stored expiration timestamp, read `expirationTime` from
+`GET /reference/securityDefinitions`; see [Option expiration](symbol-format-guide.md#option-expiration)
+for units, conversion and a search-filter example. This is not a guaranteed last-trading, exercise,
+or settlement deadline; use the exchange's contract specifications and calendar for those deadlines.
+A remaining-time indicator is not a replacement for that field.
+[Listing an option chain](symbol-format-guide.md#listing-an-option-chain) explains
+products, expiration filters and paging. Both search endpoints remove contracts
+whose stored expiration has passed before counting or paging, except user-defined
+contracts; missing expiration metadata does not cause exclusion. Same-day listings
+remain until their stored expiration passes. The `nearMoney=true` contract search
+selects the nearest strike and up to five distinct strike values on either side,
+including matching contracts across series at those strikes, when an underlying
+last or settlement price is available. Without one, it considers all eligible strikes.
+
+Each search endpoint has its own limit of 5 requests per second per user, with a
+burst of 20. On `429`, wait for `Retry-After` before retrying. Large chains take
+longer to read: `group` narrows the catalogue read, while `expiration` filters the
+loaded results. These limits apply to `/search/options` and `/search/optionSeries`;
+see the analytics endpoints below for their own limits.
+[DaysToExpiration](indicators-api.md#days-to-expiration) provides a live remaining-days calculation.
+
+**You do not need to be an options expert to use this.** The first half of this document is a plain-
+language primer on what each number means and when you'd want it; the second half is the API
+reference. If you already know your greeks, skip to [The API](#part-2--the-api).
+
+---
+
+# Part 1 — A primer on options and the greeks
+
+## What is an option?
+
+An option is a contract that gives its holder the *right* (not the obligation) to buy or sell an
+underlying instrument at a fixed price (the **strike**) on or before a fixed date (the **expiry**).
+
+- A **call** is the right to **buy** at the strike. It gains value as the underlying rises.
+- A **put** is the right to **sell** at the strike. It gains value as the underlying falls.
+
+The underlying here is a **future** (e.g. the E-mini S&P 500 future `ES.U27`), so these are options on
+futures, priced with the Black-76 model.
+
+The price you pay for an option is its **premium**. Most of an option's premium is "time value" — the
+chance it moves in your favour before expiry — and that value erodes as expiry approaches and swings
+with how volatile the market is. The greeks below quantify exactly *how* the premium responds to each
+of those forces.
+
+## American vs European exercise — and why it matters
+
+Options come in two exercise styles, and it changes both the price and the greeks:
+
+- **European** — can be exercised **only at expiry**. Simpler to price (a closed-form Black-76 formula).
+- **American** — can be exercised **at any time up to expiry**. That early-exercise right can only add
+  value, so an American option is worth at least as much as the otherwise-identical European one, and
+  its greeks differ (most noticeably for deep in-the-money options and near dividends/carry).
+
+**Most listed futures options — including the E-mini S&P — are American.** You don't have to specify
+which style a contract is. The API reads it from the contract definition, uses the matching model
+(Bjerksund-Stensland, an American approximation, for American contracts; Black-76 for European ones)
+and tells you which it used in the `exerciseStyle` field. When the contract definition does not state a
+style, `exerciseStyle` is `UNKNOWN` and the greeks are priced as European. On
+`GET /market/optionAnalytics` you can pass `exerciseStyle=AMERICAN` or `exerciseStyle=EUROPEAN` to choose
+the model yourself. First-order greeks (delta, gamma, theta, vega, rho) honour the American style; the
+higher-order greeks use the European formula (the early-exercise effect on them is negligible). Implied
+volatility itself is always solved with the European Black-76 formula, whatever the contract's exercise
+style and whatever you pass in `exerciseStyle`; the American model is applied only to the first-order
+greeks.
+
+## Implied volatility (IV) — the single most important input
+
+**Volatility** is how much the underlying moves, expressed as an annualized percentage. **Implied
+volatility** is the market's forecast of that future movement, *backed out of the option's current
+price*: given what people are paying for the option, how volatile must they expect the market to be?
+
+- Higher IV → a bigger expected range of outcomes → a more valuable (more expensive) option.
+- IV is a decimal here: `0.14` means 14% annualized.
+- It is the input every greek depends on, and it is what the vol surface (below) maps across strikes.
+
+We solve IV with the Black-76 formula from the option's **bid/ask mid** when it has a usable two-sided
+quote: both sides present, neither side showing a zero size, not crossed or locked, and a spread no wider
+than half the mid. Otherwise we use the option's most recent trade price, which can be stale. For that
+solve, the underlying's price is also its bid/ask mid, falling back to its last price. Either price can
+be up to one day older than the time the values are calculated for; older inputs produce no value.
+Solving from the mid is why the numbers track the exchange's own published IV.
+
+## The five core greeks
+
+Each greek answers "if *one* thing changes, how much does the option's value (or another greek)
+change?" — holding everything else fixed.
+
+| Greek | In one sentence | Why you care | Rule of thumb |
+|-------|-----------------|--------------|---------------|
+| **Delta** | How much the option's price moves for a **1-point move in the underlying**. | It's your directional exposure and your **hedge ratio** (delta units of the future hedge one option). Also ≈ the probability of expiring in-the-money. | ~0.5 at-the-money; →1 deep in-the-money calls, →0 far out-of-the-money. Puts are negative (0 to −1). |
+| **Gamma** | How much **delta itself** changes for a 1-point move in the underlying. | Tells you how fast your hedge goes stale — high gamma means you must re-hedge often. It's the "curvature" of your position. | Highest at-the-money and largest close to expiry. Always positive for a long option. |
+| **Theta** | How much value the option **loses per calendar day** just from time passing ("time decay"). | The cost of holding a long option; the income of a short one. | Negative for long options; magnitude accelerates as expiry nears, fastest at-the-money. |
+| **Vega** | How much the option's price moves for a **1 percentage-point change in implied volatility**. | Your exposure to the market getting more or less jumpy. Long options are "long vega" (profit if IV rises). | Highest at-the-money and for longer-dated options. Same for a call and a put at one strike. |
+| **Rho** | How much the option's price moves for a **1 percentage-point rise in interest rates**. | Usually the smallest greek for short-dated futures options; matters more for long-dated options. | For options on futures, rho is normally negative for calls and puts alike, because a higher rate lowers the present value of the premium. Small and stable for most exchange-traded expiries. |
+
+## The higher-order greeks (for advanced risk management)
+
+These are second-order — sensitivities *of the greeks* — used to manage a book of options precisely.
+You can ignore them for basic use.
+
+| Greek | What it measures |
+|-------|------------------|
+| **Vanna** | How **delta** changes when **implied vol** changes (equivalently, how vega changes with the underlying). Key when your delta hedge and vol view interact. |
+| **Vomma** (volga) | How **vega** changes when **implied vol** changes — the convexity of your vol exposure. |
+| **Charm** | How **delta** drifts **as time passes** ("delta decay") — how your hedge ratio changes overnight even if nothing moves. |
+| **Vega bleed** | How **vega** changes **as time passes** — how your vol exposure fades toward expiry. |
+| **Lambda** | Elasticity: the **percentage** change in the option's price per **percentage** change in the underlying — a measure of the option's built-in leverage. |
+| **Dual delta** | Change in the option's price per 1-point rise in the **strike** (rather than the underlying). Negative for a call, positive for a put; its size is roughly the discounted risk-neutral probability of finishing in-the-money. |
+| **Dual gamma / dual vanna / dual charm** | The gamma/vanna/charm analogues taken with respect to the **strike** — used in strike-space (e.g. pricing a whole chain). |
+| **Cross gamma** | The mixed sensitivity of the price to the underlying **and** the strike together. |
+
+## Minimum-variance delta (the "smile-aware" hedge)
+
+Plain delta assumes the option's implied volatility stays put when the underlying moves. The
+smile-aware delta instead assumes the fitted smile (below) keeps its shape relative to the underlying
+price: as the underlying moves, your fixed strike slides along the smile and its implied volatility
+changes. It is computed as
+
+`minVarDelta = delta + (vega × 100) × skewSlope`
+
+where `delta` and `vega` (per 1% of vol) are for the contract's own exercise style and `skewSlope` comes
+from the fitted vol surface. Under the usual equity-index put skew `skewSlope` is positive, so the
+smile-aware delta is above the plain delta: larger for a call, closer to zero for a put. This is a
+model-consistent adjustment, not an empirically estimated hedge ratio; empirical studies of equity
+indices (the Hull-White minimum-variance delta) find an adjustment in the opposite direction. It needs
+the fitted vol surface, so it's an opt-in extra. When the smile cannot be fitted, it equals the plain
+delta.
+
+## The volatility surface, the smile, and the skew
+
+Different strikes of the same expiry trade at different implied vols — plot IV against strike and you
+get a curved "**smile**" (for equity indices, usually a downward "**skew**": lower strikes have higher
+IV). The **volatility surface** fits a smooth, arbitrage-free curve through those points (or, when that
+cannot be fitted, a simpler straight-line fallback that is arbitrage-free between the strikes used), so you
+can read a consistent IV at *any* strike and measure the **skew slope** (how fast IV changes with the
+underlying — the very thing the min-var delta uses). We publish the at-the-money vol, the vol at your
+strike, the skew slope, the fit quality, and how many strikes went into the fit.
+
+---
+
+# Part 2 — The API
+
+There are two REST snapshot endpoints and one WebSocket feed:
+
+- `GET /market/optionAnalytics` — implied vol + all greeks (+ optionally the min-var delta), for one option.
+- `GET /market/optionVolSurface` — the fitted vol smile for an option's expiry.
+- `/stream` feed `optionAnalytics` — the same greeks/IV/surface, pushed live.
+
+All values are computed from the most recent market data for the option and its underlying; see
+[This is a live snapshot](#this-is-a-live-snapshot) for when values can be stale or missing. Role
+required: `CLIENT`, plus the same market-data access you use for `GET /market/quotes` — these analytics
+are derived from that same market data.
+
+## Conventions
+
+**Symbols.** Any option contract, symbol-only (`ES.U27.C7550`) or exchange-qualified
+(`XCME:ES.U27.C7550`), in any case. A bare symbol matching more than one exchange returns `409`; resubmit
+exchange-qualified. The prefix is the instrument's own exchange: `CME:ES.U27.C7550` names no instrument
+(`400`). On the `optionAnalytics` stream the same cases arrive as `Unknown symbol` / `Ambiguous symbol` error
+frames, and the ack carries the canonical form. A stream subscribe for a symbol that is not an option, or
+any other subscribe the server cannot start, gets
+`{ "operation": "error", "status": "ERROR", "message": "OptionAnalytics subscribe failed" }` and no ack.
+See the [Symbol Format Guide](symbol-format-guide.md).
+
+**Units** (trader conventions — the same ones exchanges and brokers quote):
+
+| Quantity | Unit it's reported in |
+|----------|-----------------------|
+| implied vol, volAtStrike, atmVol, rmse | decimal (`0.14` = 14%) |
+| skewSlope | decimal vol per 1.0 move in the underlying price |
+| delta | per 1.0 move in the underlying |
+| gamma | change in delta per 1.0 move in the underlying |
+| theta, charm, dual charm | **per calendar day** |
+| vega, vanna, dual vanna | **per 1% (one point) of volatility** |
+| vomma | change in vega (per 1% of vol) per 1% of volatility |
+| vega bleed | change in vega (per 1% of vol) per calendar day |
+| rho | **per 1% of interest rate** |
+| dual delta | per 1.0 change in the strike |
+| dual gamma | change in dual delta per 1.0 change in the strike |
+| cross gamma | change in delta per 1.0 change in the strike |
+| lambda | elasticity (a ratio) |
+
+Time to expiry runs from the time the values are calculated for to the contract's stored expiration
+timestamp (`expirationTime` in `GET /reference/securityDefinitions`), counted in calendar days / 365
+(matching exchange and broker greeks). No values are produced in the last minute before that timestamp.
+The risk-free rate is the U.S. Treasury yield curve, interpolated at the option's time to expiry; if no
+rate is available, no values are produced.
+
+## GET /market/optionAnalytics
+
+A point-in-time snapshot of the implied vol and all greeks for one option.
+
+**Limits.** 2 requests per second per user, with a burst of 5. Over that you get `429` with `Retry-After`
+(1 second); wait that long before retrying. If the market data the analytics need has not loaded within 8
+seconds, the request answers `504`. For continuously updating greeks, use the `optionAnalytics` stream
+(below) instead of polling.
+
+### Query parameters
+
+| Name | Required | Description |
+|------|----------|-------------|
+| `symbol` | yes | The option contract. Symbol-only or `EXCH:SYMBOL`. |
+| `includeMinVarDelta` | no | When `true`, also fit the smile and return `minVarDelta`. This is a **heavier** computation (it enumerates and prices the neighbouring strikes) — see [Performance](#performance-why-one-call-returns-every-greek). Default `false`; `true` (any case) turns it on, and any other value is treated as `false`. |
+| `exerciseStyle` | no | `AUTO` (default), `AMERICAN` or `EUROPEAN`, any case. `AUTO` uses the style stated on the contract. `AMERICAN` or `EUROPEAN` forces that model for delta, gamma, theta, vega and rho, for example when the contract does not state a style. Implied vol and the higher-order greeks always use Black-76, and `minVarDelta` always uses the contract's own style. Any other value returns `400`. If this deployment does not support the override yet, the request returns `501`: omit the parameter. |
+
+### Example
+
+```
+GET /market/optionAnalytics?symbol=XCME:ES.U27.C7550
+Authorization: Bearer <jwt>
+```
+
+```json
+{
+  "symbol": "XCME:ES.U27.C7550",
+  "underlyingSymbol": "ES.U27",
+  "strike": 7550.0,
+  "optionType": "CALL",
+  "exerciseStyle": "AMERICAN",
+  "exerciseStyleSource": "DETECTED",
+  "dayCount": "CALENDAR",
+  "asOf": 1782000000000,
+  "dataAsOf": 1781999940000,
+  "live": true,
+  "impliedVol": 0.1417,
+  "greeks": {
+    "delta": 0.5571, "gamma": 0.00098, "theta": -1.5410, "vega": 11.0276, "rho": -0.2516,
+    "vanna": -0.0028, "vomma": 0.0118, "charm": 0.0005, "dualDelta": -0.5365,
+    "dualGamma": 0.00100, "dualVanna": 0.0042, "dualCharm": -0.0007,
+    "crossGamma": -0.00099, "lambda": 23.1, "vegaBleed": -0.1106
+  },
+  "status": "OK"
+}
+```
+
+### Response fields
+
+| Field | Meaning |
+|-------|---------|
+| `symbol` / `underlyingSymbol` | the resolved option, and its underlying future |
+| `strike` | the option's strike price |
+| `optionType` | `CALL` or `PUT` |
+| `exerciseStyle` | `AMERICAN`, `EUROPEAN` or `UNKNOWN`: the model used for delta, gamma, theta, vega and rho (see [above](#american-vs-european-exercise--and-why-it-matters)). `UNKNOWN` means the contract does not state a style; the greeks are then priced as European (Black-76). When you pass `exerciseStyle=AMERICAN` or `EUROPEAN`, this is your choice. |
+| `exerciseStyleSource` | `DETECTED` (read from the contract) or `OVERRIDDEN` (set by your `exerciseStyle` parameter); always present |
+| `dayCount` | the time-to-expiry basis used (`CALENDAR`) |
+| `asOf` | server timestamp of the snapshot (epoch millis) |
+| `dataAsOf` | the time (epoch millis) of the underlying future's latest one-minute bar these values were computed at. A large gap from `asOf` means the underlying has not traded recently. It does not show how old the option's own price is: without a usable two-sided quote, that is its most recent trade. It can also appear when `live` is `false`; ignore it then. |
+| `live` | **check this first** — `true` when values were produced; `false` when none could be computed (the value fields are then omitted and `message` explains). It reports presence, not freshness: the option price behind a `true` value can be its most recent trade rather than a quote, and either can be up to one day older than the time the values were calculated for. Values are not produced when there is no usable option or underlying price, the option's price is more than a day out of step with the underlying, the implied volatility cannot be solved, no interest rate is available, or less than about one minute remains before the contract's stored expiration. |
+| `impliedVol` | the solved implied volatility (decimal) |
+| `greeks` | the object of greeks — each defined in the [primer](#the-five-core-greeks) |
+| `minVarDelta` | the smile-aware delta (see [the primer](#minimum-variance-delta-the-smile-aware-hedge)). Present only when `includeMinVarDelta=true` and `live` is `true`. It always uses the contract's own exercise style, even when you pass `exerciseStyle`. When the smile cannot be fitted it equals the plain delta for that style, which is the same as `greeks.delta` unless you overrode `exerciseStyle`. It is omitted when it was not ready within about 1.5 seconds after the greeks; retry, or use the stream. |
+| `status` | `OK` on success. Whether a value was actually computed is given by `live`, not by this field. On an error this is the standard error envelope — see [Error Handling](error-handling-reference.md) |
+| `message` | optional human-readable detail (e.g. why `live` is `false`) |
+
+Any field whose value is unavailable is **omitted** — treat an absent field as "no data", not zero.
+Always branch on `live` before consuming `greeks`.
+
+### Errors
+
+| Status | Meaning |
+|--------|---------|
+| `400` | `symbol` missing, unknown, or not an option contract; or `exerciseStyle` is not `AUTO`, `AMERICAN` or `EUROPEAN` |
+| `409` | symbol ambiguous — resubmit exchange-qualified |
+| `429` | over this endpoint's rate limit (2 requests per second, burst 5); wait for `Retry-After` (1 second) |
+| `501` | the `exerciseStyle` override is not available on this deployment yet; omit `exerciseStyle` |
+| `503` | the analytics service is briefly unavailable for your session (retry shortly), or a `symbol` given without an exchange cannot be looked up right now because the security definition service is not responding (with `Retry-After`; retry after the delay) |
+| `504` | the analytics did not compute within the request window (rare; retry) |
+| `500` | unexpected server error |
+
+## GET /market/optionVolSurface
+
+A snapshot of the fitted, arbitrage-free volatility smile across up to 11 strikes of the option's expiry:
+the requested strike and up to five on each side of it, of the same type (calls for a call, puts for a put).
+See [the primer](#the-volatility-surface-the-smile-and-the-skew). Request an at-the-money option to fit the
+smile around the money; for a far out-of-the-money option, `atmVol` is extrapolated. Heavier than
+`/market/optionAnalytics` because it prices the neighbouring strikes — a request usually answers within
+about 15 seconds.
+
+**Limits.** 1 request per second per user, with a burst of 3. Over that you get `429` with `Retry-After`
+(1 second); wait that long before retrying. If the market data the fit needs has not loaded within 15
+seconds, the request answers `504`. Set your HTTP client timeout above 30 seconds for this endpoint.
+
+### Query parameters
+
+| Name | Required | Description |
+|------|----------|-------------|
+| `symbol` | yes | Any option in the target expiry. The smile is fitted to options on the same underlying, with the same expiration and the same type (calls if you pass a call, puts if you pass a put): your option's strike and up to five listed strikes either side, at most 11. `volAtStrike` and `skewSlope` are evaluated at that option's strike. |
+
+### Example
+
+```json
+{
+  "symbol": "XCME:ES.U27.C7550",
+  "underlyingSymbol": "ES.U27",
+  "strike": 7550.0,
+  "optionType": "CALL",
+  "asOf": 1782000000000,
+  "live": true,
+  "atmVol": 0.1390,
+  "volAtStrike": 0.1417,
+  "skewSlope": 0.000044,
+  "rmse": 0.0001,
+  "strikesUsed": 11,
+  "status": "OK"
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `atmVol` | at-the-money implied vol read off the fitted smile |
+| `volAtStrike` | the fitted implied vol at the requested option's strike |
+| `skewSlope` | the change in implied vol (decimal) per 1.0 rise in the underlying price, at the requested strike, assuming the smile keeps its shape relative to the underlying price. Positive is the usual equity-index put skew. It drives the min-var delta (`minVarDelta = delta + (vega × 100) × skewSlope`). |
+| `rmse` | fit quality: the root-mean-square gap between the fitted smile and the strikes' implied vols, in decimal vol like `atmVol` (`0.01` = one vol point; lower is better). Omitted when the fallback interpolation was used (see below). |
+| `strikesUsed` | how many strikes had a usable implied volatility and went into the fit (at most 11) |
+
+`symbol`, `underlyingSymbol`, `strike`, `optionType`, `asOf`, `live`, `status` and `message` mean the same as
+for `/market/optionAnalytics`; `strike` and `optionType` are those of the option you passed. This endpoint
+does not return `exerciseStyle`, `exerciseStyleSource`, `dayCount`, `dataAsOf` or `greeks`.
+
+At least two of those strikes need a usable implied volatility; a strike without a usable two-sided quote
+contributes its most recent trade. With three or more, the server fits a smooth, arbitrage-free SSVI smile.
+If that fit fails or its `rmse` would exceed `0.02`, it falls back to a straight-line interpolation of the
+strikes' total implied variance (flat beyond the outermost strikes), used only when it is free of butterfly
+arbitrage between the strikes; `rmse` is then omitted. When no smile can be fitted, `live` is `false`, the
+surface fields are omitted and `message` gives the likely cause.
+
+### Errors
+
+| Status | Meaning |
+|--------|---------|
+| `400` | `symbol` missing, unknown, or not an option contract |
+| `409` | symbol ambiguous — resubmit exchange-qualified |
+| `429` | over this endpoint's rate limit (1 request per second, burst 3); wait for `Retry-After` (1 second) |
+| `503` | the analytics service is briefly unavailable for your session (retry shortly), or a `symbol` given without an exchange cannot be looked up right now because the security definition service is not responding (with `Retry-After`; retry after the delay) |
+| `504` | the market data the fit needs did not load within 15 seconds, or the request reached the server's 30-second limit (rare; retry) |
+| `500` | unexpected server error |
+
+## Streaming: the `optionAnalytics` feed
+
+Connect to the `/stream` WebSocket (see the [Streaming Overview](streaming-overview.md) for connection
+and auth), then subscribe:
+
+```json
+{
+  "operation": "subscribe",
+  "feed": "optionAnalytics",
+  "symbol": "XCME:ES.U27.C7550",
+  "includeSurface": true,
+  "includeMinVarDelta": true
+}
+```
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `symbol` | yes | The option contract |
+| `includeSurface` | no | Include the fitted-smile block. Default `false`. |
+| `includeMinVarDelta` | no | Include `minVarDelta`. Default `false`. |
+| `greeks` | no | Which greeks each frame's `greeks` object carries: an array of names, e.g. `["delta","gamma"]` (any case), or `"ALL"`. Default: all 15. Unknown names are ignored; if none is recognised, you get all of them. `impliedVol` is always sent at the top level and is not a `greeks` name. Narrowing only saves bandwidth: frames are still sent whenever `delta` changes. |
+
+`surface` and `minVarDelta` are accepted as aliases of `includeSurface` and `includeMinVarDelta`.
+
+By default each user can hold up to 50 `optionAnalytics` subscriptions at once, across all their
+connections. A subscribe over that limit gets this error frame and no ack; unsubscribe one before
+subscribing again:
+
+```json
+{ "operation": "error", "status": "ERROR", "code": "SUBSCRIPTION_LIMIT", "feed": "optionAnalytics",
+  "symbol": "XCME:ES.U27.C7550", "limit": 50,
+  "message": "Max option-analytics subscriptions per user exceeded (50)" }
+```
+
+The server acks with the subscription's server-generated `indicatorId` (capture it — per-id
+unsubscribe requires it) and a `symbol` echo:
+
+```json
+{ "operation": "subscribed", "feed": "optionAnalytics", "status": "OK", "message": "OK",
+  "indicatorId": "OA_1f9c...", "symbol": "XCME:ES.U27.C7550" }
+```
+
+It then pushes a frame whenever the option's `delta` ticks to a new value or a new bar forms (i.e. as the
+underlying moves) — one de-duplicated frame per change, carrying the full current greek/IV (and optional
+surface) set:
+
+```json
+{
+  "feed": "optionAnalytics",
+  "indicatorId": "OA_1f9c...",
+  "symbol": "XCME:ES.U27.C7550",
+  "asOf": 1782000000000,
+  "provisional": true,
+  "impliedVol": 0.1417,
+  "greeks": {
+    "delta": 0.5571, "gamma": 0.00098, "theta": -1.5410, "vega": 11.0276, "rho": -0.2516,
+    "vanna": -0.0028, "vomma": 0.0118, "charm": 0.0005, "dualDelta": -0.5365,
+    "dualGamma": 0.00100, "dualVanna": 0.0042, "dualCharm": -0.0007,
+    "crossGamma": -0.00099, "lambda": 23.1, "vegaBleed": -0.1106
+  },
+  "minVarDelta": 0.6056,
+  "surface": { "atmVol": 0.1390, "volAtStrike": 0.1417, "skewSlope": 0.000044, "rmse": 0.0001, "strikesUsed": 11 },
+  "status": "OK"
+}
+```
+
+- `provisional: true` means the frame reflects the current, still-forming bar (the live value);
+  `false` means a finalized bar.
+- `minVarDelta` is sent only if you requested it and it has been computed; when the smile cannot be fitted
+  it equals `delta`. `surface` is sent on every `OK` frame if you requested it, but any of its fields can be
+  missing: all of them while no smile can be fitted, and `rmse` when the fallback interpolation was used. As
+  on REST, treat a missing field as "no data", not zero.
+- `asOf` on a stream frame is the **data (bar) timestamp**; on the REST snapshots it is the server's
+  wall-clock time the snapshot was taken. The REST equivalent of the stream's `asOf` is `dataAsOf`.
+- `status` is `OK` on a frame that carries values. If the analytics stop being computable after you have
+  received values (for example the option's price becomes too old to use, or its implied volatility cannot
+  be solved), the server sends one frame with `"status": "BLANKED"` and `provisional: false`, carrying no
+  `impliedVol`, `greeks`, `minVarDelta` or `surface`. Clear what you are showing when you get it. Frames
+  with `"status": "OK"` resume when values return. No `BLANKED` frame is sent for a subscription that never
+  received a value. A quiet stream does not mean the last frame is still current: judge its age by its `asOf`.
+
+A `BLANKED` frame looks like this:
+
+```json
+{ "feed": "optionAnalytics", "indicatorId": "OA_1f9c...", "symbol": "XCME:ES.U27.C7550",
+  "asOf": 1782000060000, "provisional": false, "status": "BLANKED" }
+```
+
+Unsubscribe with `{ "operation": "unsubscribe", "feed": "optionAnalytics", "indicatorId": "OA_..." }`
+(omit `indicatorId` to drop every `optionAnalytics` subscription on this connection; your other connections
+keep theirs). Subscriptions also release on socket close. The server answers
+`{ "operation": "unsubscribed", "feed": "optionAnalytics", "status": "OK", "message": "OK", "indicatorId": "OA_..." }`,
+without `indicatorId` when you omitted it. An `indicatorId` that is not one of your subscriptions is also
+answered `OK` and changes nothing.
+
+A connection that cannot accept an analytics update, including a `BLANKED` update, is terminated visibly;
+the server does not silently skip it and leave the connection open. Reconnect with backoff, honor a 1013
+connection-rate refusal's retry hint, and re-subscribe to restore current analytics state.
+Send subscriptions only after `hello`. If you send earlier, a refusal may arrive as 1006 with no reason;
+back off the same way.
+
+---
+
+# Part 3 — Notes
+
+## Performance: why one call returns every greek
+
+Every greek is derived from the **same expensive computation** — solving the option's implied
+volatility from its price, together with the risk-free rate and the time-to-expiry. Once that
+one input set is known, each individual greek is a cheap closed-form formula. So:
+
+- Returning **all** the greeks costs essentially the same as returning one — the shared work is done
+  once and every greek rides on it.
+- Each greek is also available on its own as an indicator, for example
+  `GET /market/indicator/OptionDeltaEZ?symbol=XCME:ES.U27.C7550` (see the
+  [Indicators API guide](indicators-api.md#option-analytics)). Each such call solves the implied volatility
+  again and sets up its own market-data subscription, so reading several greeks that way is **slower
+  overall** than one `optionAnalytics` call.
+
+That's why `optionAnalytics` returns every greek at once — if you only want one greek, just read that
+field off the response. The one genuinely heavy computation is the **fitted volatility surface** (it
+enumerates and prices the neighbouring strikes); that is exactly why it is opt-in
+(`includeMinVarDelta` / `includeSurface`) and also has its own dedicated endpoint.
+
+## This is a live snapshot
+
+The analytics are computed from the most recent prices of the option and its underlying: the bid/ask mid
+when there is a usable two-sided quote, otherwise the most recent trade (see
+[Implied volatility](#implied-volatility-iv--the-single-most-important-input)). That price can be up to one
+day older than the time the values are calculated for, for example outside trading hours or on a strike that
+has not traded recently, and such values still come back with `live: true`. `live` means a value exists, not
+that it is fresh. On `GET /market/optionAnalytics`, compare `dataAsOf` with `asOf` to see how current the
+underlying price is; neither shows how old the option's own price is. Outside trading hours, treat the values
+as last-session values.
+
+When no value can be computed, the REST endpoints return `live: false` with the value fields omitted and a
+`message`. On the stream, if values stop being computable after you have received some, the server sends one
+frame with `"status": "BLANKED"`: clear what you are showing. A quiet stream (for example after the close)
+does not mean the last frame is current: check its `asOf`.
+
+## Choosing snapshot vs stream
+
+| Use case | Use |
+|----------|-----|
+| One-off read (an order ticket, a P&L or risk check) | `GET /market/optionAnalytics` |
+| The fitted smile / skew for an expiry | `GET /market/optionVolSurface` |
+| A live-updating greeks/vol display | the `optionAnalytics` WebSocket feed |
+
+The REST snapshots are convenience wrappers over the same live engine as the stream; for continuously-
+updating or many-symbol displays, prefer the stream over polling.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

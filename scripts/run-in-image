@@ -1,0 +1,34 @@
+#!/bin/bash
+# Run a script from this working tree inside the aitrader image, with the
+# tree's own aitrader/ and tests/ (not the copy the image was built with).
+#
+#   bash scripts/run-in-image tests/ibkr_stock_data_probe.py --watch 30
+#
+# The tree is sent to the container on stdin as a tar and unpacked under
+# /tmp/src, because the Docker VM on the Mac (Colima) does not see /src: it is
+# an NFS mount on the Mac and a bind mount of it arrives empty. So the script
+# being run cannot read stdin.
+#
+# On the host's network, as every aitrader service is, so loopback reaches the
+# broker daemon and the LAN reaches the Gateway. Nothing is mounted unless
+# asked for:
+#
+#   AITRADER_DOCKER_CONTEXT   the docker context            (colima-ib)
+#   AITRADER_RUN_ARGS         extra `docker run` arguments, e.g.
+#                             "-v /Users/me/smallcaps:/home/aitrader"
+
+set -euo pipefail
+
+if [ $# -lt 1 ]; then
+    echo "usage: bash scripts/run-in-image <script in the tree> [args...]" >&2
+    exit 64
+fi
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+CONTEXT="${AITRADER_DOCKER_CONTEXT:-colima-ib}"
+
+# COPYFILE_DISABLE keeps macOS tar from adding ._ AppleDouble entries.
+# shellcheck disable=SC2086
+COPYFILE_DISABLE=1 tar -C "$REPO" --exclude '._*' --exclude '__pycache__' -cf - aitrader tests \
+    | docker --context "$CONTEXT" run --rm -i --network host ${AITRADER_RUN_ARGS:-} aitrader:latest \
+        sh -c 'mkdir -p /tmp/src && tar -xf - -C /tmp/src && cd /tmp/src && exec python3 "$@"' sh "$@"

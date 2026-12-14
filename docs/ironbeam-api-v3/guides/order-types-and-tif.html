@@ -1,0 +1,851 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Order Types &amp; Time-In-Force - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Order Types &amp; Time-In-Force</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Order Types &amp; Time-In-Force</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Order Types and Time-In-Force
+
+## What this guide covers
+
+A reference matrix for `POST /order/place` and `PUT /order/modify`:
+every order kind, every duration (time-in-force), the required and
+optional fields for each, and which combinations are legal. With
+worked examples in curl, JavaScript, and Python.
+
+> Pairs with [Order Lifecycle](order-lifecycle.md) — that guide
+> explains what *happens* to the order after placement; this one
+> explains what to *send*.
+
+---
+
+## 1. Top-level structure of an order
+
+Every place-order body has two required top-level fields, plus one
+optional one:
+
+~~~
+{
+  "orderType": "FAST_ORDER",     // top-level kind: see §2
+  "clOrdId":   "my-tag-42",      // optional correlation id: see below
+  "legs":    [ /* one or more role objects: see §3 */ ]
+}
+~~~
+
+`orderType` here is the **top-level type** (FAST_ORDER, ORDER,
+POSITION_ORDER, POSITION_STOP_LOSS, POSITION_TAKE_PROFIT). The `legs[]` array
+contains *role objects* — one for the entry leg (`MAIN`), and
+optionally one each for the stop-loss and take-profit exit legs.
+
+**The two are distinct fields with distinct names.** The top-level
+`orderType` selects the *order shape* (single, bracket,
+position-attached). The `kind` *inside* a `MAIN` role object selects
+the *order kind* (MARKET, LIMIT, STOP, STOP_LIMIT). These were both
+named `orderType` until 2026-08-18; the per-leg one is now `kind`.
+
+### Your own order id: `clOrdId`
+
+`clOrdId` (optional) — your own correlation id. Leading and trailing
+spaces are removed, and a value longer than 128 characters is cut to
+its first 128 characters without an error. Keep yours to 128
+characters or fewer with no surrounding spaces, so the value echoed
+back matches yours exactly. (The legacy alias `client_tag` is read
+only when `clOrdId` is absent or blank.) The server echoes the
+stored value back on `GET /order/updates`, `GET /order/{orderId}`,
+and the `orderUpdates` WebSocket stream, so you can re-associate
+orders with your own bookkeeping after a reconnect. It is purely a
+label: the server does not check it for uniqueness or use it to
+detect a repeated request, and the server-issued `orderId` remains
+the handle for modify and cancel.
+
+### Which account?
+
+The account is named **inside the order body**, on a leg. There is no
+`accountId` query parameter. Because the account travels with each
+order rather than with the request, one batch may address a different
+account per element.
+
+Which leg carries it depends on `orderType`:
+
+| `orderType`            | Leg that carries `accountId`   |
+| ---------------------- | ------------------------------ |
+| `FAST_ORDER`           | `legs[0]`                      |
+| `ORDER`                | the leg whose `role` is `MAIN` |
+| `POSITION_ORDER`       | the leg whose `role` is `MAIN` |
+| `POSITION_STOP_LOSS`   | `legs[0]`                      |
+| `POSITION_TAKE_PROFIT` | `legs[0]`                      |
+
+`FAST_ORDER`, `POSITION_STOP_LOSS` and `POSITION_TAKE_PROFIT` accept
+exactly one leg, so for those three `legs[0]` and "the role leg" are
+the same thing.
+
+The field is spelled exactly `accountId` and has **no aliases** —
+unlike `symbol`, which also answers to `exchSym`. A leg carrying
+`account` or `account_id` is read as naming no account at all.
+
+`accountId` is **optional**. Omit it and the order is placed on your
+own account — but that default only exists if your login *is* an
+account. A user that merely holds permission over accounts (a group
+or admin login) has no single account to fall back to and gets `400`.
+Single-account integrations can omit it; multi-account ones should
+name the account on every order.
+
+An `accountId` your token is not authorized for returns 401.
+
+> **Upgrading from `?accountId=`?** Sending it now has no effect on which
+> account trades — and if you were using it to trade a *sub-account you are
+> permissioned on*, that is silent: the request is still well-formed and
+> still authorized, so it returns 201 and places on **your own** account
+> instead. Move the id onto the leg before you upgrade.
+
+### Role names must match the top-level orderType
+
+The bracket-child roles (`STOP_LOSS`, `TAKE_PROFIT`) and the
+standalone position-attached roles (`POSITION_STOP_LOSS`,
+`POSITION_TAKE_PROFIT`) are **not interchangeable**. The server
+rejects a mismatch at parse time with a 400. The rule:
+
+| Top-level `orderType`   | Required exit role names |
+|-------------------------|--------------------------|
+| `FAST_ORDER`            | none (no exits allowed)  |
+| `ORDER`                 | `STOP_LOSS` and/or `TAKE_PROFIT` |
+| `POSITION_ORDER`        | `POSITION_STOP_LOSS` and/or `POSITION_TAKE_PROFIT` |
+| `POSITION_STOP_LOSS`    | exactly one `POSITION_STOP_LOSS` object (no MAIN, no TAKE_PROFIT) |
+| `POSITION_TAKE_PROFIT`  | exactly one `POSITION_TAKE_PROFIT` object (no MAIN, no STOP_LOSS) |
+
+A request that mixes categories — say `orderType`:`ORDER` with a
+role of `POSITION_STOP_LOSS` — is rejected with a message naming
+the expected role for that orderType. `/order/modify` is more
+lenient: it accepts either spelling of an exit role (`STOP_LOSS` or
+`POSITION_STOP_LOSS`, `TAKE_PROFIT` or `POSITION_TAKE_PROFIT`) for
+the order's exit, but the fields it accepts depend on the role name
+you send (see [Modifiable fields after placement](#modifiable-fields-after-placement)
+in §6). Use the role name you placed with.
+
+---
+
+## 2. Top-level order types
+
+### `FAST_ORDER`
+
+A plain single-leg order with no bracket exits. Optimised to reach
+the exchange as quickly as possible. Accepts only a `MAIN` role
+object.
+
+~~~json
+{
+  "orderType": "FAST_ORDER",
+  "legs": [{
+    "role":      "MAIN",
+    "symbol":    "XCME:ES.H27",
+    "side":      "BUY",
+    "quantity":  1,
+    "kind": "MARKET",
+    "duration":  "DAY"
+  }]
+}
+~~~
+
+### `ORDER`
+
+A bracket order: an entry plus optional stop-loss and/or
+take-profit exits. Exit *offsets* are measured from the **fill
+price of this particular order**.
+
+~~~json
+{
+  "orderType": "ORDER",
+  "legs": [
+    { "role":"MAIN", "symbol":"XCME:ES.H27", "side":"BUY",
+      "quantity":3, "kind":"LIMIT", "limitPrice":6758.25, "duration":"DAY" },
+    { "role":"STOP_LOSS",   "enabled":true, "priceOffset":10.0, "isTrail":true  },
+    { "role":"TAKE_PROFIT", "enabled":true, "priceOffset":20.0, "isTrail":false }
+  ]
+}
+~~~
+
+### `POSITION_ORDER`
+
+Same shape as `ORDER`, but exit offsets are measured from the
+**account's net position price for the symbol**, not from this
+order's fill. Uses the `POSITION_STOP_LOSS`/`POSITION_TAKE_PROFIT` role names.
+
+Useful when you want a single stop loss that applies to the
+aggregate position (e.g. you've scaled in and want a single exit
+based on average cost).
+
+### `POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT`
+
+Standalone exits attached to the account's net position in a symbol.
+No `MAIN` role, exactly one role object of the matching type. Use
+when you already have a position and want to attach a stop or
+take-profit after the fact.
+
+You must already hold a nonzero net position in the symbol; a flat
+account gets a 400 (`No open position in <symbol> to attach a
+POSITION_STOP_LOSS to`). Do not send `side` — the server derives
+the closing side from your live position (long → SELL, short →
+BUY). And `enabled` has no effect on standalone position exits (the
+exit is armed regardless); to turn one off, cancel it.
+
+**What the exit is.** A `POSITION_STOP_LOSS` is a STOP order and a
+`POSITION_TAKE_PROFIT` is a LIMIT order, on the closing side, for
+your whole net position in the symbol. You cannot choose a smaller
+quantity: `quantity`, `side`, `kind` and `duration` on the leg are
+ignored. The size follows your position. When the position grows or
+shrinks the exit is resized (see the pacing note in §9), and when the
+position is closed some other way the exit ends (`CANCELED`). The stop-loss and
+take-profit of an `ORDER` are STOP and LIMIT orders sized to the
+entry's filled quantity. Those of a `POSITION_ORDER` are sized to
+your whole net position after the entry fills.
+
+**Exits last for one trading session unless the entry is GTC.** A
+standalone `POSITION_STOP_LOSS` or `POSITION_TAKE_PROFIT` is always
+placed as a `DAY` order, and a `duration` on its leg is ignored. At
+the end of the trading session the exchange expires it (`EXPIRED`)
+and it is not re-armed. If you hold the position into the next
+session, place the exit again. The stop-loss and take-profit of an
+`ORDER` or `POSITION_ORDER` take the `duration` of the `MAIN` leg:
+with `DAY` they also expire at session close, and with `GTC` they
+stay in force across sessions.
+
+`priceOffset` is measured from the average entry price of the
+account's current net position in the symbol — not from the market
+price when you submit — and re-computes automatically if the
+position's average price changes; an absolute `stopPrice`/
+`limitPrice` does not follow your average price (with `isTrail:true`
+it still trails the market; see §6). Send exactly one of the two on
+a single order — offset or absolute price, never both.
+
+An absolute price is not checked against the market when you place
+the exit. A take-profit priced through the market (for a long, a
+price below the current market) fills at once, and the exchange can
+refuse a stop priced through the market. Read the exit back after
+placing it.
+
+~~~json
+{
+  "orderType": "POSITION_STOP_LOSS",
+  "legs": [{
+    "role":     "POSITION_STOP_LOSS",
+    "symbol":   "XCME:ES.H27",
+    "stopPrice": 6700.00,
+    "isTrail":   false
+  }]
+}
+~~~
+
+---
+
+## 3. Order kinds (the `kind` inside `MAIN`)
+
+These are the four exchange-level order kinds the API supports.
+Listed with required and optional fields per kind.
+
+**Symbols.** Every entry takes a `symbol`. Both a bare symbol
+(`ES.H27`) and an exchange-qualified one (`XCME:ES.H27`) are
+accepted; if a bare symbol matches more than one instrument the
+request fails with `409 Conflict` — resubmit exchange-qualified.
+See the [Symbol Format Guide](symbol-format-guide.md).
+
+### `MARKET`
+
+Buys or sells at the best available prices. On CME markets it is
+sent as a market order with protection: the exchange fills it only
+within a protection range around the current price, and any quantity
+it cannot fill there stays working at the exchange as a limit order
+at the edge of that range. Follow the order until it is `FILLED`.
+
+| Field        | Required | Notes                                   |
+|--------------|----------|-----------------------------------------|
+| `side`       | yes      | BUY or SELL                             |
+| `quantity`   | yes      | Whole-number contract count             |
+| `symbol`     | yes      | `EXCH:SYMBOL` preferred; see note above |
+| `duration`   | yes      | Typically DAY                           |
+| `accountId`  | —        | Optional, on the role leg |
+| `limitPrice` | —        | Ignored if present                      |
+| `stopPrice`  | —        | Ignored if present                      |
+
+~~~json
+{ "role":"MAIN", "symbol":"XCME:ES.H27", "side":"BUY",
+  "quantity":1, "kind":"MARKET", "duration":"DAY" }
+~~~
+
+### `LIMIT`
+
+Fills at the limit price or better.
+
+| Field        | Required | Notes                       |
+|--------------|----------|-----------------------------|
+| `side`       | yes      |                             |
+| `quantity`   | yes      |                             |
+| `symbol`     | yes      |                             |
+| `duration`   | yes      |                             |
+| `limitPrice` | **yes**  | Worst price you'll accept; send it on a valid tick (see §9) |
+| `accountId`  | —        | Optional, on the role leg |
+| `stopPrice`  | —        | Ignored                     |
+
+~~~json
+{ "role":"MAIN", "symbol":"XCME:ES.H27", "side":"BUY",
+  "quantity":3, "kind":"LIMIT", "limitPrice":6758.25, "duration":"DAY" }
+~~~
+
+### `STOP`
+
+Becomes a market order when the stop price is touched; on CME
+markets it becomes a market order with protection (see `MARKET`).
+
+| Field        | Required | Notes                              |
+|--------------|----------|------------------------------------|
+| `side`       | yes      |                                    |
+| `quantity`   | yes      |                                    |
+| `symbol`     | yes      |                                    |
+| `duration`   | yes      |                                    |
+| `stopPrice`  | **yes**  | Trigger price                      |
+| `accountId`  | —        | Optional, on the role leg |
+| `limitPrice` | —        | Ignored                            |
+
+### `STOP_LIMIT`
+
+Becomes a limit order when the stop price is touched.
+
+| Field        | Required | Notes                              |
+|--------------|----------|------------------------------------|
+| `side`       | yes      |                                    |
+| `quantity`   | yes      |                                    |
+| `symbol`     | yes      |                                    |
+| `duration`   | yes      |                                    |
+| `stopPrice`  | **yes**  | Trigger price                      |
+| `limitPrice` | **yes**  | Limit applied once triggered       |
+| `accountId`  | —        | Optional, on the role leg |
+
+~~~json
+{ "role":"MAIN", "symbol":"XNYM:CL.H27", "side":"SELL",
+  "quantity":1, "kind":"STOP_LIMIT",
+  "stopPrice":74.10, "limitPrice":74.05, "duration":"DAY" }
+~~~
+
+---
+
+## 4. Durations (time-in-force)
+
+The public API exposes two canonical values:
+
+### `DAY`
+
+Order is good for the current trading session. At session close,
+any unfilled remainder transitions to `EXPIRED`. This includes the
+exits of an `ORDER` or `POSITION_ORDER` whose `MAIN` leg is `DAY`, and
+every standalone `POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT` (see §2). The vast
+majority of orders should use DAY. (`DONE_FOR_DAY` exists in the
+`OrderStatus` enum for FIX taxonomy reasons but the server does not
+currently emit it; see [Order Lifecycle](order-lifecycle.md) for the full
+list of reserved statuses.)
+
+### `GTC` (Good Till Cancelled)
+
+Order stays working across sessions until it fills, you cancel it,
+or the contract expires; the exchange can also expire it (surfacing
+as `EXPIRED`). GTC on the `MAIN` leg also keeps the exits of an
+`ORDER` / `POSITION_ORDER` in force across sessions (see §2).
+
+> **Note for migrators.** `GOOD_TILL_CANCEL` and
+> `GOOD_TILL_CANCELLED` are accepted as aliases and normalized to
+> `GTC` (the FIX numeric values `0` = DAY and `1` = GTC are also
+> accepted); new code should send `GTC`. Other values you may
+> encounter in older docs (`IOC`, `FOK`, `GTD` / `GOOD_TILL_DATE`,
+> `OPG`, `CLO`) are not supported by the public REST surface — a
+> request using them is rejected with a 400 ("duration must be DAY
+> or GTC"). If you have a use case, contact support.
+
+---
+
+## 5. Compatibility matrix
+
+| Order kind  | DAY | GTC |
+|-------------|:---:|:---:|
+| MARKET      | yes | usually no — most exchanges reject GTC market orders |
+| LIMIT       | yes | yes |
+| STOP        | yes | yes |
+| STOP_LIMIT  | yes | yes |
+
+**Practical advice.** Always use `DAY` unless you have a clear
+reason to use `GTC`. Stops and limits sit happily as GTC. Market
+GTCs almost always fail and shouldn't make sense anyway — a market
+order is a "do it now" instruction.
+
+### Top-level type compatibility
+
+| Top-level orderType | Allowed `MAIN.kind`      | Allowed exits           |
+|---------------------|--------------------------|-------------------------|
+| `FAST_ORDER`        | MARKET, LIMIT, STOP, STOP_LIMIT | none             |
+| `ORDER`             | MARKET, LIMIT, STOP, STOP_LIMIT | STOP_LOSS, TAKE_PROFIT |
+| `POSITION_ORDER`         | MARKET, LIMIT, STOP, STOP_LIMIT | POSITION_STOP_LOSS, POSITION_TAKE_PROFIT |
+| `POSITION_STOP_LOSS`     | (no MAIN)               | POSITION_STOP_LOSS only      |
+| `POSITION_TAKE_PROFIT`   | (no MAIN)               | POSITION_TAKE_PROFIT only    |
+
+---
+
+## 6. Bracket exit fields
+
+Inside a `STOP_LOSS` / `TAKE_PROFIT` (or `POSITION_*`) role:
+
+| Field        | Type    | Notes                                                        |
+|--------------|---------|--------------------------------------------------------------|
+| `enabled`    | bool    | Default true. `false` on an exit of an `ORDER` / `POSITION_ORDER` places the order without that exit, the same as leaving the leg out, and the exit cannot be switched on later (modify ignores `enabled`). Not honored by standalone `POSITION_*` orders — see §2 |
+| `priceOffset`| number  | Distance from the exit's reference price, in price units, not ticks (10.0 on ES is 10 index points). Must be greater than 0, otherwise 400. The server applies the direction: a stop-loss goes below the reference for a long position and above it for a short; a take-profit goes above for a long and below for a short. Rounded to the nearest tick. The reference is the entry's average fill price (`ORDER` exits) or the net position's average entry price (`POSITION_*` exits) |
+| `stopPrice`  | number  | Absolute stop price (standalone `POSITION_STOP_LOSS` orders only)  |
+| `limitPrice` | number  | Absolute limit price (standalone `POSITION_TAKE_PROFIT` orders only) |
+| `isTrail`    | bool    | Default false. When true, the server moves the exit as the market moves; see **Trailing** below. Accepted on stop-loss and take-profit legs, with `priceOffset` and with an absolute `stopPrice` / `limitPrice` alike |
+
+Exit legs inside an `ORDER` or `POSITION_ORDER` must use
+`priceOffset` — an absolute `stopPrice`/`limitPrice` on those legs
+is rejected with a 400 (those exits anchor to a price the server
+tracks for you). Only the standalone top-level types accept an
+absolute price as an alternative: `stopPrice` for
+`POSITION_STOP_LOSS`, `limitPrice` for `POSITION_TAKE_PROFIT` — and
+there you must send exactly one of the two (offset or absolute) on
+a single leg.
+
+**Trailing (`isTrail:true`).** The server moves the exit as the
+market moves, and trailing never moves it back. A SELL stop-loss
+(protecting a long) rises by as much as each new high exceeds the
+higher of two prices: the market price when the exit went live, and
+its reference price (your fill or average entry price, or for an
+absolute exit the price you sent). A BUY stop-loss (protecting a
+short) falls the same way with new lows. An absolute exit starts at
+your price and then trails. On a take-profit, trailing moves the
+target the other way: a SELL take-profit is lowered with each new
+low and a BUY take-profit raised with each new high, so a trailing
+take-profit can fill at a loss. Trailing is done by the server and
+is paced (see §9).
+
+### Modifiable fields after placement
+
+`PUT /order/modify` addresses the same role names you used at
+place-time. Which fields can change:
+
+| Role | Modifiable fields |
+|------|-------------------|
+| `MAIN` | `limitPrice`, `stopPrice`, `quantity` |
+| Exits of an `ORDER` (`STOP_LOSS` / `TAKE_PROFIT`) or of a `POSITION_ORDER` (`POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT`) | `priceOffset` only |
+| Standalone `POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT` orders | `priceOffset`, `isTrail`, absolute price (`stopPrice` / `limitPrice` respectively) |
+
+`enabled` cannot be changed with modify. On an exit of an `ORDER` or
+`POSITION_ORDER` it is ignored when sent with `priceOffset`, and sent
+alone it returns 400 (`No supported fields provided to modify`). On a
+standalone exit, `enabled:false` is rejected with a 400. To remove an
+exit of an `ORDER` or `POSITION_ORDER`, cancel just that leg with
+`POST /order/cancel` and `"legs":[{"role":"STOP_LOSS"}]` (or
+`TAKE_PROFIT`). Use these two role names for a `POSITION_ORDER` too;
+`POSITION_STOP_LOSS` and `POSITION_TAKE_PROFIT` are refused there with
+400. See [Order Lifecycle §7](order-lifecycle.md#7-cancellations). To
+remove a standalone exit, cancel the order. A removed exit cannot be
+switched back on; place a new order instead.
+
+On the exits of an `ORDER` or `POSITION_ORDER`, `isTrail`,
+`stopPrice` and `limitPrice` are not supported: with role
+`STOP_LOSS` / `TAKE_PROFIT` they return 400, and with role
+`POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT` they are ignored (sent
+without `priceOffset`, they return 400). For
+the full modify workflow (statuses, outcomes, batching) see
+[Order Lifecycle](order-lifecycle.md).
+
+---
+
+## 7. Worked examples
+
+All examples assume a bearer token from `POST /v3/auth/login` — see
+[Getting Started](getting-started.md) for the login call and header
+conventions. The curl examples expect it in a `$TOKEN` environment
+variable.
+
+The contract months in these examples are placeholders. Before you
+run one, replace the symbol with a contract that is trading now. You
+can find one with `GET /search/futures` or `GET /search/symbolFinder`
+(see the [Symbol Format Guide](symbol-format-guide.md#5-looking-symbols-up-at-runtime)).
+
+### `FAST_ORDER` — market BUY 1 lot ES
+
+~~~bash
+curl -sX POST 'https://api.ironbeamapi.com/order/place' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "orderType":"FAST_ORDER",
+    "legs":[{ "role":"MAIN", "accountId":"1234567890",
+                "symbol":"XCME:ES.H27", "side":"BUY",
+                "quantity":1, "kind":"MARKET", "duration":"DAY" }]
+  }'
+~~~
+
+A successful response:
+
+~~~
+HTTP/1.1 201 Created
+
+{
+  "status": "OK",
+  "result": "ERROR_NONE",
+  "orderId": "987654321"
+}
+~~~
+
+Success is `201 Created` (not 200). `orderId` is a **string**:
+store it and send it back exactly as received, and do not convert it
+to a number. Ids can exceed JavaScript's safe-integer range, and
+their format is not part of the contract. It is the handle for
+modify and cancel.
+Batch requests wrap the per-order results in an `orders` array. The
+ack does not echo `clOrdId`; that comes back on every subsequent
+read of the order.
+
+### `ORDER` — limit SELL with 10-point trailing stop and 20-point take-profit
+
+~~~bash
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "orderType":"ORDER",
+    "legs":[
+      { "role":"MAIN", "symbol":"XCME:NQ.H27", "side":"SELL",
+        "quantity":2, "kind":"LIMIT", "limitPrice":18250.50, "duration":"DAY" },
+      { "role":"STOP_LOSS",   "enabled":true, "priceOffset":10.0, "isTrail":true  },
+      { "role":"TAKE_PROFIT", "enabled":true, "priceOffset":20.0, "isTrail":false }
+    ]
+  }'
+~~~
+
+### `POSITION_ORDER` — entry with exits anchored to the account position
+
+~~~bash
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "orderType":"POSITION_ORDER",
+    "legs":[
+      { "role":"MAIN", "symbol":"XCME:NQ.H27", "side":"SELL",
+        "quantity":2, "kind":"MARKET", "duration":"DAY" },
+      { "role":"POSITION_STOP_LOSS",   "enabled":true, "priceOffset":25.0, "isTrail":false },
+      { "role":"POSITION_TAKE_PROFIT", "enabled":true, "priceOffset":50.0, "isTrail":false }
+    ]
+  }'
+~~~
+
+### `POSITION_STOP_LOSS` — trailing stop on an existing position
+
+Requires an open position in the symbol (see §2).
+
+~~~bash
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "orderType":"POSITION_STOP_LOSS",
+    "legs":[{ "role":"POSITION_STOP_LOSS", "symbol":"XCME:ES.H27",
+                "priceOffset":15.0, "isTrail":true }]
+  }'
+~~~
+
+### `POSITION_TAKE_PROFIT` — take-profit at an absolute price
+
+~~~bash
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "orderType":"POSITION_TAKE_PROFIT",
+    "legs":[{ "role":"POSITION_TAKE_PROFIT", "symbol":"XCME:ES.H27",
+                "limitPrice":6850.00, "isTrail":false }]
+  }'
+~~~
+
+### STOP_LIMIT sell to lock in a profit
+
+~~~bash
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "orderType":"FAST_ORDER",
+    "legs":[{
+      "role":"MAIN", "symbol":"XNYM:CL.H27", "side":"SELL",
+      "quantity":1, "kind":"STOP_LIMIT",
+      "stopPrice":74.10, "limitPrice":74.05, "duration":"DAY"
+    }]
+  }'
+~~~
+
+### End-to-end in JavaScript — log in, place a LIMIT order, read the ack
+
+~~~javascript
+// 1. Log in
+const login = await fetch("https://api.ironbeamapi.com/v3/auth/login", {
+  method:  "POST",
+  headers: { "Content-Type": "application/json" },
+  body:    JSON.stringify({ apikey: process.env.IRONBEAM_API_KEY }),
+});
+if (!login.ok) throw new Error(`Login failed: ${login.status}`);
+const { token } = await login.json();
+
+// 2. Place a LIMIT order
+const r = await fetch("https://api.ironbeamapi.com/order/place", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${token}`,
+    "Content-Type":  "application/json",
+  },
+  body: JSON.stringify({
+    orderType: "FAST_ORDER",
+    clOrdId:   "my-first-limit-1",
+    legs: [
+      { role: "MAIN", accountId: "1234567890",
+        symbol: "XCME:ES.H27", side: "BUY",
+        quantity: 1, kind: "LIMIT", limitPrice: 6750.00,
+        duration: "DAY" },
+    ],
+  }),
+});
+
+// 3. Read the ack -- success is 201 Created
+if (r.status !== 201) {
+  const err = await r.json();
+  throw new Error(`Place failed (${r.status}): ${err.message}`);
+}
+const ack = await r.json();
+console.log("placed", ack.orderId);  // opaque string, e.g. "987654321"
+~~~
+
+### End-to-end in Python — log in, place a LIMIT order, read the ack
+
+~~~python
+import os, requests
+
+# 1. Log in
+login = requests.post(
+    "https://api.ironbeamapi.com/v3/auth/login",
+    json={"apikey": os.environ["IRONBEAM_API_KEY"]},
+    timeout=20,
+)
+login.raise_for_status()
+token = login.json()["token"]
+
+# 2. Place a LIMIT order
+r = requests.post(
+    "https://api.ironbeamapi.com/order/place",
+    headers={"Authorization": f"Bearer {token}"},
+    json={
+        "orderType": "FAST_ORDER",
+        "clOrdId":   "my-first-limit-1",
+        "legs": [{
+            "role": "MAIN", "symbol": "XCME:ES.H27", "side": "BUY",
+            "quantity": 1, "kind": "LIMIT", "limitPrice": 6750.00,
+            "duration": "DAY",
+        }],
+    },
+    timeout=35,
+)
+
+# 3. Read the ack -- success is 201 Created
+if r.status_code != 201:
+    raise RuntimeError(f"Place failed ({r.status_code}): {r.json().get('message')}")
+ack = r.json()
+print("placed", ack["orderId"])   # opaque string, e.g. "987654321"
+~~~
+
+---
+
+## 8. Batch placement
+
+You can post a JSON array of up to 20 order objects in one request.
+The server checks **all** of them — field rules, account
+authorization, symbol resolution, and order-parameter checks —
+before sending **any**. If any order fails, nothing is sent. The
+response is then a single error object, not an `orders` array, and
+its `message` usually names the failing element as `batch[i]:`
+(counting from 0). Its status is that order's error: usually `400`,
+but `401` (an `accountId` you may not trade), `409` (an ambiguous
+symbol), `503` with `Retry-After` (a service needed to check or send
+the orders is not responding; nothing was sent, so it is safe to
+retry after the delay) and `500` are also possible.
+
+Otherwise the orders are sent one at a time, in array order, and the
+response is `{"orders":[...]}` with one result per order. The
+trading service can still refuse an order as it is sent; that does
+not stop the orders after it. The status is `201` when every order
+was accepted, `207` when the batch is mixed (some accepted, some
+not), or the first failure's status code when none was accepted.
+Either way, inspect each entry's `status`/`result` field. An entry
+whose `result` is `ERROR_SERVER_NOT_READY`, `ERROR_SERVER_EXCEPTION`
+or `ERROR_CLIENT_EXCEPTION` was sent but not confirmed and may have
+been placed: its `message` names it as `(orderId N)`, so check
+`GET /order/{orderId}` before sending it again. Any other error
+result means that order was not placed.
+
+A `201` (or an accepted entry in a `207`) does not mean the order
+passed the margin and risk checks. Those checks (such as buying
+power), and some price and quantity checks, run after the order is
+accepted. An order that fails them still gets an `orderId` here. Its
+leg then moves to `REJECTED` on `GET /order/updates` and the
+`orderUpdates` stream, with the reason in `statusMsg` when one was
+supplied. Always follow each order's status.
+
+Do not put an entry and a standalone `POSITION_STOP_LOSS` /
+`POSITION_TAKE_PROFIT` for it in the same batch. Every order is
+checked against the position you hold when the request arrives,
+before the entry fills, so a flat account gets `400` (`No open
+position in ...`) and nothing in the batch is sent. To place an entry
+with exits, send one `ORDER` or `POSITION_ORDER`.
+
+~~~json
+[
+  { "orderType":"FAST_ORDER", "legs":[{ "role":"MAIN", "symbol":"XCME:ES.H27", "side":"BUY",  "quantity":1, "kind":"MARKET", "duration":"DAY" }] },
+  { "orderType":"FAST_ORDER", "legs":[{ "role":"MAIN", "symbol":"XCME:NQ.H27", "side":"SELL", "quantity":1, "kind":"LIMIT",  "limitPrice":18250, "duration":"DAY" }] }
+]
+~~~
+
+Modify (`PUT /order/modify`) and cancel (`POST /order/cancel`) also
+accept arrays of up to 20. Each well-formed element is processed
+**independently** — one failure does not stop the others — and HTTP
+207 is returned for partial-success batches there as well. A batch
+with any malformed element (for example an `orderId` sent as a
+number, or an unknown role) is refused as a whole with 400, and
+nothing in it is sent.
+
+---
+
+## 9. Exchange caveats
+
+* `MARKET` + `GTC` is rejected by most exchanges. Use DAY.
+* Prices are rounded to the contract's nearest valid tick before the
+  order is sent. A `limitPrice` or `stopPrice` that falls between two
+  ticks is moved to the nearer one, and an exit `priceOffset` is
+  rounded the same way. The rounded price can be worse than the one
+  you sent: a BUY limit of 6750.13 on ES (tick 0.25) is sent as
+  6750.25. Always send exact multiples of the contract's tick size.
+* Stop-orders on illiquid contracts can produce poor fills; consider
+  STOP_LIMIT.
+* Trailing (`isTrail:true`) is done by the server, not the exchange:
+  the server watches trades and moves your working exit order. It
+  changes a working exit at most once every 5 seconds for the exits
+  of an `ORDER` or `POSITION_ORDER`, and at most once every 15 seconds
+  for a standalone `POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT`. In a
+  fast market, the exit at the exchange can therefore lag where it
+  should be by up to that long. The same pacing applies when a
+  standalone exit is resized after your position changes, so for that
+  time its size can differ from your position (it is larger if the
+  position shrank). An outage of the order service can also hold back
+  a stand-alone trailing stop's automatic move; see
+  [Order Lifecycle §6](order-lifecycle.md#6-modifications).
+
+---
+
+## 10. After placement
+
+You get an `orderId` back (an opaque string — echo it back exactly, do not parse it). From there see:
+
+* [Order Lifecycle](order-lifecycle.md) — what happens next
+* [Reconciliation Guide](reconciliation-guide.md) — how to recover
+  from disconnects, 504s, and timeouts
+* [Error Handling](error-handling-reference.md) — what every
+  status code means
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

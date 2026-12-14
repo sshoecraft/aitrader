@@ -22,7 +22,7 @@ whole-tape snapshot CSV by a raw fact (`pct_1d`, `pct_intraday`, `gap_pct`,
 chooses per call — no house defaults beyond `n`/`exclude_held`, no pre-picked
 list. Deliberately not named `get_top_movers` (the removed vendor tool it
 replaces) since that name preaches chasing a completed move. §2/§8 boundary:
-fact-ranking is infra, edge-scoring is not. [[rank-instruments-tool]]
+fact-ranking is infra, edge-scoring is not. `rank-instruments-tool`
 
 ## 1.49.0 — the floored pass was optional prose, so it never ran
 
@@ -42,7 +42,7 @@ objects, runs the filter pass once and sorts per lens; and constitution step
 where at least one must be `>0` (both-0 satisfies "multi-lens" in letter but
 not "floored" — closed as a loophole). `ask_gpt` review caught the (b)/(c)
 contradiction, the both-floors-0 loophole, and unbounded `n` before landing.
-[[rank-instruments-lenses-and-forced-floor]]
+`rank-instruments-lenses-and-forced-floor`
 
 ## 1.49.1 — GATE completeness had the same forcing gap, one level downstream
 
@@ -64,7 +64,7 @@ vs capability ceiling (the model can't enumerate >~5-10 items regardless) —
 to be settled against atrader's next cycle, not assumed. This is also the
 general lesson this pipeline keeps re-teaching: **a soft prose clause folded
 into an existing step is what the weak model skips; its own forced sub-step
-with a mechanical check is what it follows.** [[gate-completeness-unique-movers-count]]
+with a mechanical check is what it follows.** `gate-completeness-unique-movers-count`
 
 ## 1.49.4 — rank_instruments' held-exclusion was re-fetching broker state every call
 
@@ -83,7 +83,7 @@ two internal call sites — the safety-critical `get_positions` MCP tool used
 by RECONCILE/fill-confirmation was deliberately left untouched and always
 calls live. A minute-stale held-set can only affect whether an already-held
 name also shows up as a ranking candidate, never an order or position
-record. [[rank-instruments-exclude-held-cached]]
+record. `rank-instruments-exclude-held-cached`
 
 ## 1.54.3 — GATE showed the disqualifying number and took the trade anyway
 
@@ -106,7 +106,7 @@ consecutive constitution edit where a new completion invariant deadlocked
 against a data case (here, `$nan` notional) that existed elsewhere in the
 same cycle's data. Still open (infra, not prompt): unfilled orders get
 booked as positions because `orders_of_record` is written before placement
-and never updated from confirmed fills. [[gate-order-size-vs-traded-notional]]
+and never updated from confirmed fills. `gate-order-size-vs-traded-notional`
 
 ## 1.70.0 — the stock universe was mostly warrants, rights and SPAC units
 
@@ -125,7 +125,7 @@ shares) and need name-pattern exceptions. Two causes named but NOT fixed
 here: the mandated floored lenses are all mover lenses, so `day_notional`
 returns the same megacaps every cycle and an ordinary steady climber never
 reaches GATE (owner undecided); and 5/34 calls errored on malformed tool
-args, unaddressed. [[stock-universe-carried-warrants-rights-units]]
+args, unaddressed. `stock-universe-carried-warrants-rights-units`
 
 ## 1.70.1 — the multi-horizon columns (ret20/pos52/atr_pct/sector) never existed
 
@@ -146,7 +146,7 @@ needs a positive liveness check at the consumer** (do the columns exist in
 the CSV the survey reads), not just "the producer exited 0". Also: a timer
 script needing a broker must go through `aitrader.mcp.broker_server.broker()`,
 never construct a router by hand — `tests/installer_coverage.py` now refuses
-a `bin/` script that does. [[universe-stats-never-ran-two-silent-defects]]
+a `bin/` script that does. `universe-stats-never-ran-two-silent-defects`
 
 ## Recurring failure modes across this arc
 

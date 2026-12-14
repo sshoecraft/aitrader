@@ -1,217 +1,202 @@
-# memory — the settled record
+# memory — the traders' memory of what happened (aimemory)
 
-> The journal is a **diary**. This is a **memory**. The difference is that a
-> claim in here has an identity and can turn out to be wrong.
+## What it is
 
-Modules: `aitrader/memory_db.py` (store), `aitrader/memory_reconcile.py`
-(derivation), `bin/aitrader-memory` (oneshot), `systemd/aitrader-memory.{service,timer}`,
-plus four tools on the journal MCP (`aitrader/mcp/journal_server.py` 0.3.0).
-Design of record: `/src/wowbot/docs/memory.md`, Layers 2–5.
+Each trader instance (futures `~/aitrader`, small caps `~/smallcaps`) keeps an
+aimemory store of what actually happened to it: fills, closed trades and
+their results, orders the broker refused, conditions the control plane could
+not act on, outages, and what the owner typed into its session. Code writes
+it; the trader never does. When the trader looks at an instrument, the
+memories that bear on it are put in front of it.
 
-## Why it exists
+aimemory (`/src/aimemory`, `docs/embedding.md` there) is used as a library,
+the way an app that writes its own prompts uses it: aitrader decides what to
+write, what to search with, and where the block goes. Not the proxy: the
+trader's prompt is Claude Code's, and nothing sits between it and its model.
 
-Measured on the live nodes, 2026-07-26:
+This is designed for traders that are Claude Code sessions under ccloop. The
+delivery and the labelling below are Claude Code hooks.
 
-| | atrader | itrader |
+## The pieces
+
+| Part | Where | What |
 |---|---|---|
-| journal corpus | 569 KB / 432 entries | 2.5 MB / 645 entries |
-| entries asserting a thesis or expectation | 217 | 389 |
-| entries recording one was **wrong** | **11** | **35** |
-| `positions_of_record` rows | 4 (against 73 traded symbols) | 25 |
+| `aitrader-memory` | its own service in each instance (`aitrader/memory/service.py`) | the one process that opens the store: writes what happened (`writer.py`, `facts.py`), answers the hooks, labels replies (`transcript.py`) |
+| hook client | `aitrader-memory-hook` (`hook.py`), run by Claude Code in the trader's container | one HTTP call to the service per firing, a 3 s timeout; on any failure it prints nothing and exits 0 |
+| store | `<home>/.local/state/aitrader/memory/memory.db` | one file per instance, inside its home; two instances never share one |
 
-Step 6 of the constitution requires reproducing every artifact in full, so each
-cycle restates the last cycle's thesis. One belief becomes dozens of documents.
-XRP appears in **61 journal entries** on atrader, "very strong momentum" restated
-cycle after cycle while the position ran 5,270 → 25,226 units and then red. A
-search for the name returns twenty hits that all agree *because they are copies
-of each other*, and the store has no way to distinguish **"I believed X five
-times" from "X was true five times."**
+Turned on per instance by a `[memory]` table in `broker.toml` (`listen`, a
+port of its own per instance; `state_dir`). Without it the service refuses to
+start and `docker/agent-run` registers no hooks; with it, agent-run writes
+the two hooks into the trader's `~/.claude/settings.json` on every start
+(after ccenv's install rewrites that file) and takes them out when the table
+goes. The library is the `memory` extra (`aitrader[memory]`, in `all`).
 
-That is the poisoning the owner observed as old entries contaminating new
-decisions. It is not caused by too little retrieval — both agents search the
-journal constantly. It is caused by retrieval over a corpus of unfalsified
-assertions.
+Why a service and not the library in each process: a hook is a new process on
+every firing, and aimemory's embedder takes about 9 s to load. Why not the
+broker daemon: the daemon owns the broker connections and must never stop or
+slow for anything else; memory is a reader of what the daemon records.
 
-What the same three episodes look like here:
+The service reads; it never calls the broker or the control plane to act,
+and a stopped or broken memory service changes nothing about trading: the
+hooks inject nothing and the trader goes on.
 
-```
-XRP/USD   episodes 3   wins 0   losses 3   stopped_out 2   unfilled_orders 5
-          realized -1373.19 gross
-  buy_xrp_20260703_1   failed     invalidation fired — exit labelled 'stopped out'
-  buy_xrp_recovery_1   failed     invalidation fired — exit labelled 'stopped out'
-  buy_xrp_20260704_v2  abandoned  exited before invalidation (-887.69 gross)
-```
+aimemory comes into the image from `git+https://github.com/sshoecraft/aimemory`
+at its newest commit (the owner's ruling: no version cap). Its embedder's
+model cache is in the home (`FASTEMBED_CACHE_PATH` under
+`<home>/.cache/aimemory`), so a container rebuild does not download it again.
+Services run from the image, never from `/src`.
 
-One record, three verdicts, five orders that never filled — a fact recorded
-nowhere else in the system.
+## What is written, by what, and when
 
-## The boundary (CLAUDE.md §2)
+All of it by `aitrader-memory`, from the instance's own records, read-only:
+`broker.db` (fills, orders, the action log) and `control.db` (the control
+plane's reports), each read from a cursor kept in the service's state, every
+few seconds. Reading the databases rather than the push stream means a
+restart misses nothing: the cursor resumes where it stopped, and
+`observed_at` is always the event's own time, so late writing never changes
+what a memory says or when.
 
-Code may **count, fold, retire and surface**. Code may never author a claim about
-an instrument, score edge, or gate an entry.
+Every row: `kind="event"`, `attribution="observed"`, `observed_at` = the
+event's time, text with absolute times only (UTC, to the minute), the
+instrument named by its symbol and expiry. No account id, and no word that
+says which kind of account it is: the text is built from fields the daemon
+has already scrubbed, and from nothing else.
 
-- A decision's terminal status names **which observable ended it**, never whether
-  the idea had merit: `failed` = the agent's own invalidation fired, `succeeded`
-  = closed in profit with the stop untouched, `abandoned` = exited before
-  invalidation, `stalled` = past its own stated horizon while still open.
-- `lessons` is the **only** model-authored table. Code enforces the creation gate
-  and folds the evidence; the agent writes the conclusion. *Code records, the
-  model concludes.*
-- The `score` column scores the **evidence for a claim the model wrote** — not an
-  instrument, not a setup's merit.
-- Nothing here can refuse or resize an order. `recall` surfaces; it never gates.
-
-## Layout
-
-`memory.db` lives beside `journal.db` in `state_dir` (`settings.memory_db`), a
-**separate file on purpose**: it is fully rebuildable by replay from
-`journal.db.transactions`, so it can be dropped and re-derived without ever
-touching the diary, and the reconciler never writes to a database the journal MCP
-and dashboard API hold open (memory `live-journal-db-edit-in-place`).
-
-| table | written by | holds |
+| Event | Source | Example text |
 |---|---|---|
-| `instruments` | code | per-symbol counters incl. `unfilled_orders` |
-| `episodes` | code | round trips: flat → position → flat |
-| `decisions` | code | one per episode-opening entry + code-derived `expected` |
-| `decision_evidence` | code | one row per fill that bore on a decision |
-| `lessons` | **model**, code-gated | the agent's own conclusions, scored |
-| `lesson_evidence` | code | support / contradict / eligible_neutral |
-| `intentions` | **model** | forward claims with a trigger and `max_fires` |
-| `recalls` | code | injection ledger — what was in context when |
+| a fill | `account_fills` | `Bought 2 MNQZ26 (MNQ) at 26600 (2026-12-08 02:09:23 UTC).` (to the second; a second or later fill of one order says `, fill 2 of the order`, since aimemory keeps identical lines as one row) |
+| a trade closed (the position back to flat) | `account_fills`, the closing fill | `Closed a short of 2 MNQZ26 (MNQ): opened 2026-12-07 13:45 UTC at 26591.375, closed 2026-12-08 02:09 UTC at 26600, held 12 h 23 min; realized -38.66 USD net of commissions.` |
+| an order the broker rejected | the action log's `order_status` with status `Inactive`, in the broker's words where it gave any | `The broker rejected an order to sell 1 6JZ26 STP stop 0.0062195 (2026-12-01 23:02 UTC): Exchange Trading Pause.` |
+| the control plane withheld | `control.db` reports `refused`, `cannot_evaluate`, `expired`, `foreign_fill`, the plane's own sentence (a raw order dump it appends is left off) | `Control plane, 2026-12-14 14:12 UTC: task 247 expired without acting: watch XLAB: report when bid >= 2.66 and spread <= 0.035 and volume_30s >= 90000 until 09:12 ET.` |
+| an outage | the action log's `connection` events, down then up | `The broker connection was down from 2026-12-14 05:45:04 UTC to 2026-12-14 05:45:34 UTC (30 s).` |
+| what the owner typed | the `UserPromptSubmit` hook (not ccloop's own `begin` / `continue`) | the owner's words verbatim (`kind="utterance"`, `attribution="user"`) |
 
-## Derivation
+Broker words that name the kind of account are neutralized in the text (IBKR's
+"No market data during competing live session" is kept as "competing
+session"); the fact stays.
 
-`memory_reconcile.rebuild()` reads `journal.db` **read-only** and derives
-everything from broker facts:
+One changing fact is kept under a key: each contract root's running record,
+`record:<root>` — `MES: 9 trades closed since 2026-11-23, 4 with a gain, 5
+with a loss, net realized -212.40 USD.` It is arithmetic on the fills; it
+ranks nothing against anything.
 
-1. **Episodes** — replay signed fills per symbol. Position leaves flat → episode
-   opens; returns to flat → closes. This is the unit `positions_of_record` cannot
-   express, being PK'd on symbol and upserted (re-enter a name and the previous
-   thesis is overwritten; close it and the thesis is gone).
-2. **Decisions** — one per episode-opening entry. `expected` is generated by code:
-   invalidation from the recorded `WRONG-IF:` level, else the price the agent's
-   own stop actually filled at; objective and horizon parsed from `WORTH:` when
-   present. **All three may be null and a null is recorded honestly.** The prose
-   is an *enrichment*, never a dependency — only 5 rows across both live nodes
-   carry those tags, so a design that needed them would score nothing.
-3. **Evidence** — one row per fill, deduped on `(decision_id, fill_id)`.
-4. **Counters**, including symbols that were ORDERED but never filled and would
-   otherwise be invisible (the WIF case: six orders, zero fills, while the
-   journal booked the name at 18.3% of equity).
+## The episode
 
-Idempotent: episodes key on `open_fill_id`, evidence on `dedupe_key`, counters
-are absolute. Verified by rebuilding twice over both nodes' ledgers with
-identical row counts.
+One episode per trade: a position in one contract from flat back to flat.
+Its id is `trade:<instrument_id>:<n>`, n counting that instrument's trades. A
+fill that flips the position closes one episode and opens the next.
 
-### Two traps found while building this
+- Every block the hooks ask for on an instrument passes that instrument's
+  open episode; while it is flat, the next one's number, so what the trader
+  was shown before it opened a trade belongs to that trade.
+- When the position goes flat the service writes the closed-trade event and
+  records the outcome: `success` when the trade's realized P&L, net of
+  commissions, is above zero, `failure` otherwise; the evidence is the
+  closed-trade text.
+- The order tags (`order_ref`, the control plane's `cp:<task>:<step>`) are
+  kept in the event's data, never in its text: they are the trader's own
+  words, and aimemory stores no model-written text.
 
-- **`transactions.reason` is not a label.** It holds the sync's factual exit
-  label *or* the agent's free prose. A substring search for `stop` matched
-  *"EXIT on falsified mechanism, **not on the stop**"* and recorded the exact
-  opposite of what happened — 26 of itrader's 29 episodes misclassified as
-  stop-outs. Matching is now **exact** against `STOP_LABELS`, plus the structural
-  `sl_` / `_sl` order-ref check.
-- **Dust closes positions.** Crypto fees come out of the asset, so a closed
-  position leaves a remainder (199.759999999 against a 200 entry) and exact-zero
-  would leave every crypto episode open forever. `DUST_FRACTION = 0.01` of the
-  episode's own peak counts as flat, and dust closures are **counted and reported**
-  by `rebuild()` rather than silently folded in (28 of atrader's 130).
+## How a block reaches the trader
 
-## Retrieval
+Measured in a ccloop session (`tests/hook_events_probe.py`, Claude Code
+2.1.346 and 2.1.332): `PreToolUse` and `PostToolUse` fire on every MCP call,
+`PostToolUse` fires when a blocking wait returns (150 s and 1,900 s), and
+`additionalContext` a hook returns reaches the model. The transcripts cannot
+show this: a hook that succeeds leaves no record in them.
 
-Four tools on the journal MCP. Retrieval is where selectivity belongs — encoding
-is not a decision the agent makes, which is why it lives in a timer.
+The block is pushed by `PostToolUse` on the reads that put an instrument in
+front of the trader: `bars`, `quote`, `contract_details`, `news`,
+`get_market_schedule` on a contract, and the control plane's `watch`. The
+cue is the instrument (root, symbol, expiry) and the read; `present` is the
+session's transcript text, so nothing already in the trader's context comes
+back. One block per instrument per session until a new memory about it is
+written.
 
-- **`recall(symbol)`** — the whole point. Counters, past decisions with their
-  expectation and verdict, lessons scoped to `symbol:<SYM>` with their support and
-  contradiction counts, and live intentions. **Capped at 8 items**, most
-  decision-relevant first, logged to `recalls`. This is what replaces a
-  `journal_search` that returns twenty copies of one opinion.
-- **`lesson_write(scope_key, text, test_kind, source_decisions)`** — the gate:
-  cite two settled decisions, or one that FAILED; `test_kind` from a fixed menu
-  (`entry_outcome`, `stop_behaviour`, `fill_quality`, `session_timing`,
-  `venue_liquidity`); caps of 20 active and 3 per scope. Refusals carry the reason.
-- **`intend(...)` / `intentions_due()`** — forward claims. `at_time` triggers are
-  evaluated by code against the clock. `price_through` and `session_open` are
-  returned with their level for the agent to compare against the quote it already
-  has: this server has no feed, and that limit is stated in the tool rather than
-  faked.
+Not at `PreToolUse` on `place_order` or the control plane's `enter`: by then
+the call is made, the hook's context arrives with its result, and nothing in
+it can change the order it rides on.
 
-## Staleness
+## How replies are labelled
 
-**Time and re-verification only.** wowbot retires facts on a server epoch and
-level bands; markets have neither, and a regime term computed in code would be an
-opinion living exactly where §2 forbids one. So: retire at 14 days with no
-eligible observation, re-verify after 10 uses or 7 days, retrieval rank decays
-with age, and evidence rows are never deleted — invalidate, don't delete. The
-sweep runs in the timer, so staleness is structural and the model is never asked
-to notice it (frontier models score ~55% at spotting silent invalidation).
+`aitrader-memory` labels after the fact, from the transcript, never inside a
+hook. For each block it injected it keeps the request id, the transcript path
+and the tool call it rode on. Once the trader has moved on (its next wait,
+or ten tool calls later), the service reads that span of the transcript and
+calls
 
-## Backfill result (2026-07-26, both nodes)
+    reply(request_id, text, present=<the transcript before the block, without the block>,
+          tool_args=[<the arguments of each tool call in the span>])
 
-| | atrader | itrader |
-|---|---|---|
-| fills → episodes | 735 → 130 (7 open, 28 dust-closed) | 93 → 29 (1 open) |
-| decisions settled | 123 | 28 |
-| succeeded / failed / abandoned | 29 / 53 / 41 | 4 / 7 / 17 |
-| decision ids from a real client tag | 72 of 130 | 28 of 29 |
-| expectation pre-registered / observed / none | 3 / 52 / 75 | 3 / 7 / 19 |
+`text` is the trader's own text in the span. `present` for `reply` is not
+the `present` given to `context`: that one is the whole context, block
+included, so that nothing is shown twice; this one leaves the block out, or
+every memory's words would count as already shown and nothing could ever be
+labelled used (the defect smartbot shipped: 15 labels in 4,222 requests).
 
-**151 settled decisions**, against 46 journal entries across both nodes that even
-mentioned a claim being wrong.
+No `feedback()`: nothing here knows which memory a decision used better than
+the reply does.
 
-The `expectation` row is the honest weak spot and the argument for the constitution
-hook: only 6 entries across ~13,000 fills had a pre-registered invalidation. The
-rest were reconstructed after the fact from the stop that fired, which cannot be
-done for a position that is still open. That is a prompt problem, not a store
-problem.
+The reranker this trains is unproven on real traffic anywhere (aimemory's own
+note; smartbot has not yet shown one promoted). Until one is promoted the
+block is similarity order, and that is all this design relies on.
 
-## Not built here
+## What is deliberately not written
 
-Layer 3's dispatch-time capture (writing the expectation at order placement rather
-than reconstructing it) — deliberately out, so V1 touches no order path and can
-never break an order. The reconciler-derived version works on all of history,
-which the dispatch hook never could.
+- **State the trader reads every wake**: positions, open orders, account
+  values, quotes, bars. The broker is the truth for them; a stored copy is the
+  same or stale.
+- **Anything the trader wrote**: its order reasons and tags, its journal, its
+  ccmemory notes, its text. aimemory stores no model-written text, and this
+  does not work around that (no MCP write tool is registered).
+- **Anything seeded**: no warrior material, no lessons written in advance, no
+  backfill of opinion. A store starts empty; a backfill from `broker.db` is
+  the instance's own fills and nothing else.
+- **Rankings, scores, opinions of edge.** The running record is counts and
+  sums.
+- **Which account it is.** Nothing in any text says paper, demo or live.
+- **The trader's own memory.** Its ccmemory notes and the futures trader's
+  `CLAUDE.md` are not read, moved or changed.
 
-## `own_record` — the record arrives with the bars
+## Procedures: off
 
-`aitrader/own_record.py`
+aimemory stores a successful episode's tool sequence and recalls it for the
+next similar request (`procedures`, on by default). Here it is off
+(`AIMEM_PROCEDURES=0`). With about ten trades per instance a month, whether
+one made money is mostly noise, and a stored sequence of the winners is a
+playbook chosen by survivorship: a strategy written by code and handed back
+to the trader as its own experience.
 
-Step 4(f) demanded a pre-entry history check for weeks: call
-`transactions_read`, paste the rows, call `recall`, paste that too. Measured
-over 40 cycles: **24 `place_*` calls, ONE `transactions_read`.** The obligation
-did not bind, and the cost was churn — NVDA four buys and two sells inside seven
-days, 51 of 78 fills collapsed into one complex.
+## The rules it keeps
 
-A fact the agent has to go and fetch is a fact it can skip. A fact that arrives
-in the result of a call it is already making cannot be.
+The owner's own dated rulings: facts only (aimemory's design), paper and live
+invisible (2026-10-28), nothing seeded (2026-11-28), the traders' own notes
+left alone. No MCP recall tool is registered: the trader would have to
+choose to look (the failure ccmemory shows), and aimemory's MCP server has
+write tools that would store the trader's own text.
 
-**`attach()`** hangs the record off a placed order's result. That was 1.58.0,
-and it has a limit stated in the module: it runs *after* the order is away, so
-it informs the NEXT decision in that name and cannot inform the one being made.
+## Proving it
 
-**`attach_to_bars()`** is the pre-decision half. Bars are the call that is made
-first — 4(a) pulls them for every holding and the TAKEN rule for every new name,
-which is exactly the set the prose covered. It carries `fills`,
-`settled_all_time`, `past_verdicts` (how past decisions there ended) and
-`lessons` (what the agent concluded, with supports/contradicts counts, so a
-contradicted lesson can be weighed instead of believed). Conclusions are capped
-at 3 each; `recall(symbol)` remains the full read.
+- `tests/memory_offline.py`: the writer over snapshots of each instance's
+  `broker.db` and `control.db` into a real store: one memory per fill, a
+  closed trade and an outcome per round trip, a restart writes nothing, no
+  trader-written tag or reason and no paper/demo/live word in any text, a
+  block for a traded contract, the labeller's span read from the instance's
+  own newest transcript.
+- `tests/memory_service_probe.py`: `aitrader-memory` and the hook end to end
+  in a temporary home with the real embedder: a `bars` PostToolUse brings
+  that contract's memories, `begin` is not kept, an owner line is kept
+  verbatim as the user's, a read naming no instrument brings nothing, the
+  block waits to be labelled, and with the service down the hook is silent.
 
-**Every requested symbol always gets an entry, carrying an explicit `status`:**
-`traded`, `first-trade`, or `unavailable` with the reason. This is not
-decoration. If a never-traded name produced nothing *and* a broken lookup also
-produced nothing, a pipeline regression that silently stops populating the field
-would be indistinguishable from a genuinely fresh symbol — permanent,
-undetectable history-blindness, which is the precise failure the check exists to
-prevent. `first-trade` is a claim; silence is not.
+## Open
 
-It decides nothing. There is no threshold, no score, and nothing that can refuse
-or resize an order. Buying back above your own exit is sometimes exactly right;
-this only makes sure the agent knows that it is.
-
-**Known gap.** The record is keyed by SYMBOL. The churn it was built for was 51
-of 78 fills *in one complex* — so an agent rotating between related names still
-sees a clean record on each. Keying by underlying/complex is the obvious next
-step and is not done.
+- **aimemory findings** (written down, not patched there): its service routes
+  have no `remember`, `reply` or `feedback`, so an app that keeps the store
+  in a service of its own, as this one must for hooks, writes that service
+  itself; and an outcome cannot be credited to requests made before their
+  episode existed, which is why the episode numbering above gives a flat
+  instrument's blocks the next trade's id in advance.
+- **The control plane passes IBKR's "competing live session" to the trader**
+  verbatim in its reports; memory neutralizes it, the plane does not yet.

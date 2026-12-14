@@ -1,0 +1,187 @@
+#!/bin/bash
+# The trader's process inside the aitrader image: Claude Code as an interactive
+# TUI under ccloop, in the run dir. The image's CMD for the agent service runs
+# this inside tmux, so the TUI has a terminal (an interactive session bills the
+# Claude subscription; headless `claude -p` bills the API) and can be attached:
+#
+#   docker exec -it aitrader tmux attach -t aitrader      (detach: Ctrl-B d)
+#
+# Resumes the newest ccloop run started with this script's criteria; otherwise
+# starts a new one. Runs started any other way in the same dir are left alone.
+#
+#   AITRADER_RUN_DIR   the working dir: the mounted home   /home/aitrader
+#
+# Before ccloop, every start:
+#   - ccenv's installer (/opt/ccenv/install.sh, from the image) runs into the
+#     home, so the trader's ccmemory, ccusage, agents and hooks always match
+#     the image. A failed install is logged and the trader starts anyway on
+#     the home's previous install: a refresh never stops trading.
+#   - the broker MCP server is registered at user scope in ~/.claude.json if
+#     it is not already (old `ibkr` and `scheduler` registrations are removed:
+#     their servers are not in the image any more; broker-mcp has the
+#     scheduler's tools). The control plane's MCP server is registered when
+#     broker.toml has a [control] table, and removed when it has none.
+#   - the trader's global ~/.claude/CLAUDE.md, which ccenv's installer writes,
+#     is listed in claudeMdExcludes in ~/.claude/settings.json. Those are the
+#     owner's rules for coding sessions; the trader's instructions are its
+#     system prompt alone. --system-prompt-file does not stop CLAUDE.md files
+#     loading, so without the exclude every session would carry them.
+#
+# Every session: --model=opus, --effort=high, --cutoff=0 (no early relay; a
+# session runs until its context window fills).
+#
+# The model is named, not left to `default`. `default` is whatever Claude Code
+# takes as the account's default, and that moved under it: on Claude Code
+# 2.1.332 (2026-11-27) a first session started with --model=default came up on
+# Fable 5.2, where an image three days older started on Opus 5.5 from the same
+# flag. A --model flag also outranks the model `/model` saves, so a choice made
+# in the session would not have been sure to survive the next relay.
+
+set -u
+
+RUN_DIR="${AITRADER_RUN_DIR:-/home/aitrader}"
+PROMPT_FILE="$RUN_DIR/system-prompt.md"
+CRITERIA="You trade this account for as long as it exists. This criterion is never met."
+TASK="Begin."
+
+cd "$RUN_DIR" || { echo "agent-run: no run dir at $RUN_DIR"; exit 1; }
+[ -f "$PROMPT_FILE" ] || { echo "agent-run: no system prompt at $PROMPT_FILE"; exit 1; }
+
+INSTALL_LOG="$HOME/.cache/ccenv/install.log"
+mkdir -p "$(dirname "$INSTALL_LOG")"
+echo "agent-run: installing ccenv into $HOME (log: $INSTALL_LOG)"
+if bash /opt/ccenv/install.sh >"$INSTALL_LOG" 2>&1; then
+    echo "agent-run: ccenv install ok"
+else
+    echo "agent-run: ccenv install FAILED (exit $?), starting on the previous install; see $INSTALL_LOG"
+fi
+
+for old in ibkr scheduler; do
+    if claude mcp get "$old" >/dev/null 2>&1; then
+        claude mcp remove -s user "$old" >/dev/null 2>&1 \
+            && echo "agent-run: removed the old $old MCP registration" \
+            || echo "agent-run: could not remove the old $old MCP registration"
+    fi
+done
+if ! claude mcp get broker >/dev/null 2>&1; then
+    claude mcp add -s user broker /usr/local/bin/broker-mcp >/dev/null 2>&1 \
+        && echo "agent-run: registered MCP broker" \
+        || echo "agent-run: could not register MCP broker"
+fi
+# The control plane's tools, only where this instance runs one: a [control]
+# table in broker.toml. Taken away again when the table is: tools whose
+# service is not running would answer every call with an error.
+if python3 -c "import sys; from aitrader.control import config; sys.exit(0 if config.load()['control'] else 1)" \
+        2>/dev/null; then
+    if ! claude mcp get control >/dev/null 2>&1; then
+        claude mcp add -s user control /usr/local/bin/control-mcp >/dev/null 2>&1 \
+            && echo "agent-run: registered MCP control" \
+            || echo "agent-run: could not register MCP control"
+    fi
+elif claude mcp get control >/dev/null 2>&1; then
+    claude mcp remove -s user control >/dev/null 2>&1 \
+        && echo "agent-run: removed the MCP control registration (no [control] in broker.toml)" \
+        || echo "agent-run: could not remove the MCP control registration"
+fi
+
+# Nobody is at the terminal to answer Claude Code's first-run screens, and two of
+# them would stop every session, relays included:
+#   - onboarding: with hasCompletedOnboarding unset it starts a new browser
+#     login even though ~/.claude/.credentials.json is valid;
+#   - folder trust: accepting it for the home directory is not saved, so it
+#     comes back on every start, although a flag already set is honored.
+# Both flags are set here, before claude runs, so nothing races the write. The
+# CLAUDE.md exclude is written in the same pass (after ccenv's install, which
+# rewrites settings.json), so it is in place for every session.
+python3 - "$RUN_DIR" <<'EOF' || echo "agent-run: could not set onboarding/trust/CLAUDE.md exclude"
+import json, os, sys
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+
+def save(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+path = os.path.expanduser("~/.claude.json")
+data = load(path)
+project = data.setdefault("projects", {}).setdefault(sys.argv[1], {})
+if data.get("hasCompletedOnboarding") is not True or project.get("hasTrustDialogAccepted") is not True:
+    data["hasCompletedOnboarding"] = True
+    project["hasTrustDialogAccepted"] = True
+    save(path, data)
+    print("agent-run: set onboarding complete and trust for " + sys.argv[1])
+
+path = os.path.expanduser("~/.claude/settings.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+data = load(path)
+global_md = os.path.expanduser("~/.claude/CLAUDE.md")
+excludes = data.get("claudeMdExcludes") or []
+if global_md not in excludes:
+    data["claudeMdExcludes"] = excludes + [global_md]
+    save(path, data)
+    print("agent-run: excluded " + global_md)
+
+# The memory hooks (aitrader docs/memory.md), only where this instance keeps a
+# memory: a [memory] table in broker.toml. Rewritten on every start (ccenv's
+# install rewrites settings.json first), and taken away when the table is.
+from aitrader.memory import config as memory_config
+from aitrader.memory.hook import MATCHER
+HOOK = "/usr/local/bin/aitrader-memory-hook"
+hooks = data.setdefault("hooks", {})
+before = json.dumps(hooks, sort_keys=True)
+for event in ("PostToolUse", "UserPromptSubmit"):
+    kept = [h for h in hooks.get(event) or []
+            if not any(HOOK in str(c.get("command")) for c in h.get("hooks") or [])]
+    if memory_config.load()["memory"] is not None:
+        entry = {"hooks": [{"type": "command", "command": HOOK, "timeout": 10}]}
+        if event == "PostToolUse":
+            entry = {"matcher": MATCHER, **entry}
+        kept.append(entry)
+    if kept:
+        hooks[event] = kept
+    else:
+        hooks.pop(event, None)
+if json.dumps(hooks, sort_keys=True) != before:
+    save(path, data)
+    print("agent-run: memory hooks " + ("registered" if memory_config.load()["memory"] else "removed"))
+EOF
+
+# Replace Claude Code's default system prompt with the trader's. ccloop splits
+# this on whitespace, so the path may not contain spaces.
+export CCLOOP_CLAUDE_EXTRA_ARGS="--system-prompt-file $PROMPT_FILE"
+# The delegate hook nudges a session to hand shell chains to subagents.
+export CCLOOP_DELEGATE=off
+# Claude Code moves any MCP call that runs past 2 minutes into a background
+# task and hands control back to the model. A broker wait_* call blocking IS
+# the trader's sleep, so a backgrounded wait means the trader stops sleeping
+# after 2 minutes. 0 turns the auto-backgrounding off. The waits' 60 s progress
+# pings do not prevent it; they only keep the 30-minute idle abort away.
+export CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0
+FLAGS=(--model=opus --effort=high --cutoff=0)
+
+run=""
+for dir in $(ls -1dt .ccloop/runs/*/ 2>/dev/null); do
+    if [ -f "$dir/criteria.md" ] && [ -f "$dir/resume.md" ] \
+            && [ "$(cat "$dir/criteria.md")" = "$CRITERIA" ]; then
+        run=$(basename "$dir")
+        break
+    fi
+done
+
+if [ -n "$run" ]; then
+    echo "agent-run: resuming ccloop run $run"
+    exec ccloop "${FLAGS[@]}" --resume-run "$run"
+fi
+echo "agent-run: starting a new ccloop run"
+exec ccloop "${FLAGS[@]}" "$CRITERIA" "$TASK"

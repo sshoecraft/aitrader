@@ -13,19 +13,36 @@ Design constraints (see CLAUDE.md, and the operator's brief):
 """
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
-# Caddy's admin API (the portd plugin lives under /portd/*). Localhost only.
+# Caddy's admin API (the portd plugin lives under /portd/*), when settings.toml
+# cannot be read. On the host it is loopback; a container names the host's
+# address in settings.toml `portd_admin`.
 PORTD_ADMIN = "http://127.0.0.1:2019"
 # Quick — a portd probe must not stall a systemd service start.
 TIMEOUT = 1.0
 
 
+def admin_url():
+    """settings.toml `portd_admin`, else the loopback default."""
+    try:
+        from aitrader.config import settings
+        return settings().portd_admin or PORTD_ADMIN
+    except Exception:
+        return PORTD_ADMIN
+
+
 def _request(method, path, payload=None, timeout=TIMEOUT):
     data = json.dumps(payload).encode() if payload is not None else None
+    admin = admin_url()
+    # Caddy's admin API refuses (403) a request whose Host is not its own
+    # listen address (`admin localhost:2019`) — which a request from a
+    # container to the host's name is not.
+    host = f"localhost:{urllib.parse.urlsplit(admin).port or 2019}"
     req = urllib.request.Request(
-        PORTD_ADMIN + path, data=data, method=method,
-        headers={"Content-Type": "application/json"},
+        admin + path, data=data, method=method,
+        headers={"Content-Type": "application/json", "Host": host},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = resp.read()

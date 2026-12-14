@@ -1,0 +1,11 @@
+#!/bin/sh
+# The aitrader-ui service's start. The home is the host's ~/aitrader, mounted
+# over /home/aitrader in every service, so a build cannot put anything in it:
+# the image keeps the dashboard's launcher, static server and built UI in
+# /opt/aitrader, and each start copies them to ~/.local, where they look.
+# Then the launcher.
+set -e
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/aitrader/ui"
+cp -p /opt/aitrader/bin/aitrader-ui /opt/aitrader/bin/trader_ui "$HOME/.local/bin/"
+rsync -a --delete /opt/aitrader/ui/ "$HOME/.local/share/aitrader/ui/"
+exec python3 "$HOME/.local/bin/aitrader-ui" "$@"

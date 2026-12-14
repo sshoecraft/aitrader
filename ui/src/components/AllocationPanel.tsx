@@ -87,9 +87,14 @@ interface DonutProps {
   slices: Slice[];
   total: number;
   totalLabel: string;
+  // How a slice value and the total are printed; dollars unless the donut is
+  // of something else (heat is a fraction of equity).
+  format?: (v: number) => string;
 }
 
-function Donut({ title, subtitle, subtitleClass, slices, total, totalLabel }: DonutProps) {
+const asMoney = (v: number) => `$${formatMoney(v)}`;
+
+function Donut({ title, subtitle, subtitleClass, slices, total, totalLabel, format = asMoney }: DonutProps) {
   const [hover, setHover] = useState<string | null>(null);
   const size = 200;
   const cx = size / 2;
@@ -116,9 +121,7 @@ function Donut({ title, subtitle, subtitleClass, slices, total, totalLabel }: Do
   const centerPrimary = hoveredArc
     ? hoveredArc.slice.label
     : totalLabel;
-  const centerValue = hoveredArc
-    ? `$${formatMoney(hoveredArc.slice.value)}`
-    : `$${formatMoney(total)}`;
+  const centerValue = format(hoveredArc ? hoveredArc.slice.value : total);
   const centerPct = hoveredArc && total > 0
     ? formatPct(hoveredArc.slice.value / total, 1)
     : null;
@@ -203,7 +206,7 @@ function Donut({ title, subtitle, subtitleClass, slices, total, totalLabel }: Do
                 >
                   <span className="swatch" style={{ background: s.color }} />
                   <span className="label">{s.label}</span>
-                  <span className="value">${formatMoney(s.value)}</span>
+                  <span className="value">{format(s.value)}</span>
                   <span className="pct">{formatPct(pct)}</span>
                 </li>
               );
@@ -225,9 +228,14 @@ export function useAllocationPanels(positions: Position[], account: AccountInfo 
     const buyingPower = account?.buying_power ?? 0;
     const settledCash = account?.settled_cash ?? cash;
     const unsettledCash = account?.unsettled_cash ?? 0;
-    const valid = positions.filter(p => p.market_value > 0);
+    // Every position held, long or short. A short's market value is negative,
+    // so each one is sized by the exposure it carries, |market value|;
+    // filtering on market_value > 0 used to drop every short from every chart.
+    const valid = positions.filter(p => p.market_value !== 0);
+    const exposure = (p: Position) => Math.abs(p.market_value);
+    const named = (p: Position) => (p.market_value < 0 ? `${p.symbol} · short` : p.symbol);
 
-    const invested = valid.reduce((s, p) => s + p.market_value, 0);
+    const invested = valid.reduce((s, p) => s + exposure(p), 0);
     // Negative cash means the account is on margin: holdings are partly
     // funded by borrowed money. Free cash funds nothing extra in that case.
     const onMargin = cash < 0;
@@ -235,12 +243,12 @@ export function useAllocationPanels(positions: Position[], account: AccountInfo 
     const freeCash = Math.max(0, cash);
     const total = invested + freeCash;
 
-    const sortedBySize = [...valid].sort((a, b) => b.market_value - a.market_value);
+    const sortedBySize = [...valid].sort((a, b) => exposure(b) - exposure(a));
 
     const bySymbol: Slice[] = sortedBySize.map((p, i) => ({
       key: p.symbol,
-      label: p.symbol,
-      value: p.market_value,
+      label: named(p),
+      value: exposure(p),
       color: PALETTE[i % PALETTE.length],
     }));
 
@@ -249,7 +257,7 @@ export function useAllocationPanels(positions: Position[], account: AccountInfo 
     for (const p of valid) {
       const sec = p.sector ?? 'Unclassified';
       if (!sectorBuckets[sec]) sectorBuckets[sec] = { value: 0, tickers: [] };
-      sectorBuckets[sec].value += p.market_value;
+      sectorBuckets[sec].value += exposure(p);
       sectorBuckets[sec].tickers.push(p.symbol);
     }
     const sectorKeys = Object.keys(sectorBuckets).sort(
@@ -267,7 +275,7 @@ export function useAllocationPanels(positions: Position[], account: AccountInfo 
     for (const p of valid) {
       const cls = p.asset_class || 'unknown';
       if (!classBuckets[cls]) classBuckets[cls] = { value: 0, tickers: [] };
-      classBuckets[cls].value += p.market_value;
+      classBuckets[cls].value += exposure(p);
       classBuckets[cls].tickers.push(p.symbol);
     }
     const CLASS_LABELS: Record<string, string> = {
@@ -315,7 +323,7 @@ export function useAllocationPanels(positions: Position[], account: AccountInfo 
     const heatTotal = heated.reduce((s, p) => s + p.heat, 0);
     const byHeat: Slice[] = heated.map((p, i) => ({
       key: p.symbol,
-      label: p.symbol,
+      label: named(p),
       value: p.heat,
       color: PALETTE[i % PALETTE.length],
     }));
@@ -457,6 +465,7 @@ export function useAllocationPanels(positions: Position[], account: AccountInfo 
           slices={data.byHeat}
           total={data.totals.heat}
           totalLabel="Total Heat"
+          format={v => formatPct(v, 2)}
         />
       </section>
     ),

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Environments &amp; Base URLs - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Environments &amp; Base URLs</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Environments &amp; Base URLs</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Environments & Base URLs
+
+This page is the single reference for **where to point your client**: the REST base URL, the WebSocket URL, and how live and simulated trading differ. The examples in the other guides use these values; where a guide writes `<host>` or `YOUR_HOST`, use the host from this page.
+
+## The two surfaces
+
+| Surface | URL | Used for |
+| --- | --- | --- |
+| REST | `https://api.ironbeamapi.com` | Login, orders, accounts, market data snapshots, indicators, option analytics |
+| WebSocket | `wss://api.ironbeamapi.com/stream` | Streaming: quotes, depth, trades, order updates, balances, positions, indicators, option analytics |
+
+The REST API tab gives its server URL as `https://api.ironbeamapi.com/v3` and writes its paths without the version: `https://api.ironbeamapi.com/v3` + `/account/balances` = `https://api.ironbeamapi.com/v3/account/balances`. The guides write the host and the full path, either `/v3/...` or the unversioned form (see **URL versioning** below). Both reach the same endpoint. Never combine a base that ends in `/v3` with a path that starts with `/v3`: `/v3/v3/...` returns 404.
+
+Both surfaces are one deployment sharing one login: the JWT you get from `POST /v3/auth/login` works on REST calls (as `Authorization: Bearer <jwt>`) and on the WebSocket (same header, or `?token=<jwt>` for browsers).
+
+**URL versioning:** the version prefix is mandatory on the login URL (`/v3/auth/login`). Every REST endpoint works with the prefix (`https://api.ironbeamapi.com/v3/account/balances`), which is the form the REST API tab shows. On requests that carry your token you may also leave it out — `/account/balances`, `/order/place`, `/market/indicator`, and so on — because the token carries the version. Keep the `/v3` on calls you make without a token, such as `/v3/reference/health`, `/v3/reference/versionInfo` and `/v3/guides`; without it they answer 401. `/v3/stream/spec` always needs its `/v3`. The WebSocket is the one exception the other way: its path is `/stream`, never `/v3/stream`. See [Getting Started](getting-started.md).
+
+**WebSocket path:** the WebSocket path is `/stream` on every deployment, with no `/v3` in it. `GET https://api.ironbeamapi.com/v3/stream/spec` (no login needed) returns a machine-readable description of every feed and reports the path as `wsPath`. Note the `/v3`: the unversioned `/stream/spec` is not served. Details in the [Streaming API guide](streaming-overview.md).
+
+## Live vs. simulated
+
+Live and simulated (demo) trading use the **same API**: the same endpoints, request and response fields, and streaming feeds. Code you build and test against a simulated account runs unchanged against a live one. The differences you will notice:
+
+- On a simulated deployment, orders are filled by a simulated exchange, not a real one.
+- Some endpoints work only on a simulated deployment and are refused on a live one: `PUT /risk/account`, and the **Simulated Accounts** endpoints (`/simulated/...`) that integrators use to create, fund, reset and expire simulated traders and accounts. On a live deployment `/simulated/addCash` and `/simulated/cashReport` answer 403, and the other `/simulated/...` endpoints answer 400 with the message `Invalid server`.
+
+Live and simulated trading run on **separate deployments**. Each deployment serves exactly one environment and has its own accounts and API keys:
+
+- Your broker issues your account and API key for either the live or the simulated environment. A key logs in only on the deployment for its environment.
+- Use the host named for that environment in your onboarding materials, for both REST and WebSocket.
+- To move from simulated to live, change your credentials **and** your host. No other code changes are needed.
+
+> **Deployment-specific hosts.** Some brokers and firms run dedicated deployments with their own hostnames. If your onboarding materials name a different host, use that host for both surfaces — everything else in these docs is unchanged. When in doubt, confirm the host with your account manager.
+
+## Quick sanity check
+
+Verify you can reach the deployment (no auth needed for the docs):
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://api.ironbeamapi.com/v3/docs
+# 200 → you're talking to the API
+```
+
+Then take the five-minute path in [Getting Started](getting-started.md): log in, hold the session, and make your first authenticated call.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

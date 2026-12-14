@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Render a Claude Code session transcript (.jsonl) as readable text.
+
+Usage: session-transcript <session.jsonl> [--result-chars N] [--input-chars N]
+
+Prints every user message, assistant text block, tool call and tool result
+in order. Tool results and tool inputs are cut at the given lengths (default
+2000 / 4000) so a multi-megabyte session renders to something a reader can
+actually get through; user and assistant text are never cut.
+"""
+import argparse
+import json
+import sys
+
+
+def clip(text, limit):
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return text[:limit] + f"\n... [{len(text) - limit} more chars]"
+
+
+def block_text(content):
+    if isinstance(content, str):
+        return content
+    parts = []
+    for item in content or []:
+        if isinstance(item, dict):
+            if item.get("type") == "text":
+                parts.append(item.get("text", ""))
+            elif item.get("type") == "image":
+                parts.append("[image]")
+            else:
+                parts.append(json.dumps(item)[:200])
+        else:
+            parts.append(str(item))
+    return "\n".join(parts)
+
+
+def render(path, result_chars, input_chars, out):
+    with open(path, encoding="utf-8") as handle:
+        for lineno, line in enumerate(handle, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                out.write(f"[line {lineno}: unparseable]\n")
+                continue
+            kind = entry.get("type")
+            stamp = entry.get("timestamp", "")
+            if kind == "summary":
+                out.write(f"\n=== SUMMARY: {entry.get('summary', '')}\n")
+                continue
+            if kind == "attachment":
+                # A message typed while the model was mid-turn is not a user
+                # record: it arrives as a queued_command attachment.
+                attachment = entry.get("attachment") or {}
+                if attachment.get("type") == "queued_command":
+                    prompt = attachment.get("prompt")
+                    text = prompt if isinstance(prompt, str) else block_text(prompt)
+                    out.write(f"\n### USER (queued mid-turn) {stamp}\n{text}\n")
+                continue
+            if kind not in ("user", "assistant"):
+                continue
+            message = entry.get("message") or {}
+            content = message.get("content")
+            sidechain = " (sidechain)" if entry.get("isSidechain") else ""
+            if isinstance(content, str):
+                label = "USER" if kind == "user" else "ASSISTANT"
+                out.write(f"\n### {label}{sidechain} {stamp}\n{content}\n")
+                continue
+            for item in content or []:
+                if not isinstance(item, dict):
+                    continue
+                itype = item.get("type")
+                if itype == "text":
+                    label = "USER" if kind == "user" else "ASSISTANT"
+                    out.write(f"\n### {label}{sidechain} {stamp}\n{item.get('text', '')}\n")
+                elif itype == "thinking":
+                    continue
+                elif itype == "tool_use":
+                    args = json.dumps(item.get("input", {}), ensure_ascii=False)
+                    out.write(f"\n>>> TOOL {item.get('name')}{sidechain}: {clip(args, input_chars)}\n")
+                elif itype == "tool_result":
+                    text = block_text(item.get("content"))
+                    err = " ERROR" if item.get("is_error") else ""
+                    out.write(f"<<< RESULT{err}: {clip(text, result_chars)}\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("path")
+    parser.add_argument("--result-chars", type=int, default=2000)
+    parser.add_argument("--input-chars", type=int, default=4000)
+    args = parser.parse_args()
+    render(args.path, args.result_chars, args.input_chars, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

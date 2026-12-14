@@ -1,13 +1,10 @@
 import { useState } from 'react';
 import type { Order } from '../types';
+import { formatPrice } from '../format';
 
 interface OrdersTableProps {
   orders: Order[];
   onCancel: (orderId: string) => Promise<void>;
-}
-
-function formatPrice(value: number): string {
-  return value.toFixed(2);
 }
 
 function formatQty(qty: number): string {
@@ -58,6 +55,7 @@ export default function OrdersTable({ orders, onCancel }: OrdersTableProps) {
                 <th className="col-qty">Qty</th>
                 <th className="col-number">Stop</th>
                 <th className="col-number">Limit</th>
+                <th className="col-qty">Status</th>
                 <th className="col-action">Action</th>
               </tr>
             </thead>
@@ -74,6 +72,7 @@ export default function OrdersTable({ orders, onCancel }: OrdersTableProps) {
                     <td className="col-qty mono">{formatQty(o.qty)}</td>
                     <td className="mono">{hasStop ? formatPrice(o.stop_price) : ''}</td>
                     <td className="mono">{hasLimit ? formatPrice(o.limit_price) : ''}</td>
+                    <td className="col-qty mono">{o.status}</td>
                     <td className="col-action">
                       {isCancelling ? (
                         <span className="selling-text">Cancelling…</span>
@@ -96,7 +95,7 @@ export default function OrdersTable({ orders, onCancel }: OrdersTableProps) {
                 gap below Open Orders matches the gap above it. */}
             <tfoot>
               <tr className="totals-row">
-                <td colSpan={6}>&nbsp;</td>
+                <td colSpan={7}>&nbsp;</td>
               </tr>
             </tfoot>
           </table>

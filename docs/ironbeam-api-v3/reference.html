@@ -1,0 +1,1093 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Ironbeam API v3 Docs</title>
+
+  <style>
+    :root {
+      --bg: #0b1220;
+      --bg2: #111a2e;
+      --border: rgba(255,255,255,.12);
+      --text: rgba(255,255,255,.92);
+      --muted: rgba(255,255,255,.62);
+      --accent: #6BA539;
+      --accent-soft: rgba(107,165,57,.20);
+      --accent-dark: #5a8a30;
+    }
+
+    body {
+      margin: 0;
+      background: #f3f4f6;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    /* ---------------- Topbar ----------------
+       Fixed-positioned so it stays visible regardless of:
+         (a) Scalar's auto-scroll to a #tag/... URL anchor on load,
+         (b) Scalar applying 'overflow: hidden' to body (which would break sticky).
+       Body gets a 60px top padding so #scalarWrap (and the streaming/guides
+       iframes) don't slide under the topbar. The 'scroll-padding-top' on 'html'
+       leaves headroom when navigating to anchors so the target heading isn't
+       hidden under this bar. */
+    html { scroll-padding-top: 60px; }
+    body { padding-top: 60px; }
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      /* High z-index: Scalar's internal sidebar/header components use values in
+         the 1000-10000 range. Anything ≥ 100000 keeps our topbar reliably on
+         top of every Scalar (or ReDoc/Swagger, if revived) fixed element. */
+      z-index: 100000;
+      display: flex;
+      align-items: stretch;
+      background: linear-gradient(180deg, var(--bg), var(--bg2));
+      color: var(--text);
+      border-bottom: 1px solid rgba(0,0,0,.25);
+      min-height: 60px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 22px;
+      border-right: 1px solid rgba(255,255,255,.06);
+      flex: 0 0 auto;
+    }
+    .dot {
+      width: 10px; height: 10px; border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px rgba(107,165,57,.20);
+    }
+    .brandText { line-height: 1.2; }
+    .brandTitle { font-weight: 700; letter-spacing: .2px; font-size: 15px; }
+    .brandSub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    /* ---------------- Tabs ---------------- */
+    .tabNav { display: flex; align-items: stretch; flex: 1 1 auto; }
+    .tab {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 24px;
+      background: transparent;
+      border: 0;
+      border-bottom: 3px solid transparent;
+      color: rgba(255,255,255,.62);
+      font: 500 14px/1 inherit;
+      letter-spacing: .15px;
+      cursor: pointer;
+      transition: color .12s ease, border-color .12s ease, background .12s ease;
+    }
+    .tab:hover { color: #ffffff; background: rgba(255,255,255,.04); }
+    .tab.active {
+      color: #ffffff;
+      border-bottom-color: var(--accent);
+    }
+    .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+    /* ---------------- Token tray (visually distinct from tabs) ---------------- */
+    .topbarRight {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px 8px 8px;
+      flex: 0 0 auto;
+    }
+    .tokenTray {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      background: rgba(0,0,0,.30);
+      border: 1px solid rgba(255,255,255,.08);
+      border-radius: 8px;
+    }
+    .tokenLabel {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: .8px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .tokenInput {
+      width: min(32vw, 340px);
+      min-width: 200px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,.16);
+      background: rgba(0,0,0,.35);
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+    .tokenInput::placeholder { color: rgba(255,255,255,.40); }
+    .tokenInput:focus { border-color: var(--accent); }
+
+    .toolBtn {
+      background: rgba(255,255,255,.06);
+      border: 1px solid rgba(255,255,255,.14);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background .12s ease, border-color .12s ease;
+    }
+    .toolBtn:hover { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.22); }
+    .toolBtn.primary {
+      background: var(--accent-soft);
+      border-color: rgba(107,165,57,.55);
+      color: #ffffff;
+    }
+    .toolBtn.primary:hover { background: rgba(107,165,57,.32); }
+    .tokenStatus {
+      font-size: 11px;
+      color: rgba(255,255,255,.70);
+      white-space: nowrap;
+    }
+
+    /* ---------------- Content wraps ---------------- */
+    .content { background: #ffffff; }
+    #restWrap, #redocWrap, #swaggerWrap, #scalarWrap { display: none; }
+    /* ReDoc is the default REST renderer — body.uiRedoc shows it. */
+    body.uiRedoc #restWrap { display: block; }
+    body.uiRedoc #redocWrap { display: block; min-height: calc(100vh - 60px); }
+    /* Swagger UI is the fallback (?ui=swagger). */
+    body.uiSwagger #restWrap { display: block; }
+    body.uiSwagger #swaggerWrap { display: block; }
+    /* Scalar is the experimental third option (?ui=scalar) — sidebar + Try-It. */
+    body.uiScalar #restWrap { display: block; }
+    body.uiScalar #scalarWrap { display: block; min-height: calc(100vh - 60px); }
+    /* When Streaming or Guides tab is active, hide all REST renderers. */
+    body.viewStreaming #restWrap, body.viewStreaming #redocWrap, body.viewStreaming #swaggerWrap, body.viewStreaming #scalarWrap { display: none !important; }
+    body.viewGuides #restWrap, body.viewGuides #redocWrap, body.viewGuides #swaggerWrap, body.viewGuides #scalarWrap { display: none !important; }
+    body.viewStreaming #streamingWrap { display: block; }
+    body.viewGuides #guidesWrap { display: block; }
+
+    #streamingWrap, #guidesWrap { display: none; }
+    .iframeWrap {
+      height: calc(100vh - 60px);
+      background: #ffffff;
+    }
+    .iframeWrap iframe {
+      width: 100%; height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    /* ---------------- Scalar "Ask AI Agent" hide ----------------
+     * "Ask AI Agent" is a <form> (not a button) with a hardcoded child label;
+     * none of Scalar's documented config flags actually disable it. The class
+     * names below were captured by DOM-inspecting the live page. Killing the
+     * outer form removes the whole feature (input + label + submit) in one
+     * rule. The Vue-scoped '[data-v-78f5377c]' selector on Scalar's own CSS
+     * has higher specificity than a plain class selector, so we need
+     * !important to win. */
+    form.agent-button-container,
+    .ask-agent-scalar-input-label,
+    .ask-agent-scalar-input,
+    .ask-agent-scalar-send {
+      display: none !important;
+    }
+
+    /* ---------------- Swagger UI overrides (used in fallback mode) ---------------- */
+    #swagger-ui { background: #ffffff; }
+    .swagger-ui .topbar { display: none !important; }
+    .swagger-ui .info .title small { display: none !important; }
+    .swagger-ui .info .base-url { display: none !important; }
+    .swagger-ui a { color: var(--accent-dark); }
+    .swagger-ui a:hover { color: var(--accent); }
+    .swagger-ui .btn.authorize { color: #fff; background: var(--accent); border-color: var(--accent); }
+    .swagger-ui .btn.authorize:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
+    .swagger-ui .btn.authorize svg { fill: #fff; }
+    .swagger-ui .opblock-tag { font-weight: 600; }
+
+    /* ---------------- Mode-specific topbar tweaks ---------------- */
+    /* Bearer token tray is only useful in Swagger mode (ReDoc is read-only;
+       Scalar manages auth in its own Try-It panel). */
+    body.uiRedoc .tokenTray, body.uiScalar .tokenTray { display: none; }
+    /* Run-in-Postman is redundant when the renderer has Try-It (Scalar). */
+    body.uiScalar #postmanBtn { display: none; }
+    /* Back-to-ReDoc link: hidden globally because ReDoc itself is currently
+       not enabled (see VALID_MODES in <script> below). The element is left in
+       the DOM so reviving ReDoc is a one-line CSS change — replace the
+       unconditional rule below with the original
+       'body.uiRedoc .modeBackToRedoc { display: none; }'. */
+    .modeBackToRedoc { display: none; }
+
+    /* ---------------- Postman import modal ---------------- */
+    .modalOverlay {
+      position: fixed; inset: 0;
+      background: rgba(15, 23, 42, .55);
+      display: flex; align-items: center; justify-content: center;
+      z-index: 1000;
+    }
+    .modalOverlay[hidden] { display: none; }
+    .modalCard {
+      background: #ffffff; color: #1f2937;
+      border-radius: 12px;
+      padding: 24px 28px 20px;
+      max-width: 560px; width: 90vw;
+      box-shadow: 0 25px 50px rgba(0, 0, 0, .35);
+      position: relative;
+    }
+    .modalClose {
+      position: absolute; top: 6px; right: 12px;
+      background: transparent; border: 0;
+      font-size: 26px; line-height: 1;
+      cursor: pointer; color: #94a3b8;
+    }
+    .modalClose:hover { color: #475569; }
+    .modalCard h3 { margin: 0 0 12px; font-size: 18px; }
+    .modalCard p { margin: 12px 0; }
+    .modalCard ol { padding-left: 20px; margin: 8px 0; }
+    .modalCard ol li { margin: 12px 0; }
+    .modalCard a { color: var(--accent-dark); text-decoration: none; }
+    .modalCard a:hover { color: var(--accent); text-decoration: underline; }
+    .modalCard .toolBtn.primary {
+      background: var(--accent); color: #ffffff; border-color: var(--accent);
+    }
+    .modalCard .toolBtn.primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
+    .urlRow {
+      display: flex; align-items: center; gap: 8px;
+      margin-top: 6px;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .urlRow code {
+      flex: 1;
+      font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, "Courier New", monospace;
+      overflow-x: auto; white-space: nowrap;
+      background: transparent;
+    }
+    .modalMuted {
+      font-size: 12.5px;
+      color: #64748b;
+    }
+
+    /* ---------------- Footer ---------------- */
+    .footerLine {
+      padding: 10px 16px;
+      font-size: 12px;
+      color: #6b7280;
+      border-top: 1px solid #e5e7eb;
+      background: #ffffff;
+    }
+    /* The Streaming and Guides frames already fill the window; the footer below them gave
+       the page a second scrollbar and put the OpenAPI line under the guides. */
+    body.viewStreaming .footerLine, body.viewGuides .footerLine { display: none; }
+  </style>
+</head>
+<body>
+
+  <div class="topbar">
+    <div class="brand">
+      <div class="dot"></div>
+      <div class="brandText">
+        <div class="brandTitle">Ironbeam API v3</div>
+        <div class="brandSub">OpenAPI-driven docs</div>
+      </div>
+    </div>
+
+    <nav class="tabNav" role="tablist" aria-label="Documentation sections">
+      <button id="viewRestBtn" class="tab active" type="button" role="tab" aria-selected="true">REST API</button>
+      <button id="viewStreamingBtn" class="tab" type="button" role="tab" aria-selected="false">Streaming API</button>
+      <button id="viewGuidesBtn" class="tab" type="button" role="tab" aria-selected="false">Guides</button>
+    </nav>
+
+    <div class="topbarRight">
+      <div class="tokenTray" title="Bearer token used for Swagger UI Try-It-Out. Auto-saves in your browser.">
+        <span class="tokenLabel">Bearer token</span>
+        <input id="bearerInput" class="tokenInput" type="password"
+               placeholder="Paste a JWT, or sign in via POST /v3/auth/login" />
+        <button id="setTokenBtn" class="toolBtn primary" type="button">Set</button>
+        <button id="clearTokenBtn" class="toolBtn" type="button">Clear</button>
+        <span id="tokenStatus" class="tokenStatus"></span>
+      </div>
+      <button id="postmanBtn" class="toolBtn primary" type="button" title="Import the OpenAPI spec into Postman">Run in Postman</button>
+      <!-- Dead-code chrome from the multi-renderer era. ReDoc and Swagger UI are
+           currently disabled (see VALID_MODES in <script> below). The Postman
+           button is hidden in Scalar mode by CSS — re-show it by removing the
+           'body.uiScalar #postmanBtn { display: none; }' rule. The ← ReDoc link
+           only appears in Swagger mode, which is unreachable. Leaving both in
+           place so reviving a renderer is a one-line CSS / VALID_MODES change. -->
+      <a class="toolBtn modeBackToRedoc" href="?ui=redoc" title="Back to the default ReDoc view">← ReDoc</a>
+      <a class="toolBtn" href="/v3/openapi.json" download title="Download the raw OpenAPI JSON">Download spec</a>
+    </div>
+  </div>
+
+  <!-- Postman import modal -->
+  <div id="postmanModal" class="modalOverlay" hidden aria-hidden="true">
+    <div class="modalCard" role="dialog" aria-labelledby="postmanModalTitle" aria-modal="true">
+      <button id="postmanModalClose" class="modalClose" type="button" aria-label="Close">×</button>
+      <h3 id="postmanModalTitle">Run in Postman</h3>
+      <p>Postman imports OpenAPI specs directly. Two clicks:</p>
+      <ol>
+        <li>
+          Copy the spec URL:
+          <div class="urlRow">
+            <code id="postmanSpecUrl"></code>
+            <button id="postmanCopyBtn" class="toolBtn primary" type="button">Copy</button>
+          </div>
+        </li>
+        <li>
+          In Postman, click <strong>Import</strong> → <strong>Link</strong>, paste the URL,
+          then <strong>Continue</strong>. Postman creates a collection with every
+          endpoint pre-configured.
+        </li>
+      </ol>
+      <p class="modalMuted">
+        Don't have Postman?
+        <a href="https://web.postman.co" target="_blank" rel="noopener noreferrer">Open Postman web</a>
+        or
+        <a href="https://www.postman.com/downloads/" target="_blank" rel="noopener noreferrer">download the desktop app</a>.
+      </p>
+    </div>
+  </div>
+
+  <div class="content">
+    <div id="restWrap">
+      <div id="redocWrap"></div>
+      <div id="swaggerWrap"><div id="swagger-ui"></div></div>
+      <div id="scalarWrap"></div>
+    </div>
+
+    <div id="streamingWrap" class="iframeWrap">
+      <iframe id="streamingFrame" data-src="/v3/stream?html=1" title="Streaming API"></iframe>
+    </div>
+
+    <div id="guidesWrap" class="iframeWrap">
+      <iframe id="guidesFrame" data-src="/v3/guides" title="Guides"></iframe>
+    </div>
+  </div>
+
+  <div class="footerLine">
+    Interactive documentation generated from the OpenAPI spec.
+  </div>
+
+  <script>
+    const openapiUrl = "/v3/openapi.json";
+    const TOKEN_STORAGE_KEY = "ironbeam.v3.bearerToken";
+
+    function loadToken() {
+      try { return window.localStorage.getItem(TOKEN_STORAGE_KEY) || ""; }
+      catch (e) { return ""; }
+    }
+
+    function saveToken(tok) {
+      try {
+        if (tok) window.localStorage.setItem(TOKEN_STORAGE_KEY, tok);
+        else window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      } catch (e) { }
+    }
+
+    function hasToken(tok) {
+      return !!(tok && String(tok).trim().length > 0);
+    }
+
+    function setStatus(msg) {
+      const el = document.getElementById("tokenStatus");
+      if (!el) return;
+      el.textContent = msg || "";
+    }
+
+    function mask(tok) {
+      const t = String(tok || "");
+      if (t.length <= 10) return "set";
+      return t.slice(0, 4) + "…" + t.slice(-4);
+    }
+
+    function initTokenUi() {
+      const input = document.getElementById("bearerInput");
+      const setBtn = document.getElementById("setTokenBtn");
+      const clearBtn = document.getElementById("clearTokenBtn");
+
+      const tok = loadToken();
+      if (input) input.value = tok;
+      setStatus(hasToken(tok) ? ("Token " + mask(tok)) : "No token");
+
+      if (setBtn) {
+        setBtn.onclick = () => {
+          const v = (input ? input.value : "").trim();
+          saveToken(v);
+          setStatus(hasToken(v) ? ("Token " + mask(v)) : "No token");
+        };
+      }
+
+      if (clearBtn) {
+        clearBtn.onclick = () => {
+          if (input) input.value = "";
+          saveToken("");
+          setStatus("No token");
+        };
+      }
+    }
+
+    const tagPriority = [
+      "Authentication",
+      "Orders",
+      "Market Data",
+      "Account",
+      "Search",
+      "Reference",
+      "Risk",
+      "Indicators",
+      "Simulated Accounts"
+    ];
+
+    const pri = new Map(tagPriority.map((t, i) => [String(t).trim().toLowerCase(), i]));
+
+    function tagName(x) {
+      if (typeof x === "string") return x;
+      if (x && typeof x === "object") return x.name || "";
+      return "";
+    }
+
+    function norm(s) {
+      return String(s || "").trim().toLowerCase();
+    }
+
+    function rootOf(tag) {
+      const raw = String(tag || "");
+      const root = raw.split("/")[0];
+      return root.trim().toLowerCase();
+    }
+
+    function priIndex(tag) {
+      const n = norm(tag);
+      if (pri.has(n)) return pri.get(n);
+      const r = rootOf(tag);
+      if (pri.has(r)) return pri.get(r);
+      return null;
+    }
+
+    function normalizeUrl(u) { return String(u || "").trim(); }
+
+    function stripQuery(u) {
+      const s = String(u || "");
+      const q = s.indexOf("?");
+      return q >= 0 ? s.substring(0, q) : s;
+    }
+
+    function isLoginUrl(u) {
+      const p = stripQuery(normalizeUrl(u));
+      // Match /v3/auth/login, /v4/auth/login, etc. — version is at the prefix.
+      return p.endsWith("/auth/login");
+    }
+
+    function headerGet(headers, name) {
+      if (!headers || !name) return null;
+      try {
+        if (typeof headers.get === "function") {
+          const v = headers.get(name);
+          if (v) return v;
+          const v2 = headers.get(String(name).toLowerCase());
+          if (v2) return v2;
+        }
+      } catch (e) { }
+      try {
+        const key = String(name);
+        return headers[key] || headers[key.toLowerCase()] || headers[key.toUpperCase()] || null;
+      } catch (e) { return null; }
+    }
+
+    function parseBearerFromAuthHeader(v) {
+      if (!v) return "";
+      const s = String(v).trim();
+      const lower = s.toLowerCase();
+      if (lower.startsWith("bearer ")) return s.substring(7).trim();
+      return "";
+    }
+
+    function tryParseJsonMaybe(raw) {
+      if (!raw || typeof raw !== "string") return null;
+      const t = raw.trim();
+      if (!t) return null;
+      try { return JSON.parse(t); } catch (e) { return null; }
+    }
+
+    function extractTokenFromJson(obj) {
+      if (!obj || typeof obj !== "object") return "";
+      const token = obj.token;
+      if (typeof token === "string" && token.trim()) return token.trim();
+
+      const candidates = [
+        obj.access_token,
+        obj.accessToken,
+        obj.bearerToken,
+        obj.bearer_token,
+        obj.jwt,
+        obj.id_token
+      ];
+      for (const c of candidates) {
+        if (typeof c === "string" && c.trim()) return c.trim();
+      }
+
+      for (const k of Object.keys(obj)) {
+        const v = obj[k];
+        if (v && typeof v === "object") {
+          const nested = extractTokenFromJson(v);
+          if (nested) return nested;
+        }
+      }
+      return "";
+    }
+
+    /* Renderer mode.
+     *
+     * Scalar is the only enabled renderer right now — it gives us a ReDoc-style
+     * sidebar plus inline Try-It in the same view. ReDoc and Swagger UI are kept
+     * as dead code below (containers, init functions, CDN URLs, CSS rules) so
+     * we can revive them quickly if Scalar disappoints. Their CDN files are loaded
+     * on demand by initRedoc / initSwagger, never on page load: every visit used to
+     * download all of them although none ran.
+     *
+     * To revive ReDoc / Swagger as user-selectable modes:
+     *   1. Add the names back to VALID_MODES (e.g. ["scalar","redoc","swagger"]).
+     *   2. Optionally change DEFAULT_MODE.
+     *   3. The ?ui=<mode> query param + localStorage persistence will start working
+     *      again automatically — the dispatch logic already calls initRedoc /
+     *      initSwagger when the resolved mode matches.
+     *
+     * The ?ui= param is still honored for forward-compatibility, but unknown values
+     * (including "redoc" and "swagger" while they're disabled) silently resolve to
+     * DEFAULT_MODE — users never see a broken page from a stale URL. */
+    const SCALAR_BUNDLE_URL = "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.74.0";
+    const REDOC_BUNDLE_URL = "https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js";
+    const SWAGGER_UI_CSS_URL = "https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css";
+    const SWAGGER_UI_BUNDLE_URL = "https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js";
+    const HIER_TAGS_PLUGIN_URL = "https://unpkg.com/swagger-ui-plugin-hierarchical-tags@1.0.4";
+
+    function loadScript(src, onload) {
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = onload;
+      document.body.appendChild(s);
+    }
+
+    const DEFAULT_MODE = "scalar";
+    const VALID_MODES = ["scalar"];
+
+    function getModeFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const v = params.get("ui");
+        if (VALID_MODES.indexOf(v) >= 0) return v;
+      } catch (e) {}
+      return null;
+    }
+    function getMode() {
+      const fromUrl = getModeFromUrl();
+      if (fromUrl) return fromUrl;
+      try {
+        const saved = window.localStorage.getItem("ironbeam.v3.docsUi");
+        if (VALID_MODES.indexOf(saved) >= 0) return saved;
+      } catch (e) {}
+      return DEFAULT_MODE;
+    }
+    function persistMode(m) {
+      try { window.localStorage.setItem("ironbeam.v3.docsUi", m); } catch (e) {}
+    }
+
+    let swaggerUi = null;
+    let swaggerLoading = false;
+    let redocInitialized = false;
+    let redocLoading = false;
+    let scalarInitialized = false;
+
+    /* Force every shadow root attached after this point to use mode:"open" so
+       our deep DOM walker can see inside it. This is a brute-force fix for
+       Scalar's web component possibly using mode:"closed" shadow DOM, in which
+       case 'host.shadowRoot' returns null and the AI button (or anything else
+       inside) is completely unreachable from outside. Must be called BEFORE
+       Scalar's bundle invokes attachShadow. Idempotent. */
+    function forceOpenShadowDOM() {
+      if (Element.prototype._origAttachShadow) return;
+      const orig = Element.prototype.attachShadow;
+      Element.prototype._origAttachShadow = orig;
+      Element.prototype.attachShadow = function(opts) {
+        return orig.call(this, Object.assign({}, opts || {}, { mode: "open" }));
+      };
+    }
+
+    /* Hide Scalar chrome that isn't useful for our docs:
+       - "Ask AI" / "Ask AI Agent" — points at Scalar's hosted AI playground,
+         useless without their paid backend, clicking takes users to a marketing
+         page.
+       - "Show Schema" — toggles request/response samples between rendered
+         example and JSON schema; the example is enough for the audience.
+
+       Why JS not CSS: the buttons have no aria-label, no stable class, no
+       data-attribute we can target declaratively. CSS can't match by text.
+       Scalar's 'features.aiAssistant', 'hideAIChat', etc. config flags don't
+       stick across versions we care about. So we walk the DOM (including shadow
+       roots opened by forceOpenShadowDOM above), match text + aria-label + title
+       against PATTERNS, hide by inline display:none. Three re-trigger paths
+       layered for robustness:
+         1. Initial sweep right after Scalar mount.
+         2. MutationObserver on documentElement (catches light-DOM additions).
+         3. setInterval(750ms) safety net for shadow-DOM mutations, which the
+            documentElement observer cannot see. */
+    function hideScalarAIChrome() {
+      // PATTERNS run against each element's DIRECT text (immediate text-node
+      // children only — not descendants). This avoids false positives where a
+      // paragraph happens to contain "show schema" inside a sentence: the
+      // direct text of a <p> is the prose, but the direct text of a
+      // <button>Show Schema</button> is exactly "Show Schema".
+      //
+      // The AI form is also covered by precise CSS above; the JS pattern for
+      // "ask ai" is kept as a fallback in case Scalar renames the class.
+      const PATTERNS = [
+        /^show +schema$/i,    // "Show Schema" toggle in response samples
+        /^ask *ai( +agent)?$/i,
+      ];
+
+      function* deepElements(root) {
+        if (!root || !root.createTreeWalker) return;
+        const walker = root.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+        let node = walker.nextNode();
+        while (node) {
+          yield node;
+          if (node.shadowRoot) yield* deepElements(node.shadowRoot);
+          node = walker.nextNode();
+        }
+      }
+
+      // Return the concatenated text of an element's IMMEDIATE child text
+      // nodes only (ignoring text inside nested elements).
+      function getDirectText(el) {
+        if (!el.childNodes) return "";
+        let s = "";
+        for (const n of el.childNodes) {
+          if (n.nodeType === 3) s += n.nodeValue;
+        }
+        return s.replace(/ +/g, " ").trim();
+      }
+
+      // Walk up from 'el' to find the closest button/link/form ancestor —
+      // that's the "control" to hide. If none found within 6 levels, hide
+      // 'el' itself (it'll at least disappear visually).
+      function findHidingTarget(el) {
+        let cur = el, depth = 0;
+        while (cur && depth < 6) {
+          const tag = cur.tagName && cur.tagName.toLowerCase();
+          const role = cur.getAttribute && cur.getAttribute("role");
+          if (tag === "button" || tag === "a" || tag === "form" || role === "button") {
+            return cur;
+          }
+          cur = cur.parentElement;
+          depth++;
+        }
+        return el;
+      }
+
+      function sweep() {
+        try {
+          for (const el of deepElements(document)) {
+            if (el.dataset && el.dataset.aiHidden === "1") continue;
+            // Also check aria-label / title on this element directly.
+            const labels = [
+              getDirectText(el),
+              el.getAttribute && el.getAttribute("aria-label") || "",
+              el.getAttribute && el.getAttribute("title") || "",
+            ];
+            if (!labels.some(t => t && PATTERNS.some(p => p.test(t)))) continue;
+            const target = findHidingTarget(el);
+            target.style.setProperty("display", "none", "important");
+            if (target.dataset) target.dataset.aiHidden = "1";
+          }
+        } catch (e) { /* ignore — keep polling */ }
+      }
+
+      sweep();
+      new MutationObserver(sweep).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+      setInterval(sweep, 750);
+    }
+
+    /* Visually nest the Scalar sidebar. The DOM is already nested correctly: a
+       group is <li data-sidebar-id=".../tag-group/X"> whose members are <li
+       data-sidebar-id=".../tag/Y"> rows inside a child <ul> — Scalar just applies no
+       visual indent, so "Moving Averages" reads as top-level instead of under
+       "Indicators". The sidebar renders in Scalar's (open, via forceOpenShadowDOM)
+       shadow DOM, so a page <style> can't reach it and Scalar's utility classes are
+       hashed. Fix: inject a <style> keyed on the STABLE data-sidebar-id attributes
+       into every shadow root (and the light DOM) — group rows become small-caps
+       section labels, each group's member <ul> indents with a guide border, and
+       nested operation lists indent again. Re-applied on mutation so it survives
+       Scalar re-renders / late-mounted roots; if the id format changes it no-ops
+       back to the flat look. */
+    function nestScalarSidebar() {
+      var css =
+        'li[data-sidebar-id*="/tag-group/"] > div{text-transform:uppercase;font-size:11px;'
+        + 'letter-spacing:.05em;font-weight:700;color:#4a7d1f;opacity:.9;margin-top:2px;cursor:default;}'
+        + 'li[data-sidebar-id*="/tag-group/"] > ul,li[data-sidebar-id*="/tag/"] > ul'
+        + '{margin-left:9px;padding-left:11px;'
+        + 'border-left:1px solid var(--scalar-sidebar-border,rgba(114,170,55,.4));}'
+        + 'li[data-sidebar-id] a,li[data-sidebar-id] button{padding-top:3px !important;padding-bottom:3px !important;}';
+
+      function* deepRoots(root) {
+        if (!root || !root.createTreeWalker) return;
+        const walker = root.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+        let node = walker.nextNode();
+        while (node) {
+          if (node.shadowRoot) { yield node.shadowRoot; yield* deepRoots(node.shadowRoot); }
+          node = walker.nextNode();
+        }
+      }
+
+      // Add our <style> to a root (document head or a shadow root) exactly once.
+      function ensure(queryRoot, container) {
+        try {
+          if (!container || (queryRoot.querySelector && queryRoot.querySelector('style[data-ib-nest]'))) return;
+          const s = document.createElement('style');
+          s.setAttribute('data-ib-nest', '1');
+          s.textContent = css;
+          container.appendChild(s);
+        } catch (e) { /* ignore */ }
+      }
+
+      function sweep() {
+        ensure(document, document.head);
+        for (const r of deepRoots(document)) ensure(r, r);
+      }
+
+      sweep();
+      new MutationObserver(sweep).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+      setInterval(sweep, 1000);
+    }
+
+    function initScalar() {
+      if (scalarInitialized) return;
+      scalarInitialized = true;
+      // CRITICAL: patch attachShadow BEFORE Scalar's bundle runs createApiReference.
+      // If Scalar uses mode:"closed" shadow DOM, the AI button is permanently
+      // unreachable from outside without this patch.
+      forceOpenShadowDOM();
+      const mount = () => {
+        if (typeof Scalar === "undefined" || !Scalar.createApiReference) return;
+        Scalar.createApiReference("#scalarWrap", {
+          url: openapiUrl,
+          theme: "default",
+          layout: "modern",
+          // Curl is the lingua franca for API examples; users can switch to any
+          // other client (python, js, go, …) from the Test Request pane.
+          defaultHttpClient: { targetKey: "shell", clientKey: "curl" },
+          // Try documented config flags too in case any of them work; the
+          // MutationObserver is the actual workhorse for AI hiding.
+          features: { aiAssistant: false },
+          hideAIChat: true,
+          searchHotKey: "k",
+          customCss: ":root { --scalar-color-accent: #6BA539; --scalar-color-1: #1f2937; }"
+        });
+        // Start the AI-hiding observer after Scalar mounts. The first sweep runs
+        // immediately; the observer catches anything Scalar adds later.
+        hideScalarAIChrome();
+        // And the sidebar-nesting sweep (section labels + indented member tags).
+        nestScalarSidebar();
+      };
+      // Lazy-load the Scalar bundle only when this mode is actually requested.
+      if (typeof Scalar !== "undefined" && Scalar.createApiReference) {
+        mount();
+      } else {
+        const s = document.createElement("script");
+        s.src = SCALAR_BUNDLE_URL;
+        s.async = true;
+        s.onload = mount;
+        document.body.appendChild(s);
+      }
+    }
+
+    function initRedoc() {
+      if (redocInitialized) return;
+      const el = document.getElementById("redocWrap");
+      if (!el) return;
+      // Loaded on demand, like Scalar: only when this renderer is selected.
+      if (typeof Redoc === "undefined") {
+        if (!redocLoading) { redocLoading = true; loadScript(REDOC_BUNDLE_URL, initRedoc); }
+        return;
+      }
+      Redoc.init(openapiUrl, {
+        hideDownloadButton: true,
+        disableSearch: false,
+        noAutoAuth: false,
+        expandResponses: "200,201",
+        sortPropsAlphabetically: false,
+        scrollYOffset: 60,
+        theme: {
+          colors: { primary: { main: "#6BA539" } },
+          typography: {
+            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+            headings: { fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' }
+          },
+          sidebar: { backgroundColor: "#f8fafc" },
+          rightPanel: { backgroundColor: "#1f2937", textColor: "#e5e7eb" }
+        }
+      }, el);
+      redocInitialized = true;
+    }
+
+    function initSwagger() {
+      // Loaded on demand, like Scalar: the stylesheet, then the bundle, then the plugin.
+      if (typeof SwaggerUIBundle === "undefined" || typeof HierarchicalTagsPlugin === "undefined") {
+        if (swaggerLoading) return;
+        swaggerLoading = true;
+        const css = document.createElement("link");
+        css.rel = "stylesheet";
+        css.href = SWAGGER_UI_CSS_URL;
+        document.head.appendChild(css);
+        loadScript(SWAGGER_UI_BUNDLE_URL, () => loadScript(HIER_TAGS_PLUGIN_URL, initSwagger));
+        return;
+      }
+      swaggerUi = SwaggerUIBundle({
+        url: openapiUrl,
+        dom_id: "#swagger-ui",
+        deepLinking: true,
+        presets: [ SwaggerUIBundle.presets.apis ],
+        plugins: [ HierarchicalTagsPlugin ],
+        hierarchicalTagSeparator: /\//,
+        docExpansion: "none",
+        defaultModelsExpandDepth: -1,
+        displayRequestDuration: true,
+        filter: true,
+        tagsSorter: (a, b) => {
+          const A = tagName(a);
+          const B = tagName(b);
+
+          const ia = priIndex(A);
+          const ib = priIndex(B);
+
+          if (ia !== null || ib !== null) {
+            if (ia === null) return 1;
+            if (ib === null) return -1;
+            if (ia !== ib) return ia - ib;
+          }
+          return A.localeCompare(B);
+        },
+        operationsSorter: "alpha",
+        layout: "BaseLayout",
+        requestInterceptor: (req) => {
+          try {
+            const token = loadToken();
+            if (hasToken(token)) {
+              req.headers = req.headers || {};
+              if (!req.headers["Authorization"] && !req.headers["authorization"]) {
+                req.headers["Authorization"] = "Bearer " + token;
+              }
+            }
+          } catch (e) { }
+          return req;
+        },
+        responseInterceptor: (res) => {
+          try {
+            const req = res && res.request;
+            const url = normalizeUrl(req && req.url);
+
+            if (isLoginUrl(url) && res && (res.status === 200 || res.status === 201)) {
+              const auth = headerGet(res.headers, "Authorization");
+              const xauth = headerGet(res.headers, "X-Auth-Token");
+
+              let token = parseBearerFromAuthHeader(auth);
+              if (!token && xauth && typeof xauth === "string") token = xauth.trim();
+
+              if (!token) {
+                const raw =
+                  (typeof res.data === "string" ? res.data : null) ||
+                  (typeof res.text === "string" ? res.text : null) ||
+                  (typeof res.body === "string" ? res.body : null) ||
+                  null;
+
+                if (raw) {
+                  const obj = tryParseJsonMaybe(raw);
+                  if (obj) token = extractTokenFromJson(obj);
+                } else if (res.data && typeof res.data === "object") {
+                  token = extractTokenFromJson(res.data);
+                } else if (res.body && typeof res.body === "object") {
+                  token = extractTokenFromJson(res.body);
+                }
+              }
+
+              if (hasToken(token)) {
+                saveToken(token);
+                const input = document.getElementById("bearerInput");
+                if (input) input.value = token;
+                setStatus("Token " + mask(token) + " (captured from login)");
+              } else {
+                setStatus("Login OK (no token found in response)");
+              }
+            }
+          } catch (e) { }
+          return res;
+        }
+      });
+    }
+
+    function setView(view) {
+      const valid = ["rest", "streaming", "guides"];
+      const v = valid.indexOf(view) >= 0 ? view : "rest";
+
+      // Drive layout via body classes so CSS owns the show/hide rules.
+      document.body.classList.remove("viewRest", "viewStreaming", "viewGuides");
+      document.body.classList.add("view" + v.charAt(0).toUpperCase() + v.slice(1));
+
+      // Tab styling: only one active.
+      const btns = {
+        rest:      document.getElementById("viewRestBtn"),
+        streaming: document.getElementById("viewStreamingBtn"),
+        guides:    document.getElementById("viewGuidesBtn")
+      };
+      for (const k in btns) {
+        if (btns[k]) {
+          const on = k === v;
+          btns[k].classList.toggle("active", on);
+          btns[k].setAttribute("aria-selected", on ? "true" : "false");
+        }
+      }
+
+      // Lazy-load iframes on first activation.
+      if (v === "streaming" || v === "guides") {
+        const frame = document.getElementById(v === "streaming" ? "streamingFrame" : "guidesFrame");
+        if (frame && !frame.getAttribute("src") && frame.dataset.src) {
+          frame.setAttribute("src", frame.dataset.src);
+        }
+      }
+
+      try { window.localStorage.setItem("ironbeam.v3.docsView", v); } catch (e) {}
+    }
+
+    /* ---------------- Postman import modal ---------------- */
+    function specAbsoluteUrl() {
+      // Build an absolute URL the user can paste directly into Postman, regardless
+      // of which deployment they're hitting (localhost, prod, sandbox).
+      try { return new URL(openapiUrl, window.location.origin).href; }
+      catch (e) { return openapiUrl; }
+    }
+    function openPostmanModal() {
+      const modal = document.getElementById("postmanModal");
+      const urlEl = document.getElementById("postmanSpecUrl");
+      if (urlEl) urlEl.textContent = specAbsoluteUrl();
+      if (modal) {
+        modal.hidden = false;
+        modal.setAttribute("aria-hidden", "false");
+      }
+    }
+    function closePostmanModal() {
+      const modal = document.getElementById("postmanModal");
+      if (modal) {
+        modal.hidden = true;
+        modal.setAttribute("aria-hidden", "true");
+      }
+    }
+    function copySpecUrl() {
+      const url = specAbsoluteUrl();
+      const btn = document.getElementById("postmanCopyBtn");
+      const finish = (ok) => {
+        if (!btn) return;
+        const original = btn.textContent;
+        btn.textContent = ok ? "Copied" : "Press Ctrl+C";
+        setTimeout(() => { btn.textContent = original; }, 1500);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(() => finish(true), () => finish(false));
+      } else {
+        // Fallback: select the URL text so the user can copy manually.
+        const node = document.getElementById("postmanSpecUrl");
+        if (node) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        finish(false);
+      }
+    }
+
+    // DOMContentLoaded, not window.onload: onload also waited for every third-party script, so
+    // a slow CDN left the REST tab blank and the tab buttons dead until it finished.
+    document.addEventListener("DOMContentLoaded", () => {
+      // Resolve renderer mode and apply to body. CSS shows/hides ReDoc / Swagger / Scalar.
+      const mode = getMode();                   // "redoc" | "swagger" | "scalar"
+      persistMode(mode);
+      document.body.classList.add(
+        mode === "swagger" ? "uiSwagger"
+        : mode === "scalar" ? "uiScalar"
+        : "uiRedoc"
+      );
+
+      initTokenUi();
+      if (mode === "swagger") {
+        initSwagger();
+      } else if (mode === "scalar") {
+        initScalar();
+      } else {
+        initRedoc();
+      }
+
+      const restBtn      = document.getElementById("viewRestBtn");
+      const streamingBtn = document.getElementById("viewStreamingBtn");
+      const guidesBtn    = document.getElementById("viewGuidesBtn");
+      // A framed tab clicked while it is already showing goes back to its start page. Links
+      // inside a frame (a guide linked from the streaming page, a guide opened from the index)
+      // navigate the frame away, and re-clicking the tab used to do nothing, so the streaming
+      // reference or the guides index could not be reached again without Back or a reload.
+      const reopenTab = (view, bodyClass, frameId) => {
+        if (document.body.classList.contains(bodyClass)) {
+          const f = document.getElementById(frameId);
+          if (f && f.dataset.src) f.setAttribute("src", f.dataset.src);
+        }
+        setView(view);
+      };
+      if (restBtn)      restBtn.onclick      = () => setView("rest");
+      if (streamingBtn) streamingBtn.onclick = () => reopenTab("streaming", "viewStreaming", "streamingFrame");
+      if (guidesBtn)    guidesBtn.onclick    = () => reopenTab("guides", "viewGuides", "guidesFrame");
+
+      // Postman modal wiring.
+      const postmanBtn = document.getElementById("postmanBtn");
+      const postmanClose = document.getElementById("postmanModalClose");
+      const postmanCopy = document.getElementById("postmanCopyBtn");
+      const postmanModal = document.getElementById("postmanModal");
+      if (postmanBtn)   postmanBtn.onclick   = openPostmanModal;
+      if (postmanClose) postmanClose.onclick = closePostmanModal;
+      if (postmanCopy)  postmanCopy.onclick  = copySpecUrl;
+      if (postmanModal) postmanModal.addEventListener("click", (e) => {
+        if (e.target === postmanModal) closePostmanModal();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && postmanModal && !postmanModal.hidden) closePostmanModal();
+      });
+
+      // Open the tab the URL names (?view=rest|streaming|guides), else the last-used tab.
+      // No URL could choose a tab before: every link to this page reopened the reader's
+      // last tab, so a link to the REST reference from a guide landed on Guides again.
+      let initial = "rest";
+      let fromUrl = null;
+      try { fromUrl = new URLSearchParams(window.location.search).get("view"); } catch (e) {}
+      if (fromUrl === "rest" || fromUrl === "streaming" || fromUrl === "guides") {
+        initial = fromUrl;
+      } else {
+        try {
+          const saved = window.localStorage.getItem("ironbeam.v3.docsView");
+          if (saved === "streaming" || saved === "guides") initial = saved;
+        } catch (e) {}
+      }
+      setView(initial);
+    });
+  </script>
+</body>
+</html>

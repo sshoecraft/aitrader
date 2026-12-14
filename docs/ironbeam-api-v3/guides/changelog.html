@@ -1,0 +1,1116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Changelog &amp; Compatibility - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Changelog &amp; Compatibility</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Changelog &amp; Compatibility</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Changelog & Compatibility
+
+This page covers two things: the **compatibility rules** you can safely build against, and a **changelog** of what has been added or changed on the API surface. Trading integrations parse wire payloads with typed code — these rules are the contract that keeps yours from breaking.
+
+## Compatibility policy
+
+What we guarantee, and what you should code for:
+
+- **Additive fields.** New JSON fields may appear in any response or streamed frame at any time. **Ignore unknown fields** — deserialize leniently, never fail on an unrecognized key. This is the single most important rule.
+- **Enum growth.** Enumerated string fields (order states, status codes, error codes, feed names) may gain new values. Treat an unrecognized value as "other/unknown" and handle it gracefully rather than crashing.
+- **Breaking changes are listed here.** Removing a field, renaming it, or changing its type or meaning is a breaking change, and its entry says what to change. Where possible, the old and new forms are served together for a migration window; when they are not, the entry says so.
+- **New endpoints and feeds are additive.** They never change the behavior of existing ones.
+- **Dual-emitted renames give an end date.** When a renamed field is served under both names, its entry says when the old name stops being sent. Move to the new name before then.
+
+If you follow the first two rules — ignore unknown fields, tolerate unknown enum values — routine API evolution will not break your integration.
+
+## Changelog
+
+### Pending deployment — Breaking: what DISABLED_FOR_DAY and REDUCE_RISK_ONLY allow (2026-11-11)
+
+- `DISABLED_FOR_DAY` now means `REDUCE_RISK_ONLY` until end-of-day processing returns the account to `ENABLED`: the account can place and cancel orders that do not increase its required margin. Before, it could not place, modify or cancel anything.
+- Neither `REDUCE_RISK_ONLY` nor `DISABLED_FOR_DAY` can modify orders. `PUT /order/modify` is refused with `403`, and so is a `POST /order/cancel` that names `legs` (a `STOP_LOSS` or `TAKE_PROFIT` leg), because cancelling a leg modifies its order. Cancelling a whole order is allowed. Before, `REDUCE_RISK_ONLY` could modify an order when the change did not increase required margin.
+- `DISABLED` still allows nothing, cancels included, but a place, modify or cancel from it is now answered `403` at once. Before, the request was accepted and the order, modify or cancel was then rejected.
+- The `403` carries `result` `ERROR_SUBMITTER_LACKS_PERMISSION_TO_ACCESS_ORDER`, or `ERROR_TRADER_LACKS_PERMISSION_TO_ACCESS_ORDER` when the refusal comes from the order's trader rather than from the login that sent the request. Its `message` does not say that the trading state is the reason.
+- A new order or cancel that would increase required margin is still accepted by the trading service (`201` or `200`) and then rejected by the order service, as `REDUCE_RISK_ONLY` already did.
+- Automatic liquidations still leave an account in `DISABLED_FOR_DAY` by default, so after one the account can now close positions and cancel orders for the rest of the day.
+- A liquidation handed to the trading desk, whether directly (`force_manual_liq=true`) or because automatic liquidation could not run, now applies a requested `DISABLED` as `REDUCE_RISK_ONLY`, so the desk and the account's own trader can still cancel orders and close positions. If the trading state cannot be set, the account is handed over with its current one. Nothing sets `DISABLED` afterwards: once the desk has finished, set it with `POST /risk/setTradingState` if you want the account stopped.
+- The capability tables on `GET /risk/riskInfo` and `POST /risk/setTradingState` show the new rules and gain a "Can modify orders" column.
+- What to do: if you relied on `DISABLED_FOR_DAY` to stop all trading, use `DISABLED` (`POST /risk/setTradingState`, or `post_liquidate_trading_state` on `POST /risk/liquidateAccounts`). To change an order while the account is `REDUCE_RISK_ONLY` or `DISABLED_FOR_DAY`, cancel it and place a new one. On a `403` from a place, modify or cancel, read `tradingState` on `GET /risk/riskInfo` to tell a trading-state refusal from a permission problem.
+
+### Pending deployment — What happens to a request that waits out an outage (2026-11-05)
+
+- A place, modify or cancel that waits too long for the trading service, for example through its restart, is not applied. It is answered `503` with `result` `ERROR_TRADING_SERVICE_NOT_READY`. What counts as too long is a platform setting (`api.orderTimeout`), kept below how long the API waits for an answer, so that you hear the refusal rather than a timeout. The time a request then waits inside the trading service counts too; before, only the time it waited to be delivered to it did.
+- Once the trading service has accepted a request, what it sends to the order service for your market is no longer refused for being late. A new order, modify or cancel that waits out an outage of that order service is sent when the service returns, however long that takes, as a bracket order's stop-loss and take-profit already were. Before, a late new order or modify was refused even after a `201` or `200`.
+- `POST /order/place` still answers `503` at once while the order service for the order's market is known to be unavailable, so a new order does not normally wait. What waits is what was accepted just before the outage, and changes to orders already working.
+- A `200` to a modify or cancel now means the trading service has run it, not only queued it.
+- What to do: after an outage, read your orders and positions back. A stop-loss or take-profit sent afterwards can still fill after the position was closed another way, and open a position in the other direction.
+
+### Pending deployment — A cancel that waited out a trading-service outage is not applied (2026-10-20)
+
+- A cancel (`POST /order/cancel`, of a whole order or of a `STOP_LOSS` or `TAKE_PROFIT` leg) that reaches the trading service only after waiting out an outage of it (longer than its configured limit) is no longer applied late. It is answered `503` with `result` `ERROR_TRADING_SERVICE_NOT_READY` and the message "The cancel was not applied: it waited too long for the trading service. The order was NOT cancelled and may still be working or fill. Re-send the cancel if you still want it."
+- Before, such a cancel was applied whenever the trading service came back, possibly long after your request had timed out. New orders and modifications were already refused this way.
+- What to do: treat this `503` as "not cancelled". The order keeps working and can still fill; send the cancel again if you still want it. The other answers mean what they meant: `503` with `Retry-After` (not sent), and `503` with `ERROR_SERVER_NOT_READY` or `504` (may or may not have been applied: read the order before sending again).
+
+### Pending deployment — Password sign-in for administrative operators (2026-10-14)
+
+- `POST /v3/auth/login` accepts an optional `authMode`: `apikey` (the default) or `password`. Password mode is only for administrative operator logins that Ironbeam has enrolled for it. API-key logins work exactly as before and need no change.
+- In password mode, send `username` and `password` and no API key. Password sign-in requires HTTPS: over plain HTTP the request is refused with `403`. Sending an API key as well, or an `authMode` other than `apikey` or `password`, is a `400`. Password sign-in has its own, stricter throttle; a `429` carries `Retry-After`.
+- Enrolling a login for password sign-in, or a later security change to it, ends that login's existing sessions; sign in again.
+
+### Pending deployment — Quote and depth source timestamps (2026-10-12)
+
+- `GET /market/quotes` and the `quotes` WebSocket feed carry the source timestamp with each
+  changed best bid and ask. The timestamp no longer freezes at the subscription's first snapshot
+  or disappears while the price changes. Size-only changes leave the last price-change time intact.
+- Quote and depth snapshots, copies and price updates preserve available nanoseconds. A price
+  observation whose source timestamp is unavailable clears older timestamp precision.
+- Depth deltas respect which fields the source changed. Repeated price observations, including
+  the same numeric price with a different timestamp, stay consistent with REST snapshots.
+  See [Judging quote age](streaming-overview.md#judging-quote-age),
+  [depth updates](streaming-overview.md#channel-depth) and
+  [nanosecond parsing](streaming-overview.md#nanosecond-timestamps).
+
+### Pending deployment — Contract expiration timestamp (2026-10-12)
+
+- `GET /reference/securityDefinitions` adds `expirationTime`, the UTC epoch-millisecond
+  timestamp stored in the contract definition. It is returned for any instrument with a positive
+  stored value, including futures and options, and omitted otherwise. Its source and original
+  precision vary by product; it is not a guarantee of the exchange's trading, exercise or
+  settlement deadline.
+- Pass that integer unchanged to `/search/options?expiration=…`. See
+  [Option expiration](symbol-format-guide.md#option-expiration).
+- Dated captured OpenAPI responses preserve their original symbols and expiration
+  metadata together. Their contract years are no longer automatically shifted
+  to next year; the capture date identifies when the example was recorded.
+
+### Pending deployment — Option series discovery and complete chain batches (2026-10-12)
+
+- `/search/options` reads the complete matching catalogue before filtering and paging,
+  removing the hidden 1,000-contract cutoff. `limit` remains 500 by default and 5,000 at most.
+- New `/search/optionSeries` lists the products and stored expiration timestamps for an
+  underlying, with call and put counts. Same-day listings remain until their stored expiration
+  passes. Missing product or
+  expiration metadata is represented without inventing values; listing does not imply trading eligibility.
+- Both search endpoints exclude non-user-defined contracts whose non-null stored expiration is
+  strictly before the server's current time, before counting or paging. Missing expiration
+  metadata (null) and user-defined contracts are not excluded by this filter;
+  a nonpositive stored timestamp counts as already passed.
+- `nearMoney=true` now chooses the nearest strike and up to five distinct strike values on either
+  side. Repeated strikes across series no longer consume window positions; matching contracts
+  from every series at the selected strikes are included.
+- Each search endpoint now allows 5 requests per second per user with a burst of 20; the endpoint
+  limits are separate. A `429` response includes `Retry-After`. Large chains take longer to read.
+  `group` narrows the catalogue read; `expiration` narrows the loaded results rather than the read.
+- Both endpoints accept `offset` and return `count` before paging plus `nextOffset` when another
+  batch is available. Follow that marker with unchanged filters until it is absent. Each request
+  reads the current catalogue; listings can change between requests. Use `nearMoney=false` for
+  complete contract enumeration. See [Listing an option chain](symbol-format-guide.md#listing-an-option-chain).
+- Detected catalogue timeouts, truncation and missing completion return `503` with `Retry-After`
+  instead of a misleading complete or empty result. A complete empty result still returns `200`
+  with `count: 0`.
+- Contracts with the same product, base symbol, expiration and option side sort by numeric strike,
+  with full symbol as the tie breaker. This corrects ordering such as 100 appearing before 99.
+
+### Pending deployment — DaysToExpiration (2026-10-12)
+
+- `DaysToExpiration` now returns a numeric result and accepts any indicator as its timestamp
+  source plus a constant symbol string. The formula and named REST forms are supported, as is
+  a `ClockStr` formula over WebSocket. Missing expiration metadata produces an invalid value.
+- Days are fractional 24-hour periods rather than truncated whole days. Use `expirationTime`
+  for exact API matching. See the [worked examples](indicators-api.md#days-to-expiration).
+
+### Pending deployment — TimeToExpiration parameter reference (2026-10-12)
+
+- The indicator list at `GET /market/indicators` now correctly describes `EXPIRATION` as
+  a constant `Number` and `ALLOW_NEGATIVE` as a constant `String`. The source remains
+  `Indicator:Any` and the result remains numeric. Existing constant-based formulas keep the
+  same calculation: milliseconds from the input timestamp to expiration, with `'FALSE'`
+  clamping negative values to zero and `'TRUE'` retaining them.
+- The [parameter reference and executed example](indicators-api.md#time-to-expiration)
+  explain how to supply an exact contract expiration and interpret the result's timestamp.
+
+### Pending deployment — Planned bulk liquidation admission (2026-10-13)
+
+- `POST /risk/liquidateAccounts` accepts the optional boolean `scheduled` in its JSON body or query string.
+  `true` queues planned bulk work before restricting each account; `false` retains urgent dispatch.
+  An omitted or `null` body value uses the query value, defaulting to `false` when neither supplies a value.
+  A boolean body value takes precedence over the query value. Other non-null body values, and query values
+  other than `true` or `false` when used, are rejected with `400`.
+- Scheduled accounts add five fields to each `accounts[]` entry on `GET /risk/liquidationRuns/{runId}` and
+  `GET /risk/liquidationRuns`, including the finished run in the `liquidations` feed's `end` frame:
+  - `admission`: `QUEUED`, `ACTIVE`, `SETTLING`, `COMPLETE`, `NOT_STARTED` or `CONTAINED`. This describes
+    admission and workflow progress; read `status` for the account's liquidation outcome. `CONTAINED` means
+    the request restricted the account or handed it to the trading desk; verify the account before retrying.
+  - `admissionProblem`: an explanation when one is available; otherwise omitted.
+  - `queuedAt`: when the account entered scheduled admission.
+  - `admittedAt`: when its scheduled workflow started; omitted if it never started.
+  - `workflowCompletedAt`: when active work finished. Read the account's `status` for its outcome and the
+    run's completion state before considering the whole request complete.
+- These timestamps are RFC 3339 and are omitted until recorded. Urgent work omits all five fields.
+- **Restart behavior (agreed 15 October):** unstarted `PENDING` jobs resume; interrupted `RUNNING` jobs
+  become `FAILED` and email the desk without automatic replay. Ordinary risk checks can still start fresh
+  work: the accepted, rare pre-existing exposure is that a delayed earlier closing order and a new close
+  both execute. This is not exactly-once protection.
+
+### 2026-10-12 — Liquidation completion and final confirmation (updated 15 October)
+
+Read this if you poll `GET /risk/liquidationRuns/{runId}` or `GET /risk/liquidationRuns`, or follow the
+`liquidations` feed.
+
+- A liquidation uses a temporary trading hold while it works. A self-service restore leaves permanent
+  permission unchanged; a requested final permission must be confirmed before success. Unconfirmed final
+  permission or hold handling is reported as `FAILED` for desk review, even when the account is already flat.
+- A run reads `COMPLETED` after all account tasks and scheduled admission work finish, including failed
+  accounts. Inspect each account's `status`; completion does not mean every account succeeded. Counts can
+  reach their final totals before task cleanup finishes, so continue polling the run's `state`.
+- `completedAt` records run completion and can be later than an account's `updatedAt`. The `liquidations`
+  feed sends its `end` frame only once the run reads `COMPLETED`.
+- Uncertain permission writes are not retried automatically. A retained temporary hold expires. Verify live
+  orders, positions and permission with the desk before submitting another liquidation; an old pending flag
+  is not a guarantee that another request will be blocked.
+- `permissionSettlementPending` and `permissionSettledAt` remain compatibility fields on `accounts[]`.
+  Current tasks leave `permissionSettlementPending` false and do not populate `permissionSettledAt`, so the
+  timestamp is omitted. Older records may supply them; a true pending flag keeps that snapshot `RUNNING`.
+  Use `state` and account `status` to assess the current workflow, rather than treating these fields as a
+  separate retry service or proof of successful finalization.
+
+### 2026-10-09 — Modify responses say whether anything changed
+
+**New: `changed` on each `PUT /order/modify` result**
+
+- Each `PUT /order/modify` result (a single modify, and each element of a batch) can carry an optional boolean
+  `changed`. `true` means the modify changed at least one stored order setting; it does not confirm that every
+  requested field was applied or that the exchange accepted it. `false` means no stored setting changed, for
+  example a modify that repeats the current values. It is absent when the effect could not be determined. It is
+  independent of `status` and `result`: an accepted modify that changes nothing is still `200` with `ERROR_NONE`.
+
+### 2026-10-06 — Modify rejections say why
+
+**Changed: the `message` of a refused `PUT /order/modify`**
+
+- When a modify is refused with `409 ERROR_UPDATE_REJECTED` or `400 ERROR_UPDATE_PARAM_INVALID`, `message` now
+  states the specific reason, for example `quantity cannot be less than the already filled quantity (5)`, instead of
+  one generic sentence. This applies to single and batch modifies. `result`, `status`, `ok`, `orderId` and the HTTP
+  status are unchanged, and the generic sentence is still returned when no specific reason is available.
+
+### 2026-10-06 — Moving a standalone exit toward the market
+
+**Fixed: `PUT /order/modify` on a standalone `POSITION_STOP_LOSS` or `POSITION_TAKE_PROFIT`**
+
+- A new `stopPrice` or `limitPrice` that moved an exit placed at an absolute price toward the market past the price
+  it was placed at was refused with `409 ERROR_UPDATE_REJECTED`, and the exit stayed where it was. On such an exit
+  that has never trailed it is now accepted in either direction; once the exchange accepts the change, read-back
+  shows the new price. The new price is not checked against the market: the exchange can refuse a stop moved through
+  the market (see [Modifications](order-lifecycle.md#6-modifications)).
+- Every other exit keeps its limit: one placed with `priceOffset` cannot be moved past your average entry price
+  toward the market, and a trailing exit, or one that has trailed, cannot be moved past the price it was placed at
+  (or your average entry price) moved by how far it has trailed. The `409` `message` now gives the limit, for
+  example `stopPrice must be at or below 7871.25 while this exit is trailing` or
+  `... since this exit follows the average entry price`, instead of `stopPrice is more than current price` (or
+  `stopPrice is less than current price`, which take-profits also returned). `isTrail` cannot be turned on while an
+  exit is past its limit (`... to turn trailing on`).
+- Two modifies of the same exit sent close together, or a modify sent while a trailing exit's latest move was still
+  waiting to be sent, could leave the exit at a price you did not ask for (in the trailing case, closer to the
+  market). Each modify now lands on its requested price, except that a price equal to the one the exchange last
+  confirmed is taken as unchanged (see [Modifications](order-lifecycle.md#6-modifications)).
+- After the trading service restarted, an exit whose price had been modified could come back at a different
+  price. It now keeps the price it had.
+- When the exchange refused a new price on an absolute-price exit that has never trailed, the exit kept aiming at
+  the refused price, so a later position-size change was refused too and the exit could stay smaller than the
+  position. The exit now goes back to the price still working at the exchange. Other exits keep a refused price as
+  their target, as before (see [Modifications](order-lifecycle.md#6-modifications)).
+
+### 2026-09-25 — One spelling per instrument; quote streams that start late
+
+**Changed: one symbol rule for streams, GETs and order placement**
+
+- **The `depth`, `quotes` and `trades` streams check both symbol forms.** An exchange-qualified symbol that names no
+  instrument now gets the `Unknown symbol: X` error frame, as the symbol-only form always did; previously it was
+  acknowledged `OK` and delivered nothing. An empty exchange or symbol part (`:ES.Z26`, `XCME:`) is refused too.
+- **Symbols are case-insensitive, and the prefix of an exchange-qualified symbol must be the instrument's own
+  exchange** (the part before the colon in its `exchSym`, for example `XCME`), on those streams, on
+  `POST /order/place` and on `GET /market/quotes`, `/market/depth`, `/market/trades`, `/market/optionAnalytics`,
+  `/market/optionVolSurface`, `/reference/securityMargin`, `/reference/securityStatus`, `/search/options` and
+  `/search/optionSpreads`. `CME` and `ICE` are market-data sources, not exchanges: `CME:ES.Z26` now names
+  no instrument (`Unknown symbol`), as it already did on `POST /order/place`. Frames and `list` carry the instrument's
+  canonical form (for example `XCME:ES.Z26`), whatever spelling you sent, and so do these responses where they name
+  the instrument, including the `symbol` that option analytics echoes. Previously a lower-case spelling could be
+  accepted and then receive no data. Different spellings of one instrument now count once toward the per-user
+  symbol limit.
+- **The bare option-spread form** (`+1:ES.H26.C6700-1:ES.H26.C7000`) is accepted wherever a symbol is looked up (not
+  by `POST /order/flatten`, which refuses a spread), as well as its exchange-qualified form, including by
+  `POST /order/place`, which previously placed only the exchange-qualified form. Option analytics and the volatility
+  surface still answer `400` for a spread, which is not an option contract. In a query string, send each `+` as
+  `%2B`.
+- **`GET /search/optionSpreads` accepts a symbol-only underlying** (`ES.H26`); previously it answered `400` and
+  required `EXCH:SYMBOL`. A symbol-only value listed on more than one exchange gets `409`. An underlying that names
+  no instrument (including `CME:ES.H26`) now gets `400 Unknown symbol`; previously `200` with an empty list.
+- **`GET /reference/securityDefinitions`** returns every exchange's record for a symbol-only entry listed on more
+  than one exchange, as documented (previously one of them), and leaves out an `EXCH:SYMBOL` entry that the named
+  exchange does not list (previously it could return the record from the symbol's own exchange).
+- **The `optionAnalytics` stream, and the `indicators` stream's bars and greeks, follow the same rule.** An unknown
+  symbol gets `Unknown symbol: X`, a symbol-only value listed on more than one exchange gets `Ambiguous symbol`, and
+  the ack and frames carry the canonical form. Previously the symbol reached the analytics engine as typed:
+  `CME:ES.U26.C7550` streamed, and an ambiguous symbol ran on whichever exchange the engine found first.
+- **`GET /market/indicator` and the `indicator` stream, name form:** when the indicator is fed the symbol's bars (for
+  example `indicator=SMA`), the symbol follows the same rule (`400 Unknown symbol`; `409` for a symbol-only value
+  listed on more than one exchange; on the stream, error frames), and the `formula` and `symbol` in the answer carry
+  the canonical form. The `formula` form is passed to the engine as written.
+- **Unsubscribing from `depth`, `quotes` or `trades`:** a symbol your session does not hold that names no instrument
+  now gets `Unknown symbol`; previously an exchange-qualified one was acknowledged `OK` and changed nothing, including
+  `CME:ES.Z26` while the session held `XCME:ES.Z26`, which kept streaming. The spelling you subscribed with,
+  including a symbol-only value or a bare spread, still unsubscribes after the instrument stops being listed (a
+  symbol-only value you hold on two exchanges gets `Ambiguous symbol`: send it exchange-qualified); previously only
+  an exchange-qualified spelling did.
+- **`POST /order/flatten` `symbols`:** a market-data source or exchange nickname is no longer accepted as a prefix.
+  `CME:ES.Z26` (also `ICE:`, `NYMEX:`, `CBOT:` …) is now `400 Unknown symbol` and nothing is cancelled or closed;
+  previously it covered `XCME:ES.Z26`. A bare symbol still covers the instrument on any exchange, and an entry that
+  names no instrument still covers nothing.
+
+**Fixed: a symbol that cannot be looked up right now gets a clear answer**
+
+- A symbol given without an exchange (`ES.Z26`) is looked up in the instrument definitions. When that look-up fails
+  because the service that holds them is not responding, `GET /market/quotes`, `/market/depth`, `/market/trades`,
+  `/market/optionAnalytics`, `/market/optionVolSurface`, `/reference/securityMargin`, `/reference/securityStatus`,
+  `/search/options` and `/search/optionSpreads` answer `503` with `Retry-After`: `Symbol X cannot be looked up right
+  now because the security definition service is not responding. Retry shortly.` Previously such a request got
+  `500`, or, on `GET /market/quotes`, `200` with the symbol silently left out. A look-up still waiting when the
+  request times out gets `504`, as before. `GET /reference/securityDefinitions`, and `GET /market/indicator` in the
+  name form when the indicator is fed the symbol's bars, answer the same `503`.
+- `GET /search/symbolGroups` answers `503` with `Retry-After` while it cannot read the exchange list for the same
+  reason; previously `500`.
+- `POST /order/place` answers `503` with `Retry-After` and `Nothing was sent:` in the message: the order was not
+  sent, so it is safe to send it again after the delay. Previously it answered `500`, which did not say whether the
+  order went out.
+- On the stream, a `depth`, `quotes`, `trades` or `optionAnalytics` subscribe, an `indicators` bars or greeks
+  subscribe, or an `indicator` subscribe in the name form fed the symbol's bars, gets that message as an error frame,
+  and the connection and its other subscriptions stay open. Previously a `depth`, `quotes` or `trades` request closed
+  the connection, with every subscription on it. An unsubscribe that names one symbol you hold still goes through.
+- Retry after a short delay. An exchange-qualified symbol the server has already looked up keeps working.
+
+**Fixed: one client's symbol spelling could stop a stream for everyone**
+
+- When a client that had used a lower-case spelling stopped using a symbol (unsubscribing, disconnecting, or its
+  REST reads going idle), every other session on the server could stop receiving that symbol's quotes, depth or
+  trades, and new subscribers did not bring it back.
+
+**Fixed: quote streams for a symbol the market-data service had no quote for yet**
+
+- A `quotes` subscription made while the market-data service had no quote for the symbol (for example while it was
+  restarting or still loading) could stay silent until every subscriber had left. It now starts, with its snapshot,
+  once a quote exists, usually within a minute.
+
+### 2026-09-23 — Clear answers while the trading service restarts
+
+#### Breaking: order result codes renamed
+
+**Read this if** you match on `result` or generate models from OpenAPI.
+
+REST order results now use order and trading-service terminology. The OpenAPI schema is now named
+`OrderResultCode`. Update generated models and string comparisons. HTTP status codes and the meanings of the
+results are unchanged. The server sends the new strings only.
+
+Nine result codes for internal configuration, permission and readiness were renamed; their names are now:
+
+| REST result |
+| --- |
+| `ERROR_ORDER_COMPONENT_NOT_ACTIVE` |
+| `ERROR_ORDER_COMPONENT_HAS_DIFFERENT_ORDER` |
+| `ERROR_BAD_ORDER_COMPONENT_LINK` |
+| `ERROR_ACTIVE_ORDER_NOT_FOUND` |
+| `ERROR_ORDER_COMPONENT_ACTIVE_BEFORE_STARTUP` |
+| `ERROR_SUBMITTER_LACKS_PERMISSION_TO_ACCESS_ORDER` |
+| `ERROR_TRADER_LACKS_PERMISSION_TO_ACCESS_ORDER` |
+| `ERROR_MISSING_ORDER_INFO` |
+| `ERROR_TRADING_SERVICE_NOT_READY` |
+
+The readiness result in the last row replaces a name that was documented but was not sent by the previous
+implementation; it is a confirmed refusal: nothing was changed. An unconfirmed outcome remains
+`ERROR_SERVER_NOT_READY`; reconcile before retrying it. During a client upgrade, branch on the HTTP status
+as appropriate, while retaining this refusal-versus-uncertain-outcome distinction.
+This announced rename replaces the old spellings directly; it is an exception to dual-emission for deprecated fields.
+
+#### New: `GET /v3/reference/health`
+
+- No authentication. Reports `status` (`UP`, `DEGRADED` or `DOWN`) and the state of each service (`trading`,
+  `accounts`, `risk`): `200` for `UP` or `DEGRADED`, `503` with `Retry-After` for `DOWN`. Suitable for load-balancer
+  checks, and for deciding whether to hold off sending orders. This covers the three named services, not each
+  market's order service, exchange connectivity, data freshness or completion of cache recovery. `UNKNOWN` does
+  not lower the overall status, so `UP` is not a guarantee of order acceptance. It reports `DOWN` while the API's
+  own connection to the trading platform is interrupted.
+
+#### Changed: order requests while the trading service is unavailable
+
+- **`POST /order/place`, `POST /order/cancel` and `PUT /order/modify` answer `503` at once**, with `Retry-After`, when the
+  trading service is known to be unavailable, including while the API's own connection to the trading platform is
+  interrupted. The message says the request was not sent and nothing was changed; it is safe to send it again
+  after the delay. Previously these waited 30 seconds and returned `504`, and a request sent while the API's own
+  connection was interrupted could still go out once it came back.
+- **`POST /order/place` also answers `503` at once when the order service for the order's market is known to be
+  unavailable** (same message shape: the order was not sent). The order service also refuses a request that waited
+  longer than its configured limit to be delivered to it, for example while it was
+  restarting, instead of sending it to the exchange late: a late new order gets a `REJECTED` update saying it was
+  not sent; a late modify is refused (`CANCEL_REJECTED`) and the order keeps working at its previous price and
+  quantity (sending the identical modify again may be treated as no change: cancel and re-place the order, or modify
+  it to a different value); a late cancel is still sent. Changes the platform sends to the order service together
+  are refused together when any of them may not be sent late; each order you place or modify through this API is
+  sent on its own. This is not an execution deadline measured from the client request.
+  - **Bracket exits are still sent late.** The stop-loss and take-profit of an `ORDER` or `POSITION_ORDER`, placed
+    once the entry fills, and every later change to them (including trailing moves) are sent however long they
+    waited for the order service, so the position keeps its protection. So is your own modify of such a leg's
+    `priceOffset`, once the trading service has accepted it; one that waited for
+    the trading service itself is refused like any other change (`503`, `ERROR_TRADING_SERVICE_NOT_READY`: not applied). A
+    stand-alone `POSITION_STOP_LOSS` or `POSITION_TAKE_PROFIT` follows the rule above with one exception: when a
+    fill makes the position smaller or larger, the order's matching size change is still sent, however long it
+    waited; once the position has reversed, only a decrease is still sent. Any other
+    automatic change to it that waited out an outage, such as a trailing move, is refused (`CANCEL_REJECTED`), and it
+    keeps its previous price. After such an outage, check your protective orders. If the
+    position was closed another way during the outage, a stop-loss or take-profit sent afterwards can still fill and
+    open a position in the other direction: check your positions too.
+- **`GET /order/{orderId}` answers `503` at once** while the trading service is known to be unavailable, and
+  **`GET /order/updates` does too when it cannot answer without it** (a list the API is keeping up to date is still
+  served). Previously they could wait 30 seconds and then return an empty list, or `404` "Order not found", for
+  orders that exist. The `503` says nothing about the state of any order.
+- **`GET /account/balances`, `GET /account/positions` and `GET /account/fills` answer `503` at once**, with
+  `Retry-After`, while the account service is known to be unavailable and they cannot answer without it (balances and
+  positions the API is keeping up to date are still served). Previously they waited until the request timed out.
+- **`POST /order/flatten` and `POST /risk/liquidateAccounts` answer `503` at once**, with `Retry-After`, while the
+  risk service is known to be unavailable, including while the API's own connection to the trading platform is
+  interrupted: nothing was flattened or liquidated, so it is safe to send the request again after the delay.
+  Previously they waited, could answer `504`, and the flatten or liquidation could still start once the
+  connection came back.
+- **`GET /order/updates` and `GET /order/{orderId}` also answer `503`, with `Retry-After`, when the trading service
+  does not answer the read in full**, for example when the connection to it is lost during the read. Previously such
+  a read could return `200` with an empty or partial list, or `404` "Order not found", for orders that exist. A
+  read still waiting when the request times out gets `504`, as before. `PUT /order/modify` likewise answers `503`,
+  with `Retry-After`, when the trading service does not answer the lookup of the order: the modification was not
+  sent and nothing was changed, so it is safe to send it again after the delay. Previously it could answer `404`
+  "Unknown orderId" for a working order. A batch gets `Retry-After` only when none of its modifications was sent.
+- **A `504` from `POST /order/place` now reports submission progress observed at timeout**, including accepted
+  `orderId`s and unconfirmed outcomes. The HTTP timeout does not cancel work already in progress, but an order the
+  `504` does not list as accepted or with an unknown outcome was not placed and will not be placed afterwards; a
+  batch stops sending at the timeout.
+  Reconcile unconfirmed orders before retrying; a missing record is not proof of non-execution. See the [Reconciliation Guide](reconciliation-guide.md). The
+  `504` messages from `/order/cancel` and `/order/modify` say that each change in the request may or may not have
+  been applied, and how to check.
+- **`ERROR_SERVER_NOT_READY` has a new message.** It is returned when the trading service did not confirm an order
+  change, which can happen after the change was sent - so the request may or may not have been applied. The old
+  message ("not yet ready. Retry after a short delay.") invited a blind retry. Treat it like a `504`: check the
+  order before sending the request again. The HTTP status is unchanged.
+- **The trading service now refuses placement and modify requests that waited longer than the configured limit**
+  to be delivered to it, for example while it was restarting. Previously they were executed
+  when it came back, possibly minutes later. The refusal is `503` with `result` `ERROR_TRADING_SERVICE_NOT_READY`: the order
+  was not placed, or the modification not applied, and will not be later, so it is safe to send it again after a
+  short delay. This reduces delayed execution after an outage; it is not a deadline covering validation,
+  processing or all subsequent delivery steps. Cancels are exempt from this age check, including disabling only a
+  bracket's stop-loss or take-profit leg (`/order/cancel` with a `role`), and may finish after an HTTP timeout. A
+  cancel refused up front with `503` and `Retry-After` was not sent.
+
+#### Changed: depth snapshots are marked, and a rebuilt book arrives as a snapshot
+
+- **New field `isSnapshot: true` on depth snapshot frames** (absent on deltas). Replace your book with a snapshot;
+  merge deltas. Previously a book rebuilt mid-stream (after a market-data service restart or resync) was sent as a
+  delta, so levels it no longer had stayed in merging clients' books, and a book rebuilt empty was not sent at all.
+  Clients must honor the flag to remove levels absent from a rebuilt book, including an empty book.
+
+#### Added: `dataAsOf` on GET /market/indicator
+
+- `GET /market/indicator` (including `/market/indicator/{indicator}`) now includes `dataAsOf` when a value is
+  present: the value's bar timestamp in epoch milliseconds. `asOf` remains the time the response was built;
+  `live` reports presence, not freshness. Compare `dataAsOf` with `asOf` to judge freshness. `dataAsOf` and `value`
+  are omitted when `live` is false.
+- `GET /market/optionAnalytics` also provides `dataAsOf` for the bar used to compute its analytics. Its `asOf`
+  likewise records response time, and `live` reports whether a value is present. This existing field is now
+  documented here; its behavior is unchanged.
+
+#### Changed: streaming recovery and slow connections
+
+- Connection opens now have a per-user rate limit, shared across tokens and separate from the concurrent-session
+  cap. The default permits a burst of 12 with one open per second replenishment. A refused connection closes with
+  1013 and `Connection rate limit; retry after N ms`, before `hello`. Honor the wait, then use exponential backoff
+  and jitter. Temporarily full server connection capacity uses the same retry contract.
+  Send subscriptions only after `hello`;
+  sending earlier may cause a refusal to appear as 1006 without a reason. Back off the same way.
+- If you answer server pings yourself, the pong must carry the ping's payload unchanged; unsolicited or empty
+  pongs no longer keep a connection alive.
+- A stalled connection no longer blocks other users' heartbeats. Heartbeat failures and slow market-data sessions
+  terminate promptly, releasing their queued data. Their session slot remains occupied until cleanup finishes.
+- Liquidation progress (including the final `end`), option analytics (`BLANKED` included) and indicator values
+  no longer silently lose frames on overload or send failure. The affected connection terminates instead;
+  normal concurrent bursts have room within the send limit.
+  Reconnect and re-subscribe; for liquidation, reconcile with `GET /risk/liquidationRuns/{runId}` because the live
+  feed does not replay missed progress. Do not start a second liquidation merely because the stream disconnected.
+- The admin-risk feed sends `{"feed":"adminrisk","operation":"reset"}` when its view must be replaced.
+  Discard previously stored rows and apply the fresh snapshot.
+- 1012 (service restart): the admin-risk feed's data source was reset while your subscription or its initial
+  snapshot was being set up. You may have received no acknowledgement, or only part of the snapshot.
+  Discard any partial snapshot, reconnect with backoff and re-subscribe.
+- Repeating a positions or balances subscription for the same scope on the same connection is a no-op.
+  A new subscriber receives current state; rapid joins share snapshot requests.
+- Depth, quote and trade frames have a separate outstanding-send bound, including on connections carrying
+  large account or order snapshots. Exceeding that bound disconnects the slow connection (1006); reconnect
+  with backoff and re-subscribe.
+
+#### Fixed: positions and balances after a disconnection or a restart
+
+- Positions and balances are re-read after the API's connection is interrupted, the account service restarts, or
+  it re-initializes its accounts (for example at the start of a trading day), and the current values are sent on
+  the stream. A position closed during such a gap could previously stay open on the stream and in
+  `GET /account/positions` indefinitely, and a balance could stay stale until it next changed. After an interruption
+  of the connection that delivers these updates, `GET /account/positions` and `GET /account/balances` no longer
+  serve the values held before it: an account's values are read from the account service until fresh ones have
+  arrived. A value that was already on its way when the connection dropped can still be served briefly after it
+  returns, until the restated values arrive; reconcile again once they have.
+- A balance snapshot can no longer arrive after a newer update and replace it: snapshots now arrive in order with
+  updates. Previously an older balance could be left on the stream and in `GET /account/balances` until the next
+  change.
+- A second subscriber to an account's `positions` or `balances` stream now receives the current state when it
+  subscribes, instead of only later changes. This also applies to `ALL` subscriptions.
+- Positions, balances and admin-risk frames are no longer skipped for a slow connection. Previously a frame could be
+  dropped silently once a connection fell behind, leaving a closed position or an old balance on screen; now a
+  connection that falls too far behind is closed, and re-subscribing delivers a full snapshot.
+- `adminrisk` rows are kept per currency and regulation bucket (`subAccount`). When two of an account's rows change
+  at the same moment, both are now sent; previously only one was, and the other stayed out of date until it next
+  changed. A snapshot row is never older than an update the session already received. Key stored rows by
+  `accountId` plus `subAccount`, and apply frames in arrival order.
+
+#### Fixed: order streams after a disconnection, a restart or an account reset
+
+- A session that subscribes to an account's `orderUpdates` stream already active on the server now receives its own
+  replay and marker, scoped by its own `sendPrior` and `orderState`. Previously it received only later changes.
+- A `sendPrior=false` stream that stays connected now also receives orders that were placed and finished while the
+  API's connection to the trading platform was interrupted. A stream that itself reconnects should re-subscribe
+  with `sendPrior=true`, or reconcile with `GET /order/updates`, to learn orders that finished while it was away.
+- After an account reset, `GET /order/updates` no longer answers an empty list for an account that still has working
+  orders. Open streams that may hold the account's orders now receive `PRIORS_FAILED` when the reset is applied; the
+  account is then re-read and they receive its working orders plus completed orders, whatever `sendPrior` was: at
+  least every order completed since the server began following the account, which can be earlier than your own
+  subscription. Expect repeats and completed orders you never saw, and apply them as state. Orders the reset removed
+  get no final frame (see below).
+- When the API re-reads an account (after an interruption, a trading-service restart or a reset) and the trading
+  service no longer has a working order, that order is no longer listed by `GET /order/updates`, and open streams
+  receive `PRIORS_FAILED`; the order itself gets no final frame. Previously it stayed listed, and streamed, as
+  working.
+- `PRIORS_FAILED` can therefore arrive mid-stream, more than once, and before or after `PRIORS_COMPLETE`. Treat each
+  one as a reason to reconcile, and debounce: when the account service starts, a stream can receive one for each
+  covered account. `ALL` subscribers receive them without an account id and should reconcile their whole scope. The
+  [marker rules](streaming-overview.md#sendprior-semantics) say when an order missing from `GET /order/updates`
+  counts as no longer tracked; a single read is not enough.
+
+#### Fixed: orders that changed during a brief disconnection
+
+- If the API briefly lost its connection to the trading platform, an order that filled or was cancelled meanwhile
+  could stay listed as working in `GET /order/updates` - and be sent to new `orderUpdates` subscribers as working -
+  until the API was restarted. The API now re-reads its orders when the connection comes back, and sends the
+  corrected state on the `orderUpdates` stream. While the connection over which the API receives order changes is
+  interrupted, `GET /order/updates` and `GET /order/{orderId}` answer `503` with `Retry-After`; once it is back,
+  until an account has been re-read, `GET /order/updates` for that account is answered by the trading service rather
+  than from the orders the API held before the interruption.
+- `GET /order/{orderId}` now always asks the trading service. It could previously answer from a local copy that,
+  after a brief disconnection, still showed an order as working after it had filled.
+
+### 2026-09-16 — A cancel held by a closed market no longer stops the whole flatten
+
+**Changed: `POST /order/flatten` and `POST /risk/liquidateAccounts` when an order's market is shut**
+
+- **Other products are now closed.** If a market is closed or halted, the cancel for an order in it is held
+  until that market reopens, and the order can still fill then. Previously that single held cancel stopped
+  every closing order on the account, so a breached account could keep an open position in a market that was
+  trading normally. Now only positions in the held order's own product are left alone.
+- **A position deliberately left open is reported.** It is counted in `closes.failed`. On
+  `POST /order/flatten` it also appears in `closes.orders[]` with `status` `"ERROR"`, no `orderId`, and a
+  `message` beginning `"NOT closed"` that names the blocking orders by their `referenceId`. The run that
+  flatten creates shows the same row in the account's `orders[]` on `GET /risk/liquidationRuns/{runId}`,
+  with `ok: false`. A run started by `POST /risk/liquidateAccounts` reports the counts only, without
+  per-order rows. The held order is counted in `cancels.failed`, and on a flatten its row says when the
+  cancel is released: at the pre-open for most orders, or only at the open for a market order. An order
+  whose cancel was already held before the request is not cancelled again and is not counted in
+  `cancels.failed`; on a flatten it is listed in `cancels.skippedOrders[]` instead.
+- **`closes.failed` is wider than it was.** It now counts every position this request did not get a closing
+  order onto the market for: a closing order rejected on submission, *or* a position deliberately not closed
+  behind a held cancel. The same widening applies to `failed` under `GET /risk/liquidationRuns`. To tell the
+  two apart, read the `orders[]` rows.
+- **Anything we cannot prove still stops the whole account.** An unreadable order book, a cancel we cannot
+  account for, or an order whose products cannot be established blocks every closing order, exactly as before.
+- **New orders are refused while a whole-account flatten runs** if it will leave the account disabled, and for
+  a short window afterwards while that restriction takes effect in the trading service. Cancels are accepted throughout.
+
+### 2026-09-15 — `PUT /risk/account`: `null` clears a threshold, invalid values are refused
+
+**Changed: how `PUT /risk/account` reads liquidation thresholds**
+
+Read this if you send liquidation thresholds to `PUT /risk/account`, and especially if your client serializes
+unset fields as `null`. These changes apply to the REST endpoint only.
+
+- **An explicit JSON `null` now clears that threshold and switches its rule off.** No other threshold is
+  touched. Previously a `null` was ignored and the stored threshold stayed as it was. If your client fills
+  unset fields with `null`, omit those fields instead, or every update will clear them.
+- **An empty or whitespace-only string is now a `400`.** Previously it was accepted with a `200` and changed
+  nothing. Send `null` to clear a threshold.
+- **A `liquidation_pct_*` value outside greater than 0 and at most 100 is now a `400`.** The range is checked
+  after rounding to two decimal places, the precision it is stored at, so `0.001` is refused. Previously `0`,
+  negative values and values above 100 were stored with a `200`.
+- **Either `400` rejects the whole request.** Nothing in it is applied: not the other fields, and not to any
+  account when you selected several with `accounts` / `groups`.
+- **Unrelated updates no longer switch auto-liquidation off.** An update that changes only
+  `margin_schedule_name` now leaves auto-liquidation as it was. An update that sets
+  `liquidation_max_value_override` or clears a threshold switches auto-liquidation off only when no
+  liquidation rule of any kind is left armed on the account.
+
+### 2026-09-09 — Broker group liquidation is complete, observable, and isolated
+
+`POST /risk/liquidateAccounts` now registers the full resolved account set before dispatch. For these broker
+runs, whenever a run is recorded (see `runId` below for when it is not), `targeted == counts.total` from
+the `liquidations` feed's `begin` frame onward, and every selected account reaches `SUCCEEDED` or
+`FAILED`; an account can no longer disappear merely because its normal start-of-day risk row is missing. Such
+an account is sent through the real account-scoped cancel/position/offset path, with the normal currency and
+liquidity checks still enforced.
+
+Broker group liquidations now run separately from automatic risk liquidation: a large group no longer delays
+automatic liquidations (including start-of-day percentage-loss triggers), and other liquidation requests are
+not held up while a group is being dispatched.
+When the first quote snapshot alone says a positioned market is not open, a broker-requested liquidation now
+re-reads that status up to four times at 25 ms intervals before handing the account to the desk. This covers
+adjacent CME status updates without turning a genuinely closed market into an automatic liquidation. The retry is broker-only;
+automatic liquidation, including start-of-day percentage loss, retains its established single rule check.
+If a server-wide start-of-day freeze begins during group dispatch, the unvisited tail is marked `FAILED` in
+one batch, the response is a `400` that identifies the partial dispatch, and the desk receives one aggregate
+notification. Retry those failed accounts after start-of-day processing.
+
+**Changed: status codes on `POST /risk/liquidateAccounts`**
+
+Read this if your integration branches on the status code. Previously every refusal and every timeout on this
+endpoint was answered `400` and remembered under your `Idempotency-Key`.
+
+- **`504` replaces `400` for a timeout.** When no answer arrives in time the outcome is **unknown**: the
+  liquidation may be running. The `504` is still remembered under your `Idempotency-Key`, so a same-key retry
+  replays it and starts nothing. Do not treat it as a generic retryable 5xx, because resending with a new key
+  can start a second liquidation. A request sent during start-of-day processing is not answered at all and
+  ends as this `504`, not as a `503`. If you sent `run_id`, read `GET /risk/liquidationRuns/{runId}` once
+  start-of-day processing has finished: a run means it started; a `404` means it has not, so resend with a new
+  key and the **same** `run_id`. If the first request then starts late after all, the resend is refused with
+  `409` and liquidates nothing.
+- **New: `503` means nothing was started.** The risk service was not ready to start a liquidation, for example
+  while rebuilding its risk data. No account was touched, no run exists, and your `Idempotency-Key` is
+  released, so retry the complete request, with the same key if you like.
+- **`400` can now mean a partial dispatch.** When start-of-day processing interrupts a group dispatch, the
+  `400` carries the full response body: `runId`, `targeted` (greater than 0, which is how you tell it from a
+  malformed request) and `liquidatedAccounts`. It is remembered under your key, so a same-key retry replays it
+  and retries nothing. Resend the run's `FAILED` accounts with a new key and a new `run_id`.
+- **`runId` can be absent, or name no run.** It is absent when you already have 500 runs of your own that have
+  not completed (the cap is per caller, and the liquidation still proceeds without a recorded run), and on a
+  `504` when you sent no `run_id`. On a `503` or `504` it otherwise only echoes the `run_id` you sent; on a
+  `503` that id is still unused.
+
+### 2026-09-01 — Option analytics say when greeks go blank
+
+- After it has sent values for an option, the `optionAnalytics` stream sends one frame with `"status": "BLANKED"`
+  when that option's analytics stop being available, for example when the option's last price is too old to
+  solve an implied volatility or the market is not quoting. It used to send nothing. The frame carries no greeks
+  or implied volatility. Treat the values you hold for that option as no longer current until the next
+  `"status": "OK"` frame.
+
+### 2026-08-28 — `POST /order/flatten` can be scoped; `cancelAll` is removed
+
+> **Since 2026-08-31, `/order/flatten` flattens one account and `symbols` is required.** `"accountId": "ALL"`,
+> `accounts` / `groups` / `except_accounts`, `cancelSide`, and a request without `symbols` are refused with a `400`
+> that names the problem, and nothing is flattened. Send `["ALL"]` to cover every instrument. To act on several
+> accounts, use `POST /risk/liquidateAccounts`. This entry keeps its original text as the record of this release;
+> the current rules are in [Choosing what it does](order-lifecycle.md#choosing-what-it-does).
+
+**Read this if you call `/order/flatten` or `/order/cancelAll`.** Two breaking changes and one new capability.
+
+#### New: scope a flatten to symbols, a side, or one half of the work
+
+`/order/flatten` takes three new optional fields. Every default is what it did before, so an unchanged `{"confirm": true}` behaves exactly as it always has.
+
+- **`action`** — `CANCEL_AND_FLATTEN` (default), `CANCEL_ONLY`, or `FLATTEN_ONLY`.
+- **`symbols`** — an array of instruments. Omit it, or send `["ALL"]`, for every symbol. A bare symbol (`ES.Z26`) matches on any exchange; an exchange-qualified one (`XCME:ES.Z26`) pins it (since 2026-09-25 a market-data source or exchange nickname such as `CME:` is refused as the prefix). **An empty array does nothing** and returns 207 — it names no instruments, so the request covers none. It never widens to your whole account.
+- **`cancelSide`** — `BUY` or `SELL`, restricting the **cancel phase only**. A position's side is determined by the position, not chosen by you, so this cannot narrow which positions are closed. Sending it with `FLATTEN_ONLY` returns 400 rather than being ignored.
+
+The response echoes what the server actually resolved, in a new `scope` object, and adds `cancels.skippedOrders[]` — working orders the request deliberately left alone, with the reason. Those are **not** failures and are counted in neither `canceled` nor `failed`.
+
+`flat` now means **flat within the scope**. A flatten scoped to one symbol reports `flat: true` when that symbol is closed, whatever else you hold; `CANCEL_ONLY` does not report `flat` at all.
+
+**A scoped flatten does not restrict your other instruments.** Only the symbols you named are restrained while it runs, and cancelling is always still allowed. A whole-account flatten still restrains the whole account, because it is closing all of it.
+
+#### New: `accounts` / `groups` / `except_accounts`
+
+`/order/flatten` also accepts the same target selector as `POST /risk/liquidateAccounts`, with the same set arithmetic:
+
+```
+(all accounts in groups) + (accounts listed) - (except_accounts)
+```
+
+What differs is **who you may name**. Every resolved account is filtered by whether you may *trade* it — never by the admin permission the desk endpoint uses — and naming an account you may not trade **refuses the whole request** rather than silently dropping it, because a silent drop would report a flatten of an account nothing touched.
+
+`except_accounts` works on its own: send it with `"accountId": "ALL"` to flatten everything you can trade except the accounts you name. `accountId` and a target selector are mutually exclusive — a request carrying both is a 400, since it names two different sets and there is no safe way to pick one.
+
+Any of these fields sent as something other than an array is a **400**, not a field we ignore: a value we cannot read is never treated as though you had omitted it, because on this endpoint omitting it changes *which accounts* get flattened.
+
+#### Breaking: omitting `accountId` now means YOUR OWN account
+
+It used to mean *every account you can trade*. For an ordinary account holder those are the same thing and nothing changes. For a **broker or a multi-account trader** they are very different: a bare `{"confirm": true}`, sent meaning "flatten me", used to flatten every client account you cover — at market, irreversibly.
+
+Every other write endpoint on this API resolves an omitted account to the caller; this one now matches. **To flatten everything you can trade, send `"accountId": "ALL"`.** If your login is not itself an account, omitting it now returns 400 telling you to name one.
+
+#### Breaking: `cancelWorkingOrders` is removed
+
+It only ever had one accepted value, and sending `false` returned 400. The capability it originally described now exists under a name that says what it does: **`"action": "FLATTEN_ONLY"`**. Read its documentation first — an order left working can elect after its position is closed and open a **new** position in the opposite direction.
+
+Sending the old field returns 400 naming the replacement, rather than being silently ignored.
+
+#### Breaking: `POST /order/cancelAll` is removed
+
+Use `/order/flatten` with `"action": "CANCEL_ONLY"`. It does strictly more. `cancelAll` could only reach orders it had placed itself, so some working orders were silently missed while the response still reported success. `CANCEL_ONLY` runs through the same engine as a flatten and reaches your whole working-order book — and it can be scoped to a symbol or a side, which `cancelAll` could not.
+
+Migration is a rename plus two fields. Since 2026-08-31 `symbols` is required; `["ALL"]` covers every instrument:
+
+```
+POST /order/cancelAll   {"confirm": true, "accountId": "ABC1234567-1"}
+POST /order/flatten     {"confirm": true, "accountId": "ABC1234567-1", "action": "CANCEL_ONLY", "symbols": ["ALL"]}
+```
+
+The response shape differs: counts move from `canceled`/`failed` at the top level to `cancels.canceled`/`cancels.failed`, matching the rest of `/order/flatten`.
+
+### 2026-08-27 — `POST /order/flatten` now runs through the risk engine
+
+**Read this if you call `/order/flatten`. One request field is withdrawn and two id fields change shape.**
+
+Flatten used to carry its own implementation of cancel-then-close, separate from the one the risk engine uses to force-liquidate an account. Two implementations of the same dangerous operation meant two sets of behaviour to keep correct, and only one of them knew how to stop you trading against your own flatten. There is now one implementation, and flatten uses it.
+
+**What is better**
+
+- **The account holder cannot trade while the account is being flattened.** Orders are refused from the moment the closing begins until it finishes. Previously an order placed mid-flatten could fill and re-open the position that had just been closed — or add to the offset and leave the account positioned the *other way*. Note the restraint is applied to the account's own login: a separate authorised login (a broker, or a multi-account trader) is not restricted by it, because the order gate tests the privilege of whoever submits the order rather than the account's.
+- **Your positions are re-read after your working orders are cancelled**, so the offsetting orders are sized against what you actually hold at that moment rather than against a snapshot taken beforehand.
+- **A cancel that fails is now reported.** It previously was not reported at all. That matters more than it sounds: an order that could not be cancelled is still live and can still elect *after* you are flat.
+- **You can follow a flatten that outlasts the request.** See below.
+
+**What is unchanged**
+
+Your trading permissions and your buying power. Flatten restores the account to exactly the state it was in before the call — it does not disable the account and it does not zero buying power. If the account was restricted beforehand, it is still restricted afterwards.
+
+**Breaking: `cancelWorkingOrders: false` now returns 400**
+
+It used to mean "close my positions but leave my order book alone". The risk engine always cancels before it offsets, and there is no mode that does otherwise. Accepting the flag and cancelling your orders anyway would be the opposite of what it asked for, so the request is refused instead. To close positions without touching working orders, place the closing orders yourself with `POST /order/place`.
+
+**Breaking for anyone parsing them: `cancels[].orderId` and `closes[].orderId` are no longer numeric**
+
+They are still JSON strings and were always documented as opaque. Do not parse them as numbers.
+
+**Corrected 2026-08-28:** for a short period `cancels[].orderId` carried an internal reference rather than the id `POST /order/place` gave you, which made a failed cancel impossible to match against the order you placed. It is now that id again, and the internal one moved to a new `referenceId` field on the same row. The same two fields appear on `cancels.skippedOrders[]` and on the order rows of `GET /risk/liquidationRuns/{runId}`.
+
+**`closes[].orderId` is different and is NOT one of your ids.** A closing order is one *we* created to offset your position, so there is no id of yours to report; that field identifies our order and matches nothing you sent. Use `exchSym`, `side` and `quantity` to see what was closed.
+
+**New: a flatten can answer "still running"**
+
+Cancelling orders and waiting for offsetting fills takes seconds, and on a busy or illiquid market it can outlast the HTTP request. When it does, you get a `207` whose `message` says so. **Do not re-send the request** — that starts a second, independent flatten, which is exactly how an account ends up positioned the other way. Re-read `GET /account/positions`, or follow the run with `GET /risk/liquidationRuns/{runId}`.
+
+**New: `GET /risk/liquidationRuns` is readable with a CLIENT key**
+
+It required BROKER before, because only a broker could start a run. Flatten starts one too, so you can now read your own. You can only ever see runs you started yourself — that is enforced by the risk engine, not by the role.
+
+> **Since 2026-08-31 a flatten covers one account.** If that account is not risk-tracked, or a liquidation is
+> already running on it, the answer is a `400` and your request starts nothing; the account is not named in
+> `untrackedAccounts` or `skippedAccounts`. A `400` whose `message` contains "do NOT re-send" means a
+> liquidation is already running on the account: do not re-send. The current rules are in
+> [Choosing what it does](order-lifecycle.md#choosing-what-it-does).
+
+**New: accounts that cannot be flattened are named**
+
+An account with no start-of-day balance on file is not tracked by the risk engine, so a flatten has nothing to run against and does nothing for it. This used to be indistinguishable from success. It is now a `400` for a single such account, and a `207` naming the account in `untrackedAccounts` when it is one of several in an `ALL` request.
+
+**New: accounts that were already being flattened are named, in `skippedAccounts`**
+
+If a liquidation is already running on an account in scope — the risk engine tripped, your broker flattened your desk, or you sent the request twice — that account is left alone and named in `skippedAccounts`. It *is* being flattened, just not by you and not under your run. **Do not retry it.** A second liquidation reads the same position as the first and sends its own full-size offsetting order, which leaves the account positioned the *other way*.
+
+**New: `run_id` on the request makes a retry safe**
+
+Send `run_id` and the flatten is named by you. You can then follow it on `GET /risk/liquidationRuns/{runId}` without waiting for the response, and re-sending the same `run_id` today is refused with `409` instead of starting a second flatten. Omit it and the server mints one.
+
+This field was described by the `409` response before it was actually read, so a `run_id` you sent was silently dropped and every retry started a genuinely new flatten. It is now honoured. If you retry `/order/flatten` programmatically, send one.
+
+**New: the run tells you what the flatten actually did**
+
+Each account entry on `GET /risk/liquidationRuns/{runId}` now carries `cancels {canceled, failed}` and `closes {submitted, failed}`, and — for runs started by `/order/flatten` — an `orders[]` array naming each order individually. Previously the run reported only a status, so a flatten that outlasted the request pointed you at an endpoint that could not tell you which order was still live.
+
+**New: the response carries `runId`**
+
+A `200` or `207` from `/order/flatten` now returns the liquidation run id as `runId`, including a `207` that says the flatten is still running or that its outcome could not be read. It is absent only when no run was recorded: when `symbols` was an empty array and nothing was flattened, or when the flatten started but no run could be recorded for it, which `message` then says. It was previously mentioned only inside the English `message` on two branches. Poll `GET /risk/liquidationRuns/{runId}` to follow the flatten to completion. Every other response, including a refusal, a `500` and a `504`, carries only `status` and `message`. After a `504`, if you sent your own `run_id`, read `GET /risk/liquidationRuns/{runId}`; otherwise look for the run in `GET /risk/liquidationRuns`.
+
+**New: `ordersTruncated`**
+
+Set when the per-order lists were capped and are not the complete set. The counts stay complete; only the rows are truncated. Both run endpoints have always surfaced this; the flatten response did not, so a partial list was indistinguishable from a whole one.
+
+**Removed: `closes.orders[].result`**
+
+This field has been dropped. It was never emitted in any released response — it is absent from the published OpenAPI document and from every documented example — and nothing populated it after flatten moved to the risk engine. `status` and `message` on the same row carry the outcome. Noted here rather than removed silently, per this changelog's own policy.
+
+**Changed: `503` replaces a misleading `401`**
+
+If we cannot reach the account service to confirm which accounts you may trade, you now get `503`, not `401`. The old behaviour told a fully-permissioned trader "Unauthorized" — with a `WWW-Authenticate` header — during a backend incident, on the panic button. A client seeing that would re-authenticate and give up. **`503` means retry; it does not mean re-authenticate.**
+
+**Corrected: `run_id` length**
+
+The documentation said 64 characters; the server has always validated 200. It now says 200, matching `POST /risk/liquidateAccounts`, which is backed by the same validator. `.` and `..` are refused.
+
+**Corrected: which statuses mean "nothing happened"**
+
+`400`, `401`, `409`, `429` and `503` mean the request was refused before anything was attempted — nothing was cancelled, nothing was closed. Correct the problem and send again.
+
+One `400` is an exception, and the discriminator is the `message`, not a field: a `400` whose message contains **"do NOT re-send"** means a liquidation was already running on that account when your request arrived. Nothing was flattened *by you*, but something is being flattened — so do not re-send, and re-read `GET /account/positions` instead. A `400` about a disabled account likewise is not worth retrying until the desk acts, though it is not dangerous.
+
+Deliberately the `message`: a `400` body carries only `status` and `message`. The per-account lists live on the `200`/`207` envelope only, so a client branching on `skippedAccounts` would find it absent on every `400` and treat the dangerous one as safe.
+
+`500` and `504` mean the outcome is **unknown**; the flatten may be running. Do not re-send on those — re-read `GET /account/positions` and check `GET /risk/liquidationRuns`.
+
+In particular `503` is safe to retry and does not mean re-authenticate.
+
+**New: `504` means "we do not know", not "nothing happened"**
+
+If the risk engine does not answer, or the outcome cannot be reported in time, you now get a `504` saying the flatten may be running. This used to be answered as `400 "nothing happened"`, which invites exactly the retry that must not happen. See "which statuses mean nothing happened" above for the full rule — `504` is not one of them.
+
+### 2026-08-24 — Breaking: a request's `orderId` must be a JSON string
+
+`POST /order/cancel` and `PUT /order/modify`, single and batch, require `orderId` as a JSON string, for
+example `{"orderId": "987654321"}`. A number (`{"orderId": 987654321}`) is refused with `400`
+(`orderId must be a JSON string, not a number - quote it ...`), and nothing in the request is cancelled or
+changed. A number was accepted before, and there was no migration window. Send back the `orderId` string
+exactly as you received it, and never convert it to a number: in JavaScript a number above 2^53-1 loses
+precision. A well-formed string that names no order gets `404`.
+
+### 2026-08 — Breaking: order legs are `legs`; a leg's type and state are `kind` and `status`
+
+**Read this if you place, modify or cancel orders, or read orders from `GET /order/updates`,
+`GET /order/{orderId}` or the `orderUpdates` stream.** These renames were not announced here when they took
+effect, and requests had no migration window. They are recorded here so you can check your integration.
+
+**Requests**
+
+- `POST /order/place`, `PUT /order/modify` and `POST /order/cancel` read an order's legs from `legs`
+  (previously `orders`).
+- On the `MAIN` leg of `POST /order/place`, the price type (`MARKET`, `LIMIT`, `STOP` or `STOP_LIMIT`) is
+  `kind` (previously `orderType`). A `MAIN` leg without `kind` is refused with `400`; the message reads
+  `orderType must be MARKET, LIMIT, STOP, or STOP_LIMIT`, and it means the leg's `kind`. The top-level
+  `orderType` (`FAST_ORDER`, `ORDER`, `POSITION_ORDER`, `POSITION_STOP_LOSS`, `POSITION_TAKE_PROFIT`) is
+  unchanged.
+- A place or modify request that still sends `orders` is refused with `400` (`legs array is required`).
+  Nothing in the request is placed or changed.
+- **A cancel that still sends `orders` is not refused. The array is ignored and the whole order is
+  cancelled: every leg that is still working, the `MAIN` leg included, not only the leg you named.** To
+  cancel only a bracket's stop-loss or take-profit, send `"legs": [{"role": "STOP_LOSS"}]` or
+  `"legs": [{"role": "TAKE_PROFIT"}]`.
+
+**Responses** (`GET /order/updates`, `GET /order/{orderId}` and `orderUpdates` frames)
+
+- Each order's legs are in `legs`. The duplicate `orders` array that was sent beside it since July 2026 is
+  no longer sent. The outer `orders` list of `GET /order/updates`, and each order's `orderType`, are
+  unchanged.
+- Each leg's id is `legId`. The duplicate `subOrderId` is no longer sent.
+- Each leg's price type is `kind` (previously `orderType`), and its state is `status` (previously
+  `orderStatus`).
+
+### 2026-08 — `POST /order/flatten` now confirms you are actually flat
+
+**Behavior change, and a bug fix you should read even if you never touch your client.**
+
+Previously `POST /order/flatten` answered as soon as the closing orders had been **accepted for
+processing**. It reported `200 OK` with `closes.submitted` counting those orders — and it reported
+that identically whether the orders went on to execute or were rejected a moment later. A closing
+order can be rejected after acceptance (an expired contract, a symbol that is currently suspended,
+trading disabled on the account), and when that happened you were told you were flat while you were
+still carrying the position.
+
+**What changed.** Flatten now re-reads your positions after sending the closing orders and reports
+what it found, in a new `flat` field:
+
+| `flat` | Meaning | What to do |
+|---|---|---|
+| `true` | Verified flat. | Nothing. Safe to stop watching. |
+| `false` | Verified **not** flat — positions remain. | Read `message` first. If it says the flatten is still running, says its outcome is unknown, or tells you not to re-send, do **not** re-send: re-read `GET /account/positions` in a few seconds, or follow the run on `GET /risk/liquidationRuns/{runId}`. Otherwise re-check `GET /account/positions`, then close what is left by hand or send the request again. |
+| `null` | Could not be verified: reading your positions failed. | **Do not assume you are flat.** Re-check `GET /account/positions`. |
+
+**What you must change.** If your client keys off the HTTP status or `status`, note that both are
+now stricter: `200` / `"status": "OK"` means everything attempted succeeded **and** the account is
+confirmed flat. A flatten that does not end flat now returns `207` with `"status": "ERROR"` and a
+`message` — where it used to return `200` / `"OK"`. **Check `flat`, not `closes.submitted`.**
+`closes.submitted` still means "accepted for processing" and never meant more than that.
+
+**Also in this change:**
+
+- **New request field `cancelWorkingOrders`** (optional, default `true` — the existing behavior).
+  Set it to `false` to close positions and leave your working orders untouched. Keep the default
+  unless you manage working orders yourself: closing a position does not cancel the protective
+  orders attached to it, so a resting stop can trigger afterwards and open a **new** position in
+  the opposite direction. (Superseded: from 2026-08-27 `false` was refused, and on 2026-08-28 the
+  field was removed. Sending `cancelWorkingOrders` now returns `400`, and nothing is flattened. To
+  leave your working orders alone, send `"action": "FLATTEN_ONLY"`.)
+- **One closing order per position, not per lot.** A position accumulated over several fills used
+  to produce one closing order per fill; it now produces a single netted order per symbol. Total
+  quantity and side are unchanged.
+- **`accountId` is matched case-insensitively** on `POST /order/flatten`.
+  A lowercase account id previously passed validation but matched no working orders, so the cancel
+  phase silently did nothing while the response still read as success.
+- **A failed read is no longer reported as success.** If we cannot read your positions or your
+  working orders, you now get an explicit failure instead of `200` with zero counts, which was
+  indistinguishable from "you had nothing open".
+
+### 2026-08 — `POST /order/place` takes the account in the body, not the query string
+
+**Breaking.** `POST /order/place` no longer reads an `accountId` **query parameter**. The account is
+now named inside the order body, on a leg:
+
+| `orderType`            | Leg that carries `accountId`   |
+| ---------------------- | ------------------------------ |
+| `FAST_ORDER`           | `legs[0]`                      |
+| `ORDER`                | the leg whose `role` is `MAIN` |
+| `POSITION_ORDER`       | the leg whose `role` is `MAIN` |
+| `POSITION_STOP_LOSS`   | `legs[0]`                      |
+| `POSITION_TAKE_PROFIT` | `legs[0]`                      |
+
+**What you must change.** Move `accountId` from the query string onto the leg named above. The
+field name has no aliases — `account` and `account_id` are not read.
+
+**If you send neither**, the order is placed on your own account, as before. That default requires
+that your login *is* an account; a login that merely holds permission over accounts now gets a
+`400` naming the missing field instead of failing further downstream with a confusing error.
+
+Distinguish that `400` from a `503`: the `400` says your login is definitively not an account, and
+retrying will not help — name the account on the leg. The `503` says the server could not load your
+user record to decide, which is usually transient; retry, or name the account explicitly to bypass
+the lookup entirely.
+
+**Behaviour that changed as a side effect, worth knowing:**
+
+- A batch addresses **a different account per element** by naming one on each order's leg. To be precise
+  about what changed: per-element accounts already worked, provided you sent no query parameter — each
+  order in the array was always resolved from its own leg. What the parameter did was override them all
+  and reject as a 400 "mismatch" any element naming a different account. With it gone there is nothing
+  left to conflict with.
+- The old rule "if both the query parameter and a leg `accountId` are present they must match, else
+  400" is gone with the parameter. That check was also **case-sensitive on one side only** — the
+  query value was upper-cased before comparison and the leg value was not, so a caller sending
+  `?accountId=abc123` alongside a leg `"accountId": "abc123"` — the same account, agreeing — was
+  rejected as a mismatch. That false positive is fixed by the removal.
+- A leg `accountId` is now upper-cased before use, matching what the query-parameter path always
+  did. If you send a lower-case id it reaches the engine upper-cased, as it would have before.
+- **Read this one before you deploy.** If you send `?accountId=X` and name no account on any leg, and
+  X is an account you are permissioned on but is *not your own*, you get **no error at all** — you get
+  `201`, and the order is placed on **your own account**, not on X. The parameter is still validated
+  and permission-checked by the framework (so a malformed one is still a 400 and one you are not
+  permissioned for is still a 401), which makes it easy to assume a wrong `accountId` would be caught.
+  In this one case it is not, because nothing about the request is invalid — the account you meant is
+  simply no longer being read. Anyone trading a sub-account this way must move the id onto the leg
+  before upgrading. Grep your integration for `order/place?accountId=`.
+
+### 2026-08 — Exchange nanosecond timestamps
+
+**Additive. Nothing existing changed.**
+
+Where the exchange publishes its own timestamp with nanosecond precision, it is now returned in an
+additional field alongside the millisecond one:
+
+| existing field | new field | where |
+|---|---|---|
+| `bidTime` | `bidTimeNs` | quote snapshots and quote frames |
+| `askTime` | `askTimeNs` | quote snapshots and quote frames |
+| `time` | `timeNs` | each level of a depth frame |
+
+Epoch nanoseconds, as numbers. The millisecond fields are unchanged and keep the same meaning, but
+they are not always present: like the new fields, they are omitted when no source timestamp is
+available. If you ignore the new fields, nothing about your integration changes.
+
+A nanosecond field is present **only when the exchange actually supplied that precision.** It is
+never derived by scaling the millisecond value up, so its absence means the precision genuinely is
+not available for that venue rather than that it was dropped on our side. CME supplies it today;
+other venues may not.
+
+When present, `fieldNs / 1000000` always equals the millisecond field, so the two can never
+disagree and either can be used at millisecond resolution.
+
+Why it was added: previously the exchange timestamp reached you truncated to milliseconds, which
+made two book updates inside the same millisecond indistinguishable and put a floor under any
+latency measurement you made against it. If you difference your own nanosecond receive time against
+a millisecond exchange stamp, the quantisation alone can exceed the figure you are measuring.
+
+
+### 2026-08 — Week-long sessions
+
+- A login token is valid for 7 days on Ironbeam's deployments (previously 2 hours). Logging out, or a security change by an administrator, still ends access before the token expires.
+- An open WebSocket is no longer closed when the token it connected with expires; its subscriptions keep streaming. A new subscription on that connection is refused with `AUTH_EXPIRED`: log in again and open a new connection with the fresh token.
+
+### 2026-08 — Risk & liquidation transparency
+
+**New: liquidation runs — follow a flatten to completion.** `POST /risk/liquidateAccounts` answers when the work has been **accepted and started**, not when it has finished. A group flatten covers accounts that finish one by one over the following seconds to minutes, and until now nothing reported where it had got to. Now every liquidation you request is recorded as a **run** you can follow:
+
+- Name the request yourself with `run_id` (up to 200 characters of `A–Z a–z 0–9 . _ -`) and start polling immediately — or omit it and use the generated `runId` the response echoes. The response also carries `targeted`: how many accounts the request resolved to after group expansion and permission filtering, the denominator you cannot compute yourself.
+- `GET /risk/liquidationRuns/{runId}` — the run's `state` (`RUNNING` until every account has reached a final status, then `COMPLETED`), summary `counts`, and a per-account status: `PENDING`, `IN_PROGRESS`, `SUCCEEDED` or `FAILED`. A `FAILED` account is the signal to involve a human — the run carries no failure reason; the specific cause reaches your office in the liquidation notification email. This endpoint is the **source of truth** for a run.
+- `GET /risk/liquidationRuns` — every run you started today, so a client that lost the id (a timed-out POST, a reloaded dashboard) can find its run again.
+- WebSocket feed **`liquidations`** — the same runs pushed as they change: `begin` when a run starts, paced `progress` counts and batched per-account `accounts` frames while it works, and a single terminal `end` frame carrying the finished run in full. Use it for dashboards; confirm completion with the polling endpoint.
+
+The three views describe a run the same way, from the same record — a client that polls and a client that streams are always told the same thing about the same run.
+
+A `run_id` names **one** liquidation: reusing one the same trading day returns `409` and liquidates nothing. Runs are visible only to the caller who started them, cover the current trading day, and are discarded at end-of-day processing. Liquidations triggered automatically by the risk engine do not create runs — runs track requests you make. `run_id` is independent of `Idempotency-Key`: the header makes a retry safe, `run_id` names the run.
+
+**New: end-of-day drawdown, a ninth auto-liquidation threshold.** Set `liquidation_loss_from_high_of_eod` through `PUT /risk/account` (it also appears in the account's risk settings). It works like the existing "loss from start of day" threshold with one difference that matters: the level is measured from the highest **settled end-of-day** net liquidity the account has ever closed at, not from today's opening value.
+
+The practical effect is that the level **ratchets upward only**:
+
+- close a day at a new high and the level rises with it;
+- lose money and the level stays where it was — it never follows the account down;
+- intraday swings never move it. A profit that appears and fades before the close leaves the level untouched, which is what distinguishes this from the "loss from high of multiday" threshold.
+
+This is the standard futures prop-firm drawdown rule: a $50,000 account with a $2,500 end-of-day drawdown starts with a level of $47,500, and once it closes a day at $60,000 the level is $57,500 permanently.
+
+Deposits and withdrawals move the account value and the level together, so funding an account never pushes it closer to liquidation and a payout never pushes it into one. Resetting an account re-baselines the level from its new starting value.
+
+**New: `maxNetLiquidityEod` on `GET /risk/riskInfo`.** The settled end-of-day high-water mark the threshold above is measured from. `GET /risk/riskInfo` already reported the day and multi-day high-water marks; without this one a client could see its liquidation level move with no way to see what moved it — and this is the only one of the three that can rise without the account ever trading at that level intraday. The XAPI risk feed reports the same value as `MAX_NET_LIQ_EOD`.
+
+**Renamed: the net-liquidity fields on `GET /risk/riskInfo`.** The four snapshot fields now read `startNetLiquidity`, `currentNetLiquidity`, `maxNetLiquidity` and `maxNetLiquidityMultiDay` (previously `startNetLiquidationValue`, `currentNetLiquidationValue`, `maxNetLiquidationValue`, `maxNetLiquidationValueMultiDay`). The values and meanings are unchanged — the names now match the term used everywhere else in the API and in these docs, "net liquidity". The old names are **not** emitted.
+
+**New: `tradingState` on `GET /risk/riskInfo`.** Whether the account may trade right now, and how — `ENABLED`, `REDUCE_RISK_ONLY`, `DISABLED_FOR_DAY` or `DISABLED`. Previously a client could see that a liquidation had happened but had no way to see that the account had been left unable to trade, or whether that would clear by itself. `tradingState` is a property of the **account**, so every subaccount reports the same value. See `GET /risk/riskInfo` for the full capability table, and `POST /risk/setTradingState` to change it.
+
+**Changed: `liquidationEvents` now reports exactly four outcome values, with the origin in the name.** A liquidation triggered by the risk engine (the trader hit an auto-liquidation level) records **`RISK_LIQUIDATION_SUCCESS`** or **`RISK_LIQUIDATION_FAILED`**; a liquidation explicitly requested through `POST /risk/liquidateAccounts` records **`LIQUIDATION_SUCCESS`** or **`LIQUIDATION_FAILED`**. Previously both origins recorded identical `AUTOLIQ_*` values, so API clients could not tell a forced liquidation from a level trigger. A liquidation still in progress shows no event until it reaches an outcome. This applies to `GET /risk/riskInfo` and to the XAPI risk feed (whose `LIQ_EVENTS` array now carries these strings instead of internal numeric codes).
+
+**New: `liquidatedAccounts` on `POST /risk/liquidateAccounts`.** The response names the accounts the request resolved to and you were permitted on — what was handed to the liquidation flow. It is a record of what was **attempted**, not of what succeeded: outcomes arrive afterwards, on the run (`GET /risk/liquidationRuns/{runId}`) and on each account's `liquidationEvents`. It is present on `200` responses, and on a `400` that reports a partial dispatch (`targeted` greater than 0; see the 2026-09-09 entry).
+
+Two things it deliberately does **not** report. Targeting an account you cannot liquidate is not an error — unknown, unpermitted and non-trader targets are ignored and you still get `200`. And an account with no start-of-day balance snapshot ("untracked") is **not liquidated at all, yet is still listed in `liquidatedAccounts`**, because that field is the resolved target set rather than an outcome. Neither case is called out in the response, so treat `liquidatedAccounts` as "what I asked for and was allowed to ask for", never as "what was done". The reliable completion signal is the run: untracked accounts never join it, so `targeted` exceeding `counts.total` tells you some targets were skipped.
+
+**New: `liquidationEvents` on the admin risk surfaces.** `GET /admin/risk/accounts` and the `adminrisk` WebSocket feed now carry `liquidationEvents` on every account row, with the same four values and the same meaning as on `GET /risk/riskInfo`. Previously a liquidation outcome was only visible on the customer risk snapshot, so anything monitoring risk over the admin list or the stream never saw one at all.
+
+**Clarified:** liquidation is asynchronous, so an **empty `liquidationEvents` array does not mean nothing happened** — it means no outcome has been reached yet, or none today. Poll `liquidationEvents` to confirm completion rather than inferring it from buying power or position count.
+
+**Changed: liquidation no longer zeroes an account's buying power.** A liquidation now moves the account to a non-trading `tradingState` instead — automatic liquidations leave it `DISABLED_FOR_DAY`. Buying power is left alone. This removes a long-standing trap for accounts on a **fixed** buying-power rule: because their buying power is not recalculated at end of day, a liquidation that zeroed it left the account unable to trade indefinitely, with nothing to restore it. Do not infer liquidation state from buying power; read `tradingState` and `liquidationEvents`.
+
+**Clarified:** liquidation events reset at end-of-day processing and on account reset — `liquidationEvents` only covers the current trading day.
+
+### 2026-07 — Market data & analytics wave
+
+**New: the Indicators API.** Compute or live-stream any of the server's 166 built-in indicators:
+
+- `GET /market/indicators` — the self-describing indicator catalog (names, categories, parameters, defaults, sub-values), with `?name=` and `?category=` filters.
+- `GET /market/indicator` — a point-in-time value of any indicator for a symbol, by name (`?indicator=SMA&symbol=...&period=20`) or by formula.
+- WebSocket `indicator` feed — subscribe to any indicator live; unsubscribe by `indicatorId`.
+- Full guide: [Indicators API](indicators-api.md), including the categorized reference of all 166 indicators.
+
+**New: the Option Analytics API.** Greeks, implied volatility, and the volatility surface, computed by the same engine that drives the charts:
+
+- `GET /market/optionAnalytics` — snapshot of all 15 greeks + implied vol for an option (optional smile-aware minimum-variance delta).
+- `GET /market/optionVolSurface` — the fitted arbitrage-free volatility smile.
+- WebSocket `optionAnalytics` feed — live greek streaming, with a `greeks` selector; the `indicators` feed additionally accepts a `greeks` parameter for greeks on your own bar cadence.
+- `exerciseStyle` on `/market/optionAnalytics`: responses now report the exercise style actually used (`AMERICAN` / `EUROPEAN` / `UNKNOWN`) plus its source, and an optional `?exerciseStyle=` override forces the pricing model.
+- Full guide: [Option Analytics API](option-analytics-api.md).
+
+**Improved:** indicator documentation is now generated from the indicators' own metadata (parameters, defaults, ranges, sub-values) and grouped by category — see the [reference](indicators-api.md#indicator-reference).
+
+### 2026-07-15 — `PUT /order/modify` refuses a change it cannot apply
+
+- A modify the order could not take used to answer `200` while the order kept its old values. It is now refused: `409` with `result` `ERROR_UPDATE_REJECTED` when the change breaks an order rule (for example a quantity below the filled quantity), or `400` with `ERROR_UPDATE_PARAM_INVALID` when a requested value cannot be resolved on the order. An accepted modify that changes nothing is still `200` with `ERROR_NONE`.
+
+### 2026-07 — Client order ids and v3 wire shapes
+
+- 2026-07-01: `clOrdId` on order placement. Attach your own id to `POST /order/place` (a value longer than 128 characters is cut to 128); it is echoed on every read of the order and on the `orderUpdates` stream. This is the foundation of safe timeout recovery — see the [Reconciliation Guide](reconciliation-guide.md).
+- 2026-07-21, **breaking for typed clients**: `orderId` is a JSON string in every response; it was a number on the place, cancel, modify and flatten responses. Order, leg, fill and position times (`updateTime`, `fillTime`) are RFC 3339 UTC strings with a nine-digit fraction; they were epoch numbers. Leg times have millisecond resolution. Market-data times such as `bidTime`, `askTime` and `asOf` remain epoch milliseconds. Each fill in an order record carries `sessionDate`, its trading session as `yyyy-MM-dd` (for an order working across several sessions, the latest session's date), and each leg carries `statusMsg`, the reason for a rejection or cancel when one is available.
+
+> **Availability.** Features listed here roll out per deployment. If an endpoint documented above returns 404 on your deployment, it has not been rolled out to you yet — confirm timing with your account manager.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

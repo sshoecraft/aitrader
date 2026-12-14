@@ -3,15 +3,15 @@ import './App.css';
 import Header from './components/Header';
 import PositionsTable from './components/PositionsTable';
 import OrdersTable from './components/OrdersTable';
-import JournalFeed from './components/JournalFeed';
+import LedgerTable from './components/LedgerTable';
+import TasksPanel from './components/TasksPanel';
 import HeatPanel from './components/HeatPanel';
 import { useAllocationPanels } from './components/AllocationPanel';
 import type { RailPanel } from './components/AllocationPanel';
 import LogPeek from './components/LogPeek';
-import AnalyzeModal from './components/AnalyzePanel';
 import SettingsPanel from './components/SettingsPanel';
 import LogViewer from './components/LogViewer';
-import { getStatus, getSettings, sellPosition, cancelOrder, triggerBuyCycle, getPortfolioHistory } from './api';
+import { getStatus, getSettings, sellPosition, cancelOrder, getPortfolioHistory } from './api';
 import type {
   Position, Order, AccountInfo, AvailableTypes, HeatInfo, HealthInfo,
 } from './types';
@@ -203,10 +203,7 @@ function App() {
   // portfolio_history journal series — the same source the header chart uses.
   const [dayPLFromHistory, setDayPLFromHistory] = useState<number | null>(null);
   const [accountType, setAccountType] = useState<string | null>(null);
-  // Browser tab title prefix: the configured portd_name if set, else "Trader".
-  const [titleName, setTitleName] = useState('Trader');
   const [error, setError] = useState<string | null>(null);
-  const [analyzeOpen, setAnalyzeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -266,30 +263,31 @@ function App() {
     const abs = Math.abs(effectiveDayPL).toLocaleString('en-US', {
       minimumFractionDigits: 2, maximumFractionDigits: 2,
     });
-    document.title = `${titleName} ${sign}$${abs}`;
-  }, [effectiveDayPL, titleName]);
+    document.title = `${window.uiTitle ?? 'AITrader'} ${sign}$${abs}`;
+  }, [effectiveDayPL]);
 
   useEffect(() => {
-    // broker_options.account_type & portd_name rarely change; fetch once on mount.
+    // broker_options.account_type rarely changes; fetch once on mount.
     getSettings().then(s => {
       const entry = s['broker_options.account_type'];
       const v = entry?.current ?? entry?.default;
       if (typeof v === 'string') setAccountType(v.toLowerCase());
-
-      const nameEntry = s['portd_name'];
-      const name = nameEntry?.current ?? nameEntry?.default;
-      if (typeof name === 'string' && name.trim().length > 0) setTitleName(name.trim());
     }).catch(() => { /* ignore — buying-power cell just won't render */ });
   }, []);
 
-  async function handleSell(symbol: string) {
+  async function handleSell(position: Position) {
+    if (position.instrument_id == null) {
+      alert(`Cannot sell ${position.symbol}: the broker has not identified this instrument yet`);
+      return null;
+    }
     try {
-      const result = await sellPosition(symbol) as { order_id: string; state: string };
+      const result = await sellPosition(position.instrument_id) as { order_id: string; state: string };
       await refresh();
       return result ?? null;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sell failed';
-      alert(`Failed to sell ${symbol}: ${msg}`);
+      alert(`Failed to sell ${position.symbol}: ${msg}`);
+      await refresh();
       return null;
     }
   }
@@ -309,15 +307,6 @@ function App() {
     ...allocPanels.slice(1),
   ]), [allocPanels]);
 
-  async function handleTriggerBuyCycle() {
-    try {
-      await triggerBuyCycle();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Trigger failed';
-      alert(`Failed to trigger buy cycle: ${msg}`);
-    }
-  }
-
   return (
     <div className="app">
       <Header
@@ -330,10 +319,8 @@ function App() {
         refreshing={refreshing}
         availableTypes={availableTypes}
         accountType={accountType}
-        onAnalyzeOpen={() => setAnalyzeOpen(true)}
         onSettingsOpen={() => setSettingsOpen(true)}
         onLogOpen={() => setLogOpen(true)}
-        onTriggerBuyCycle={handleTriggerBuyCycle}
         heroPanels={<>
           {allocPanels[0]?.node}
           <HeatPanel heat={heat} />
@@ -351,13 +338,13 @@ function App() {
             totalHeat={heat?.total_heat ?? 0}
           />
           <OrdersTable orders={orders} onCancel={handleCancelOrder} />
-          <JournalFeed reloadKey={lastUpdated?.getTime() ?? 0} />
+          <TasksPanel />
+          <LedgerTable reloadKey={lastUpdated?.getTime() ?? 0} />
         </div>
 
         <DraggableRail panels={railPanels} />
       </main>
 
-      <AnalyzeModal open={analyzeOpen} onClose={() => setAnalyzeOpen(false)} />
       <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <LogViewer open={logOpen} onClose={() => setLogOpen(false)} />
     </div>

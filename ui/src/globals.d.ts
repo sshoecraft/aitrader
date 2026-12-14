@@ -10,6 +10,9 @@ declare global {
     // Explicit API base (overrides host:port). portd mode sets this to a
     // same-origin path like "/aitrader-api". See bin/trader_ui / src/api.ts.
     __API_BASE__?: string;
+    // The dashboard's name in the browser tab (settings.toml ui_title, sent
+    // as trader_ui --title). Absent in a bare `npm run dev`.
+    uiTitle?: string;
   }
 }
 

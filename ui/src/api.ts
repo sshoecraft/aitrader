@@ -1,9 +1,9 @@
-import type { Position, AccountInfo, AvailableTypes, HeatInfo, HealthInfo, Order, AnalysisResult, TradePeriod, TradesResponse, TradeTransaction, RoundTrip, JournalEntry } from './types';
+import type { Position, AccountInfo, AvailableTypes, HeatInfo, HealthInfo, Order, LedgerPeriod, LedgerResponse, LedgerFill } from './types';
 
 // API host/port resolution, highest precedence first:
 //   1. RUNTIME: window.__API_PORT__ / window.__API_HOST__ injected by the
 //      trader_ui server's /config.js route (set via --api-port / --api-host).
-//      This needs no rebuild — it lives in the systemd service file.
+//      This needs no rebuild.
 //   2. BUILD-TIME: VITE_API_PORT baked into the bundle (legacy fallback).
 //   3. Default: 2499 (the aitrader dashboard API default; see config.py).
 //      Only hit in a bare `npm run dev` with no runtime /config.js injection.
@@ -39,9 +39,11 @@ function parsePosition(raw: Record<string, unknown>): Position {
     market_value: Number(raw.market_value ?? 0),
     unrealized_pl: Number(raw.unrealized_pl ?? 0),
     unrealized_plpc: Number(raw.unrealized_plpc ?? 0),
+    pl_of_equity: 0,
     side: String(raw.side ?? 'long'),
     cost_basis: Number(raw.cost_basis ?? 0),
     asset_class: String(raw.asset_class ?? ''),
+    instrument_id: raw.instrument_id != null ? Number(raw.instrument_id) : null,
     // FX reciprocal (null for everything else). Parsed defensively: an older
     // API build simply omits the key, and the row then renders as it always did.
     inverse: raw.inverse && typeof raw.inverse === 'object'
@@ -63,6 +65,7 @@ function parsePosition(raw: Record<string, unknown>): Position {
     sector: typeof raw.sector === 'string' && raw.sector ? raw.sector : null,
     industry: typeof raw.industry === 'string' && raw.industry ? raw.industry : null,
     expiry: String(raw.expiry ?? ''),
+    open_now: typeof raw.open_now === 'boolean' ? raw.open_now : null,
   };
 }
 
@@ -112,14 +115,21 @@ export async function getStatus(): Promise<StatusData> {
     buying_power: Number(acctRaw.buying_power ?? 0),
     portfolio_value: Number(acctRaw.portfolio_value ?? 0),
   };
+  for (const p of positions) {
+    p.pl_of_equity = account.equity > 0 ? p.unrealized_pl / account.equity : 0;
+  }
 
   // Available types
   const rawTypes = (raw.available_types ?? {}) as Record<string, unknown>;
+  // A key present with null = the broker could not say (unknown); an absent
+  // key = this broker has no such class (closed).
+  const typeFlag = (k: string): boolean | null =>
+    k in rawTypes && rawTypes[k] === null ? null : Boolean(rawTypes[k]);
   const availableTypes: AvailableTypes = {
-    stock: Boolean(rawTypes.stock),
-    crypto: Boolean(rawTypes.crypto),
-    forex: Boolean(rawTypes.forex),
-    futures: Boolean(rawTypes.futures),
+    stock: typeFlag('stock'),
+    crypto: typeFlag('crypto'),
+    forex: typeFlag('forex'),
+    futures: typeFlag('futures'),
   };
 
   // Heat: use /status heat if present, otherwise compute from positions
@@ -150,26 +160,24 @@ export async function getStatus(): Promise<StatusData> {
   return { positions, orders, account, heat, health, availableTypes, lastSync, version, dayPL };
 }
 
-export async function sellPosition(symbol: string): Promise<unknown> {
-  const res = await fetch(`${API_BASE}/sell?symbol=${encodeURIComponent(symbol)}`, {
-    method: 'POST',
-  });
+async function postAction(path: string, what: string): Promise<unknown> {
+  const res = await fetch(`${API_BASE}${path}`, { method: 'POST' });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(text || `Sell error: ${res.status} ${res.statusText}`);
+    throw new Error(text || `${what} error: ${res.status} ${res.statusText}`);
   }
   return res.json();
 }
 
+// Close the whole position in one instrument at market; the broker cancels
+// every working order on it first (or refuses, closing nothing).
+export async function sellPosition(instrumentId: number): Promise<unknown> {
+  return postAction(`/sell?instrument_id=${encodeURIComponent(String(instrumentId))}`, 'Sell');
+}
+
+// Cancel one working order by perm_id, on whichever connection placed it.
 export async function cancelOrder(orderId: string): Promise<unknown> {
-  const res = await fetch(`${API_BASE}/cancel/${encodeURIComponent(orderId)}`, {
-    method: 'POST',
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(text || `Cancel error: ${res.status} ${res.statusText}`);
-  }
-  return res.json();
+  return postAction(`/cancel/${encodeURIComponent(orderId)}`, 'Cancel');
 }
 
 export interface PortfolioHistory {
@@ -197,92 +205,12 @@ export interface Bar {
 
 export type BarsResponse = Record<string, Bar[]>;
 
-export async function getBars(symbols: string, timeframe: string, start?: string): Promise<BarsResponse> {
-  const params = new URLSearchParams({ symbols, timeframe });
-  if (start) params.set('start', start);
-  return fetchJson<BarsResponse>(`/bars?${params.toString()}`);
-}
-
 // Benchmark (VTI) series for the relative-performance overlay. Sourced server-side
 // from a broker-INDEPENDENT feed (Yahoo), keyed on the chart period — so every node
 // shows the same benchmark regardless of broker. Same {symbol: Bar[]} shape as /bars.
 export async function getBenchmark(symbol: string, period: string): Promise<BarsResponse> {
   const params = new URLSearchParams({ symbol, period });
   return fetchJson<BarsResponse>(`/benchmark?${params.toString()}`);
-}
-
-function parseTransaction(raw: Record<string, unknown>): TradeTransaction {
-  return {
-    ...raw,
-    id: Number(raw.id ?? 0),
-    symbol: String(raw.symbol ?? ''),
-    side: String(raw.side ?? ''),
-    quantity: Number(raw.quantity ?? 0),
-    price: Number(raw.price ?? 0),
-    total_value: Number(raw.total_value ?? 0),
-    commission: Number(raw.commission ?? 0),
-    strategy: typeof raw.strategy === 'string' && raw.strategy ? raw.strategy : null,
-    is_day_trade: Boolean(raw.is_day_trade),
-    executed_at: String(raw.executed_at ?? ''),
-    asset_type: typeof raw.asset_type === 'string' && raw.asset_type ? raw.asset_type : null,
-  };
-}
-
-function parseRoundTrip(raw: Record<string, unknown>): RoundTrip {
-  return {
-    symbol: String(raw.symbol ?? ''),
-    pnl: Number(raw.pnl ?? 0),
-    pnl_pct: Number(raw.pnl_pct ?? 0),
-    buy_executed_at: String(raw.buy_executed_at ?? ''),
-    sell_executed_at: String(raw.sell_executed_at ?? ''),
-    holding_hours: Number(raw.holding_hours ?? 0),
-  };
-}
-
-export async function getTrades(period: TradePeriod): Promise<TradesResponse> {
-  const raw = await fetchJson<Record<string, unknown>>(`/trades?period=${encodeURIComponent(period)}`);
-  const tx = Array.isArray(raw.transactions) ? raw.transactions : [];
-  const rt = Array.isArray(raw.round_trips) ? raw.round_trips : [];
-  return {
-    period: String(raw.period ?? period) as TradePeriod,
-    start: typeof raw.start === 'string' ? raw.start : null,
-    end: String(raw.end ?? ''),
-    count: Number(raw.count ?? tx.length),
-    realized_pnl: Number(raw.realized_pnl ?? 0),
-    transactions: (tx as Record<string, unknown>[]).map(parseTransaction),
-    round_trips: (rt as Record<string, unknown>[]).map(parseRoundTrip),
-  };
-}
-
-function parseJournalEntry(raw: Record<string, unknown>): JournalEntry {
-  const meta = raw.meta && typeof raw.meta === 'object' && !Array.isArray(raw.meta)
-    ? (raw.meta as Record<string, unknown>)
-    : null;
-  return {
-    id: Number(raw.id ?? 0),
-    time: String(raw.time ?? ''),
-    kind: String(raw.kind ?? ''),
-    symbol: typeof raw.symbol === 'string' && raw.symbol ? raw.symbol : null,
-    text: String(raw.text ?? ''),
-    tags: typeof raw.tags === 'string' && raw.tags ? raw.tags : null,
-    meta,
-  };
-}
-
-// Shared by the trader and aitrader APIs: GET /journal?limit=&kind=&symbol=&since=
-// `since` is an ISO-8601 UTC instant; `time` on each entry is UTC on the wire.
-export async function getJournal(
-  opts: { limit?: number; kind?: string; symbol?: string; since?: string } = {},
-): Promise<{ entries: JournalEntry[] }> {
-  const params = new URLSearchParams();
-  if (opts.limit != null) params.set('limit', String(opts.limit));
-  if (opts.kind) params.set('kind', opts.kind);
-  if (opts.symbol) params.set('symbol', opts.symbol);
-  if (opts.since) params.set('since', opts.since);
-  const qs = params.toString();
-  const raw = await fetchJson<Record<string, unknown>>(`/journal${qs ? `?${qs}` : ''}`);
-  const arr = Array.isArray(raw.entries) ? raw.entries : [];
-  return { entries: (arr as Record<string, unknown>[]).map(parseJournalEntry) };
 }
 
 export interface SettingEntry {
@@ -324,22 +252,89 @@ export async function deleteSettings(keys: string[]): Promise<SettingsData> {
   return (data.settings ?? data) as SettingsData;
 }
 
-export interface ReviewData {
-  symbol: string;
-  asset_type: string;
-  reviewed_at: string;
-  content?: string;
-  record?: Record<string, unknown>;
-  format?: string;
+// The ledger: every fill in the period, newest first, with the period's totals.
+export async function getLedger(period: LedgerPeriod): Promise<LedgerResponse> {
+  const raw = await fetchJson<Record<string, unknown>>(`/trades?period=${encodeURIComponent(period)}`);
+  const arr = Array.isArray(raw.fills) ? raw.fills : [];
+  const num = (v: unknown) => (v == null ? null : Number(v));
+  return {
+    period,
+    count: Number(raw.count ?? arr.length),
+    realized_pnl: Number(raw.realized_pnl ?? 0),
+    commission: Number(raw.commission ?? 0),
+    fills: (arr as Record<string, unknown>[]).map((f): LedgerFill => ({
+      time: String(f.time ?? ''),
+      side: String(f.side ?? ''),
+      symbol: String(f.symbol ?? ''),
+      qty: Number(f.qty ?? 0),
+      price: Number(f.price ?? 0),
+      total: num(f.total),
+      currency: f.currency == null ? null : String(f.currency),
+      reason: String(f.reason ?? ''),
+      realized_pnl: num(f.realized_pnl),
+      commission: num(f.commission),
+      exec_id: String(f.exec_id ?? ''),
+    })),
+  };
 }
 
-export async function getReview(symbol: string): Promise<ReviewData | null> {
-  const res = await fetch(`${API_BASE}/review?symbol=${encodeURIComponent(symbol.toUpperCase())}`);
+export interface ControlTask {
+  task: number;
+  kind: string;
+  state: string;
+  text: string;
+  position: number;
+  stop: number | null;
+  waiting: string | null;
+  expires: string | null;
+}
+
+export interface ControlReport {
+  report: number;
+  at: string;
+  task: number | null;
+  what: string;
+  text: string;
+}
+
+export interface ControlTasks {
+  enabled: boolean;
+  tasks: ControlTask[];
+  reports: ControlReport[];
+  error?: string;
+}
+
+// The control plane's open tasks and newest reports (GET /tasks). `enabled`
+// is false in an instance that runs no control plane.
+export async function getTasks(): Promise<ControlTasks> {
+  const res = await fetch(`${API_BASE}/tasks`);
   if (!res.ok) {
-    if (res.status === 404) return null;
-    throw new Error(`Review error: ${res.status} ${res.statusText}`);
+    throw new Error(`Tasks error: ${res.status} ${res.statusText}`);
   }
-  return await res.json() as ReviewData;
+  const raw = await res.json() as Record<string, unknown>;
+  const tasks = Array.isArray(raw.tasks) ? raw.tasks as Record<string, unknown>[] : [];
+  const reports = Array.isArray(raw.reports) ? raw.reports as Record<string, unknown>[] : [];
+  return {
+    enabled: Boolean(raw.enabled),
+    error: raw.error ? String(raw.error) : undefined,
+    tasks: tasks.map(t => ({
+      task: Number(t.task ?? 0),
+      kind: String(t.kind ?? ''),
+      state: String(t.state ?? ''),
+      text: String(t.text ?? ''),
+      position: Number(t.position ?? 0),
+      stop: t.stop == null ? null : Number(t.stop),
+      waiting: t.waiting == null ? null : String(t.waiting),
+      expires: t.expires == null ? null : String(t.expires),
+    })),
+    reports: reports.map(r => ({
+      report: Number(r.report ?? 0),
+      at: String(r.at ?? ''),
+      task: r.task == null ? null : Number(r.task),
+      what: String(r.what ?? ''),
+      text: String(r.text ?? ''),
+    })),
+  };
 }
 
 export interface LogTail {
@@ -367,25 +362,4 @@ export async function getLog(bytes?: number): Promise<LogTail> {
     truncated: Boolean(raw.truncated),
     content: String(raw.content ?? ''),
   };
-}
-
-export async function analyzeSymbol(symbol: string, includeReview: boolean): Promise<AnalysisResult> {
-  const url = `${API_BASE}/analyze/${encodeURIComponent(symbol.toUpperCase())}?include_review=${includeReview}`;
-  const res = await fetch(url, { method: 'POST' });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(text || `Analysis error: ${res.status} ${res.statusText}`);
-  }
-  return res.json() as Promise<AnalysisResult>;
-}
-
-export async function triggerBuyCycle(): Promise<unknown> {
-  const res = await fetch(`${API_BASE}/actions/restart-buyer`, {
-    method: 'POST',
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(text || `Trigger buy cycle error: ${res.status} ${res.statusText}`);
-  }
-  return res.json();
 }

@@ -2,10 +2,8 @@
 """trader-ui launcher with ports from settings.toml — portable across users.
 
 The dashboard UI (trader_ui) needs an explicit serve port (--port) and the
-backend API port (--api-port). Hardcoding those in the systemd unit isn't
-portable: host-global ports, so every user would collide. This thin launcher
-reads them from ~/.config/aitrader/settings.toml so the SAME aitrader-ui.service
-works for any user:
+backend API port (--api-port). This thin launcher (the aitrader-ui compose
+service's command) reads them from ~/.config/aitrader/settings.toml:
 
   * api_port — settings.toml key (default 2499). aitrader-api reads the same key,
                so backend and UI always agree.
@@ -17,8 +15,9 @@ allocates and the SPA reaches the API via Caddy's /<portd_name>-api/ path (not a
 port) — see aitrader/portd.py. portd absent → the settings.toml defaults above.
 
 trader_ui injects --api-port into the SPA at runtime via its /config.js route, so
-no rebuild is needed to point the UI at a different API port. Extra args are
-passed straight through to trader_ui.
+no rebuild is needed to point the UI at a different API port. The dashboard's
+name in the browser tab (settings.toml ui_title) goes the same way, as --title.
+Extra args are passed straight through to trader_ui.
 """
 import os
 import sys
@@ -46,4 +45,4 @@ else:
     api_args = ["--api-port", str(s.api_port)]
 
 trader_ui = os.path.expanduser("~/.local/bin/trader_ui")
-os.execv(trader_ui, [trader_ui, "--port", str(ui_port), *api_args, *sys.argv[1:]])
+os.execv(trader_ui, [trader_ui, "--port", str(ui_port), *api_args, "--title", s.ui_title, *sys.argv[1:]])

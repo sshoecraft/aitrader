@@ -1,0 +1,35 @@
+#!/bin/bash
+# Heap and portfolio-worker health of each IB Gateway JVM in a host's
+# ib-gateway container (TRADING_MODE=both runs two: Jts_live, Jts_paper).
+#
+#   scripts/gateway-heap [host]        (default: clyde)
+#
+# One line per JVM: time, mode, pid, committed/used heap, whether its
+# JTS-PortfolioPartitionMgr thread is alive (1) or gone (0), CPU seconds.
+# When that thread dies the Gateway keeps queueing portfolio updates for it,
+# the heap fills (-Xmx768m), GC takes the CPU and API clients time out. Run
+# it repeatedly to see the heap's growth curve. GC.heap_info does not pause
+# the JVM; the thread dump stops it only for a safepoint.
+#
+# Needs jattach (github.com/jattach/jattach, the static binary) at
+# /tmp/jattach inside the container: docker cp it in once; a container
+# restart keeps it, a recreate does not.
+set -euo pipefail
+HOST=${1:-clyde}
+
+ssh -o ConnectTimeout=5 "$HOST" docker exec -i -u ibgateway ib-gateway sh -s <<'EOF'
+tck=$(getconf CLK_TCK)
+now=$(date -u +%FT%TZ)
+for p in /proc/[0-9]*; do
+  pid=${p#/proc/}
+  # A process can exit between the glob and the read.
+  mode=$({ tr '\0' '\n' < "$p/cmdline"; } 2>/dev/null | grep -o 'Jts_[a-z]*' | head -1 || true)
+  [ -n "$mode" ] || continue
+  heap=$(/tmp/jattach "$pid" jcmd GC.heap_info 2>/dev/null | grep -o 'committed [0-9]*K, used [0-9]*K' | head -1 || true)
+  # The launcher scripts name Jts_* too; only a JVM answers jattach.
+  [ -n "$heap" ] || continue
+  worker=$(/tmp/jattach "$pid" threaddump 2>/dev/null | grep -c 'JTS-PortfolioPartitionMgr' || true)
+  set -- $(cut -d' ' -f14,15 "$p/stat")
+  echo "$now $mode pid=$pid $heap portfolio_worker=$worker cpu_s=$(( ($1 + $2) / tck ))"
+done
+EOF

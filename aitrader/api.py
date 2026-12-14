@@ -1,64 +1,49 @@
-"""aitrader API — FastAPI dashboard backend for trader-ui.
+"""aitrader API — the dashboard's backend (FastAPI).
 
-PURE INFRASTRUCTURE. It surfaces data the system already has (broker truth +
-journal + settings) and performs mechanical control actions (close a position,
-cancel an order, edit settings). It makes NO trading decisions and encodes no
-strategy — same hard boundary as the MCP servers.
+PURE INFRASTRUCTURE. Everything it shows comes from the broker daemon's
+database (broker.db), which the daemon's recorder keeps current — account,
+positions and open orders every 30 s, executions every 5 min, an equity
+snapshot every 15 min — plus the daemon's action log. Its two controls, close
+a position and cancel an order, are the owner's hands on the account; they go
+through the same broker daemon the trader uses, as the `dashboard` role, and
+decide nothing.
 
-It owns its OWN broker connection (client_id 80, small pools) so it works
-alongside the autonomous agent (which uses client_id 40-67) on the one paper
-gateway. A human action here (e.g. a manual sell) is just broker truth the agent
-will reconcile next cycle — no coordination needed.
-
-Matches the contract ui/src/api.ts expects (the UI reaches the API on api_port,
-default 2499). `/review` is real:
-it assembles the agent's own recorded rationale (position-of-record + the symbol's
-journal entries) — a pure read of what the agent wrote, no reviewer cognition.
+Matches the contract ui/src/api.ts expects (the UI reaches the API on
+api_port, default 2499).
 
 Run: aitrader-api  (host/port from settings.toml: api_host, api_port=2499)
 """
 
-__version__ = "0.8.0"
+__version__ = "1.0.0"
 
-import glob
 import json
 import os
 import re
 import threading
 import time
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import tomllib
 import tomli_w
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 import aitrader
-from aitrader import journal_db
-from aitrader.asset_types import classify_symbol, normalize_crypto_symbol
+from aitrader.broker import BrokerError, client
+from aitrader.broker import config as broker_config
+from aitrader.broker import db
 from aitrader.config import settings, DEFAULTS
-from aitrader.timeutil import utcnow, utcnow_iso, to_et, UTC, parse_iso, et_display
+from aitrader.timeutil import utcnow, utcnow_iso, to_et, UTC, parse_iso, et_day_start_iso
 
 app = FastAPI(title="aitrader API", version=__version__)
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
 )
 
-_broker = None
-_journal = None
-
-# Short cache for /status (the dashboard polls it every few seconds; each call is
-# 4 broker requests). Caching the snapshot keeps the broker-call rate low and
-# avoids IBKR Error 322 (too many account-summary subscriptions).
-STATUS_TTL = 3.0
-_status_cache = {"ts": 0.0, "data": None}
-_status_lock = threading.Lock()
-
-# A security's industry classification is static reference data, so it's cached
-# for the process lifetime — keyed by symbol → {"sector":.., "industry":..}.
-# Definitive answers (including "no classification") are cached; transient broker
-# failures are not, so they retry on the next status fetch.
-_classification_cache = {}
+DB = None
+DB_LOCK = threading.Lock()
 
 # The benchmark series (VTI by default) for the dashboard's relative-performance
 # overlay comes from a BROKER-INDEPENDENT source, NOT the node's broker feed.
@@ -77,6 +62,7 @@ _benchmark_lock = threading.Lock()
 # timeframe, so 1W vs 2W (both hourly) and 1M..1Y (all daily) get the right span.
 YAHOO_RANGE_INTERVAL = {
     "1D": ("1d", "5m"),
+    "2D": ("5d", "5m"),     # Yahoo has no 2-day range; the chart samples what it needs
     "1W": ("5d", "60m"),
     "2W": ("1mo", "60m"),
     "1M": ("1mo", "1d"),
@@ -140,79 +126,15 @@ def fetch_benchmark_bars(symbol, period):
     return bars
 
 
-def build_data_broker():
-    """Build + connect the optional market-DATA broker (settings.data_broker), or
-    None if unset. Mirrors mcp/broker_server.build_data_broker so the dashboard
-    shows the SAME prices the agent sees (e.g. Alpaca's tape covers pre/after
-    hours where IBKR's paper feed is empty). Inlined rather than imported to keep
-    the API process free of the MCP server module + FastMCP import."""
-    name = settings().data_broker
-    if not name:
-        return None
-    if name == "alpaca":
-        from aitrader.brokers.alpaca import AlpacaBroker
-        from aitrader.credentials import load_alpaca_credentials
-        api_key, secret_key = load_alpaca_credentials()
-        b = AlpacaBroker(api_key, secret_key, paper=True,
-                         data_feed=settings().alpaca_data_feed)
-        b.connect()
-        return b
-    raise ValueError(f"Unknown data_broker: {name!r} (expected 'alpaca' or unset)")
 
 
-def broker():
-    """Lazy execution broker per settings.broker ∈ {ibkr, alpaca, myse}, wrapped
-    in a BrokerRouter when settings.data_broker is set (so dashboard prices use
-    the same data feed the agent sees). The API owns its OWN connection: IBKR on
-    client_id 80 with small pools (low-traffic dashboard); alpaca/myse just
-    connect. Paper-only fuse per backend. A data-broker failure degrades to the
-    execution broker for data — it never takes the dashboard down."""
-    global _broker
-    if _broker is None:
-        from aitrader.brokers.router import BrokerRouter
-
-        name = settings().broker or "ibkr"
-        if name == "ibkr":
-            from aitrader.brokers.ibkr import IBKRBroker
-            execution = IBKRBroker(client_id=80, allow_live=settings().allow_live,
-                                   pool_sizes={"orders": 1, "status": 1, "data": 1})
-        elif name == "alpaca":
-            from aitrader.brokers.alpaca import AlpacaBroker
-            from aitrader.credentials import load_alpaca_credentials
-            api_key, secret_key = load_alpaca_credentials()
-            execution = AlpacaBroker(api_key, secret_key,
-                                     paper=not settings().allow_live,
-                                     data_feed=settings().alpaca_data_feed)
-        elif name == "myse":
-            from aitrader.brokers.myse import MYSEBroker
-            from aitrader.credentials import load_myse_credentials
-            creds = load_myse_credentials()
-            execution = MYSEBroker(host=creds["host"], api_key=creds["api_key"])
-        else:
-            raise ValueError(f"Unknown broker: {name!r} (expected ibkr|alpaca|myse)")
-        execution.connect()
-
-        data = None
-        try:
-            data = build_data_broker()
-        except Exception as exc:
-            import sys
-            print(f"WARNING: data_broker unavailable, using execution broker for "
-                  f"data: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-
-        _broker = BrokerRouter(execution, data=data,
-                               data_broker_types=settings().data_broker_types)
-    return _broker
-
-
-def journal():
-    # check_same_thread=False: FastAPI serves sync endpoints across a threadpool,
-    # so this one connection is read from multiple worker threads. The API only
-    # reads the journal, so cross-thread reads are safe.
-    global _journal
-    if _journal is None:
-        _journal = journal_db.get_db(check_same_thread=False)
-    return _journal
+def broker_db():
+    """broker.db, read-only, opened once the daemon has created it."""
+    global DB
+    with DB_LOCK:
+        if DB is None:
+            DB = db.connect(broker_config.db_path(broker_config.load()), readonly=True)
+        return DB
 
 
 # ── shape helpers (match trader-ui parsers) ───────────────────────────────
@@ -262,56 +184,121 @@ def fx_inverse(symbol, qty, price):
     }
 
 
-def map_position(p):
-    """Broker position dict → the Position shape the UI expects. Defaults for
-    fields filled later by mechanical enrichment against broker truth:
-    stop/limit/to_stp/to_lim (protective orders), sector/industry (classification),
-    heat (risk-at-stop). `trail` has no broker source here → stays null.
 
-    `expiry` is carried through as-is (empty string when absent/non-futures):
-    two positions sharing one canonical symbol (a futures roll can leave an
-    old-expiry contract open alongside a new one, see ibkr.py held_contracts)
-    are otherwise indistinguishable in this shape — dropping expiry here hid
-    that distinction from the dashboard/CLI entirely."""
-    qty = float(p.get("qty") or p.get("position") or 0)
-    avg = float(p.get("avg_entry_price") or p.get("avg_price") or p.get("average_cost") or 0)
-    cur = float(p.get("current_price") or p.get("market_price") or 0)
+# The heat totals per class; an options position counts in the total only.
+HEAT_BUCKETS = {"us_equity": "stock", "crypto": "crypto", "forex": "forex", "futures": "futures"}
+
+ASSET_CLASS_MAP = {"STK": "us_equity", "CRYPTO": "crypto", "CASH": "forex", "FUT": "futures",
+                   "CONTFUT": "futures", "OPT": "options", "FOP": "options"}
+
+# The broker's order types in the words the protective-order matcher and the
+# UI use.
+ORDER_TYPES = {"MKT": "market", "LMT": "limit", "STP": "stop", "STP LMT": "stop_limit",
+               "TRAIL": "trailing_stop", "TRAIL LIMIT": "trailing_stop_limit"}
+
+
+def display_symbol(contract):
+    if contract.get("sec_type") == "CASH":
+        return f"{contract.get('symbol')}/{contract.get('currency')}"
+    return contract.get("symbol") or ""
+
+
+def session_open(hours, zone, now=None):
+    """Whether `now` falls inside one of the broker's published trading-hours
+    segments ("20261029:1700-20261030:1600;20261031:CLOSED", in `zone`).
+    None when there are no hours or the zone is unknown."""
+    if not hours or not zone:
+        return None
+    try:
+        tz = ZoneInfo(zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    now = now or utcnow()
+    for seg in hours.split(";"):
+        if "CLOSED" in seg or "-" not in seg:
+            continue
+        a, _, b = seg.partition("-")
+        try:
+            start = datetime.strptime(a, "%Y%m%d:%H%M").replace(tzinfo=tz)
+            end = datetime.strptime(b, "%Y%m%d:%H%M").replace(tzinfo=tz)
+        except ValueError:
+            continue
+        if start <= now < end:
+            return True
+    return False
+
+
+def map_position(p):
+    """A recorded broker position (with its contract details) -> the Position
+    shape the UI expects. Prices are restated in the units the contract is
+    QUOTED in, which is cents for grains, softs and livestock: IBKR's
+    portfolio market price for those is dollars per unit and its average cost
+    is dollars per contract (a short MZW read 6.2715 beside a 646 stop and a
+    628.35 entry, and the dashboard put the stop 100x away). The quoted price
+    is restated from market value, which is dollars for every contract, over
+    dollars per quoted point (multiplier / price magnifier)."""
+    c = p.get("contract") or {}
+    info = p.get("details") or {}
+    sec = c.get("sec_type") or "STK"
+    qty = float(p.get("position") or 0)
+    avg_cost = float(p.get("avg_cost") or 0)
+    cur = float(p.get("market_price") or 0)
     mv = float(p.get("market_value") or 0)
-    upl = float(p.get("unrealized_pl") or p.get("unrealized_pnl") or p.get("unrealizedPNL") or 0)
-    cost = float(p.get("cost_basis") or (avg * qty)) or 0
+    upl = float(p.get("unrealized_pnl") or 0)
+    mult = float(c.get("multiplier") or 0) or 1.0
+    if sec in ("FUT", "CONTFUT"):
+        point = mult / float(info.get("price_magnifier") or 1)
+        if qty and mv:
+            cur = abs(mv / (qty * point))
+        avg = avg_cost / point
+    elif sec in ("OPT", "FOP"):
+        avg = avg_cost / mult
+    else:
+        avg = avg_cost
+    cost = qty * avg_cost
+    symbol = display_symbol(c)
     return {
-        "symbol": p.get("symbol", ""),
-        # The same position in the reciprocal pair (FX only, else None). The
-        # broker's own report above is untouched — this is the other way of
-        # reading it, so the row agrees with the journal without disagreeing
-        # with get_positions.
-        "inverse": fx_inverse(p.get("symbol", ""), qty, cur),
+        "symbol": symbol,
+        "instrument_id": c.get("instrument_id"),
+        "inverse": fx_inverse(symbol, qty, cur),
         "qty": qty, "avg_entry_price": avg, "current_price": cur,
         "market_value": mv, "unrealized_pl": upl,
-        "unrealized_plpc": (upl / cost) if cost else 0,
-        "side": p.get("side") or ("long" if qty >= 0 else "short"),
+        # |cost|: a short's cost basis is negative, and the signed division
+        # showed a winning short as a percentage loss.
+        "unrealized_plpc": (upl / abs(cost)) if cost else 0,
+        "side": "long" if qty >= 0 else "short",
         "cost_basis": cost,
-        "asset_class": p.get("asset_class") or p.get("asset_type") or "",
-        "expiry": p.get("expiry") or "",
+        "asset_class": ASSET_CLASS_MAP.get(sec, "us_equity"),
+        "expiry": c.get("expiry") or "",
         # no risk engine here:
         "stop": 0, "has_broker_stop": False, "trail": None, "limit_price": 0,
         "has_broker_limit": False, "heat": 0, "to_stp": 0, "to_lim": 0,
-        "sector": None, "industry": None,
+        "sector": info.get("category"), "industry": info.get("industry"),
+        # Inside this contract's own published session right now (null when
+        # the broker gave no hours).
+        "open_now": session_open(info.get("trading_hours"), info.get("time_zone")),
     }
 
 
 def map_order(o):
+    c = o.get("contract") or {}
+    ot = o.get("order_type") or ""
+    trailing = ot.startswith("TRAIL")
     return {
-        "id": str(o.get("id") or o.get("order_id") or ""),
-        "symbol": o.get("symbol", ""),
-        "side": o.get("side", ""),
-        "type": o.get("type") or o.get("order_type", ""),
-        "qty": float(o.get("qty") or o.get("quantity") or 0),
-        "stop_price": float(o.get("stop_price") or 0),
+        "id": str(o.get("perm_id") or o.get("order_id") or ""),
+        "symbol": display_symbol(c),
+        "side": (o.get("action") or "").lower(),
+        "type": ORDER_TYPES.get(ot, ot.lower()),
+        "qty": float(o.get("quantity") or 0),
+        # A trailing stop's current (ratcheted) trigger is its stop price.
+        "stop_price": float((o.get("trail_stop_price") if trailing else o.get("stop_price")) or 0),
         "limit_price": float(o.get("limit_price") or 0),
+        "trail_percent": o.get("trail_percent"),
+        "trail_amount": o.get("trail_amount"),
         "status": o.get("status", ""),
-        "order_ref": o.get("order_ref", ""),
-        "expiry": o.get("expiry") or "",
+        "order_ref": o.get("order_ref") or "",
+        "client_id": o.get("client_id"),
+        "expiry": c.get("expiry") or "",
     }
 
 
@@ -382,6 +369,15 @@ def enrich_positions_with_protective_orders(positions, orders):
             if "stop" in otype and sp > 0:
                 p["stop"] = sp
                 p["has_broker_stop"] = True
+                # A trailing stop reports its CURRENT ratcheted trigger as
+                # stop_price, so everything above is already right; `trail` is
+                # the distance it keeps behind the high-water mark, and it now
+                # has a broker source (it did not before the order type
+                # existed). Percent when that is how it was placed, else the
+                # price-unit amount.
+                trail = o.get("trail_percent") or o.get("trail_amount")
+                if "trailing" in otype and trail:
+                    p["trail"] = float(trail)
                 if cur > 0:
                     # Progress toward the stop, NOT remaining distance: 100% = price
                     # is AT the stop, >100% = price has crossed PAST it (breached).
@@ -395,31 +391,6 @@ def enrich_positions_with_protective_orders(positions, orders):
                 p["has_broker_limit"] = True
                 if cur > 0:
                     p["to_lim"] = abs(lp - cur) / cur
-
-
-def enrich_positions_with_sector(b, positions):
-    """Fill each equity position's sector/industry from the broker's factual
-    IBKR industry classification. Cached process-wide (it's static reference
-    data); forex/crypto/futures carry no classification and stay null. Pure
-    lookup against broker truth — no screen, score, or opinion."""
-    for p in positions:
-        if p.get("asset_class") != "us_equity":
-            continue
-        sym = p.get("symbol")
-        if not sym:
-            continue
-        if sym not in _classification_cache:
-            try:
-                # Cache the definitive answer (including "no classification");
-                # leave transient failures uncached so they retry next fetch.
-                _classification_cache[sym] = b.get_classification(sym) or {}
-            except Exception:
-                continue
-        cls = _classification_cache.get(sym) or {}
-        if cls.get("sector"):
-            p["sector"] = cls["sector"]
-        if cls.get("industry"):
-            p["industry"] = cls["industry"]
 
 
 def enrich_positions_with_heat(positions, equity):
@@ -460,7 +431,7 @@ def enrich_positions_with_heat(positions, equity):
             at_risk = mv * (dist / cur) if dist > 0 else mv
         p["heat"] = (at_risk / equity) if equity > 0 else 0.0
         total += at_risk
-        bucket = classify_symbol(str(p.get("symbol", "")), p.get("asset_class")).value
+        bucket = HEAT_BUCKETS.get(p.get("asset_class"))
         if bucket in buckets:
             buckets[bucket] += at_risk
 
@@ -477,92 +448,149 @@ def enrich_positions_with_heat(positions, equity):
     }
 
 
-def broker_or_error():
-    """Return (broker, None) or (None, error_dict) if the gateway is unreachable."""
+
+
+def market_flags():
+    """Whether each asset class's market is open right now, from the exchange
+    calendars (aitrader.sessions). A fact about the clock, not about any
+    instrument; the trader's market_status answers from IBKR's hours."""
+    from aitrader import sessions
     try:
-        return broker(), None
-    except Exception as exc:
-        return None, {"connected": False, "error": f"{type(exc).__name__}: {exc}"}
+        sched = sessions.week_schedule(utcnow(), 1, ("stock", "futures", "forex", "crypto"))
+    except Exception:
+        return {}
+    classes = sched["classes"]
+    flags = {k: bool(v.get("open_now")) for k, v in classes.items() if "open_now" in v}
+    flags["options"] = flags.get("stock")
+    return flags
 
 
-# ── status / account ──────────────────────────────────────────────────────
+EMPTY_HEAT = {"total_heat": 0, "stock_heat": 0, "crypto_heat": 0, "forex_heat": 0,
+              "futures_heat": 0, "position_count": 0}
+
+
+# ── control: close a position, cancel an order ────────────────────────────
+
+def refresh_live():
+    """Have the broker record now, so the next /status shows the action."""
+    try:
+        client.record()
+    except BrokerError:
+        pass
+
+
+@app.post("/cancel/{perm_id}")
+def cancel(perm_id: str):
+    """Cancel one working order by perm_id. The broker sends the cancel on the
+    connection that placed the order (IBKR lets only the placing client id
+    cancel), so the trader's orders can be cancelled here."""
+    try:
+        result = client.call("cancel_order", {"perm_id": int(perm_id)}, role="dashboard")
+    except (BrokerError, ValueError) as exc:
+        return Response(f"{type(exc).__name__}: {exc}", status_code=502)
+    refresh_live()
+    return result
+
+
+@app.post("/sell")
+def sell(instrument_id: int):
+    """Close the whole position in one instrument at market.
+
+    Every working order on that instrument is cancelled first, on the
+    connection that placed it: a stop left behind would fill after the close
+    and open a position the other way. If any of them cannot be cancelled
+    (placed by a program the broker holds no connection for), nothing is
+    closed and the refusal is returned."""
+    try:
+        orders = client.call("open_orders", {"all_clients": True}, role="dashboard")
+    except BrokerError as exc:
+        return Response(f"BrokerError: {exc}", status_code=502)
+    working = [o for o in orders if (o.get("contract") or {}).get("instrument_id") == instrument_id]
+    cancelled, refused = [], []
+    for o in working:
+        try:
+            client.call("cancel_order", {"perm_id": int(o["perm_id"])}, role="dashboard")
+            cancelled.append(o["perm_id"])
+        except (BrokerError, KeyError, TypeError, ValueError) as exc:
+            refused.append({"perm_id": o.get("perm_id"), "client_id": o.get("client_id"), "error": str(exc)})
+    if refused:
+        refresh_live()
+        return JSONResponse({"error": "working orders on this instrument could not be cancelled; "
+                                      "the position was not closed",
+                             "refused": refused, "cancelled": cancelled}, status_code=409)
+    try:
+        result = client.call("close_position", {"contract": {"instrument_id": instrument_id},
+                                                "reason": "manual sell"}, role="dashboard")
+    except BrokerError as exc:
+        refresh_live()
+        return JSONResponse({"error": str(exc), "cancelled": cancelled}, status_code=502)
+    refresh_live()
+    close = result.get("close_order") or {}
+    return {"order_id": close.get("order_id"), "perm_id": close.get("perm_id"),
+            "state": close.get("status"), "cancelled": cancelled, "close": result}
+
 
 @app.get("/health")
 def health():
-    b, err = broker_or_error()
-    return {"status": "ok" if b else "disconnected", "connected": bool(b),
-            "version": aitrader.__version__}
+    try:
+        h = client.health()
+    except BrokerError as exc:
+        return {"status": "disconnected", "connected": False, "error": str(exc),
+                "version": aitrader.__version__}
+    return {"status": "ok" if h.get("healthy") else "degraded", "connected": bool(h.get("healthy")),
+            "version": aitrader.__version__, "broker": h}
 
 
 @app.get("/status")
 def status():
-    # Serve the cached snapshot if it's fresh; otherwise fetch once (under a lock
-    # so concurrent pollers don't all hit the broker). TTL ~3s.
-    now = time.monotonic()
-    if _status_cache["data"] is not None and now - _status_cache["ts"] < STATUS_TTL:
-        return _status_cache["data"]
-    with _status_lock:
-        now = time.monotonic()
-        if _status_cache["data"] is not None and now - _status_cache["ts"] < STATUS_TTL:
-            return _status_cache["data"]
-        data = compute_status()
-        _status_cache["data"] = data
-        _status_cache["ts"] = time.monotonic()
-        return data
-
-
-def compute_status():
-    b, err = broker_or_error()
-    if err:
-        return {"connected": False, "error": err["error"], "positions": [],
-                "orders": [], "account": {}, "available_types": {},
-                "heat": {"total_heat": 0, "stock_heat": 0, "crypto_heat": 0,
-                         "forex_heat": 0, "futures_heat": 0, "position_count": 0},
-                "version": aitrader.__version__, "last_sync": utcnow_iso(), "day_pl": 0}
-    acct = b.get_account()
-    positions = [map_position(p) for p in (b.get_positions() or [])]
-    # list_all_open_orders (reqAllOpenOrders) so the dashboard sees the agent's
-    # orders too — the API is a different IBKR client than the agent. NON-FATAL:
-    # if the broker's orders endpoint is slow/degraded (e.g. Alpaca's /v2/orders
-    # hanging), serve account+positions+equity anyway rather than hanging the whole
-    # dashboard — positions just miss protective-order enrichment this cycle.
+    """The account as the broker daemon last recorded it. `as_of` is when;
+    `error` is the last read's failure, if it failed (the data shown is then
+    the last good read)."""
     try:
-        orders = [map_order(o) for o in (b.list_all_open_orders() or [])]
+        live = db.live_read(broker_db())
     except Exception as exc:
-        import sys
-        print(f"WARNING: open-orders fetch failed; serving status without orders: "
-              f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        orders = []
+        live = {}
+        open_error = f"{type(exc).__name__}: {exc}"
+    else:
+        open_error = None
+    acct_row = live.get("account") or {}
+    summary = ((acct_row.get("data") or {}).get("summary")) or {}
+    errors = [f"{k}: {r['error']}" for k, r in live.items()
+              if k in ("account", "positions", "orders") and r.get("error")]
+    if open_error:
+        errors.append(open_error)
+    if not summary:
+        return {"connected": False, "error": "; ".join(errors) or "the broker has recorded no account yet",
+                "positions": [], "orders": [], "account": {}, "available_types": market_flags(),
+                "heat": EMPTY_HEAT, "version": aitrader.__version__, "last_sync": None, "as_of": None,
+                "day_pl": 0}
+    positions = [map_position(p) for p in ((live.get("positions") or {}).get("data") or [])]
+    orders = [map_order(o) for o in ((live.get("orders") or {}).get("data") or [])]
     enrich_positions_with_protective_orders(positions, orders)
-    enrich_positions_with_sector(b, positions)
-    try:
-        available = b.get_available_types()
-    except Exception:
-        available = {}
-    equity = float(acct.get("equity") or 0)
-    cash = float(acct.get("cash") or 0)
-    # Settled cash is what's actually deployable today; unsettled is proceeds still
-    # in T+1/T+2 settlement (the binding constraint on a CASH account). IBKR returns
-    # SettledCash; brokers that don't expose it default to "all settled" (unsettled 0).
-    settled_cash = float(acct.get("settled_cash") or cash)
-    unsettled_cash = round(cash - settled_cash, 2)
+    equity = float(summary.get("NetLiquidation") or 0)
+    cash = float(summary.get("TotalCashValue") or 0)
+    # Settled cash is what's deployable today; unsettled is proceeds still in
+    # settlement.
+    settled_cash = float(summary.get("SettledCash") or cash)
     heat = enrich_positions_with_heat(positions, equity)
+    as_of = acct_row.get("recorded_at")
     return {
-        "connected": True,
+        "connected": not errors,
+        "error": "; ".join(errors) or None,
         "account": {
-            "account": acct.get("account", ""),
             "equity": equity, "cash": cash,
-            "buying_power": float(acct.get("buying_power") or 0),
+            "buying_power": float(summary.get("BuyingPower") or 0),
             "settled_cash": settled_cash,
-            "unsettled_cash": unsettled_cash,
-            "portfolio_value": float(acct.get("portfolio_value") or equity),
+            "unsettled_cash": round(cash - settled_cash, 2),
+            "portfolio_value": equity,
         },
         "positions": positions,
         "orders": orders,
         "heat": heat,
-        "available_types": available,
+        "available_types": market_flags(),
         "version": aitrader.__version__,
-        "last_sync": utcnow_iso(),
+        "last_sync": as_of,
+        "as_of": as_of,
         "day_pl": day_pl(equity),
     }
 
@@ -579,82 +607,9 @@ def day_pl(current_equity):
     ET midnight of the current ET day and convert it back to a UTC instant for
     the `since` filter — the filter calendar then matches the display calendar.
     """
-    et_day_start = to_et(utcnow()).replace(hour=0, minute=0, second=0, microsecond=0)
-    since = et_day_start.astimezone(UTC).isoformat()
-    rows = journal_db.equity_read(journal(), limit=500, since=since)
-    if not rows:
-        return 0
-    first = rows[-1].get("equity")  # equity_read is newest-first BY ts; last = earliest today
+    first = db.equity_first_since(broker_db(), et_day_start_iso())
     return (current_equity - float(first)) if first else 0
 
-
-# ── control: close / cancel ───────────────────────────────────────────────
-
-@app.post("/sell")
-def sell(symbol: str):
-    b, err = broker_or_error()
-    if err:
-        return Response(err["error"], status_code=503)
-    tag = f"ui-sell-{symbol}-{utcnow().date().isoformat()}"
-    try:
-        return b.close_position(symbol, client_tag=tag)
-    except Exception as exc:
-        # A broker rejection is not a server fault: an unhandled exception here
-        # became a bare 500 whose only detail lived in the service journal, so
-        # the UI could say nothing but "500 Internal Server Error". Return the
-        # broker's own words as the body instead.
-        return Response(f"{type(exc).__name__}: {exc}", status_code=502)
-
-
-@app.post("/thesis/check")
-def thesis_check(symbol: str = ""):
-    """Re-evaluate the agent's own open theses against the live tape.
-
-    This exists so a level that breaks WHILE THE AGENT SLEEPS becomes a recorded
-    event at the price that broke it, rather than something noticed on the next
-    wake at whatever the price is by then. The agent sleeps for up to ~2h at a
-    time; an invalidation is worth much less if it is only ever read late.
-
-    It runs here rather than in a new process because this service already holds
-    a broker connection (client_id 80). A second connection would contend for a
-    client id on IBKR — the same reason the equity recorder reads `/status` over
-    HTTP instead of connecting.
-
-    Mechanical only, and identical to what the agent's own `thesis_check` tool
-    runs: it records what it saw and settles conditions the agent itself wrote.
-    It places no order, closes no position, and decides nothing.
-    """
-    from aitrader import memory_db, thesis as thesis_mod
-
-    b, err = broker_or_error()
-    if err:
-        return Response(err["error"], status_code=503)
-    conn = None
-    try:
-        conn = memory_db.get_db(settings().memory_db or None)
-        return thesis_mod.check_open(b, conn, symbol=symbol.strip() or None)
-    except Exception as exc:
-        return Response(f"{type(exc).__name__}: {exc}", status_code=502)
-    finally:
-        try:
-            if conn is not None:
-                conn.close()
-        except Exception:
-            pass
-
-
-@app.post("/cancel/{order_id}")
-def cancel(order_id: str):
-    b, err = broker_or_error()
-    if err:
-        return Response(err["error"], status_code=503)
-    try:
-        return b.cancel_order(order_id)
-    except Exception as exc:
-        return Response(f"{type(exc).__name__}: {exc}", status_code=502)
-
-
-# ── market data ───────────────────────────────────────────────────────────
 
 # Rolling-window lengths (days) for portfolio_history periods that aren't a
 # calendar boundary. 1A = "1 annum" — the name trader-ui's chart sends for 1Y.
@@ -665,8 +620,9 @@ def portfolio_since(period):
     """Lower-bound UTC-ISO timestamp for a portfolio_history period, or None for
     'ALL' (no bound). Ported from trader's resolve logic, ET-aware to match the
     display calendar: 1D = since ET midnight today (like day_pl, and like the UI's
-    "1D = since local midnight" intent — NOT a broker 'last session'); YTD = since
-    ET Jan 1; everything else is a rolling N-day window. Snapshots are stored as
+    "1D = since local midnight" intent — NOT a broker 'last session'); 2D = since ET
+    midnight yesterday (warrior's 2D); YTD = since ET Jan 1; everything else is a
+    rolling N-day window. Snapshots are stored as
     UTC ISO strings, so calendar boundaries are computed in ET then converted to a
     UTC instant for the `ts >= ?` filter."""
     p = (period or "").upper()
@@ -674,6 +630,8 @@ def portfolio_since(period):
         return None
     if p == "1D":
         start = to_et(utcnow()).replace(hour=0, minute=0, second=0, microsecond=0)
+    elif p == "2D":
+        start = (to_et(utcnow()) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     elif p == "YTD":
         start = to_et(utcnow()).replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
     else:
@@ -691,7 +649,12 @@ def downsample_snapshots(rows, timeframe):
     the server honor it. Sub-day timeframes (5Min/15Min/1H) bucket by fixed epoch
     windows; day-or-larger (1D/1W) bucket by ET calendar date/ISO-week (the display
     calendar, CLAUDE.md §6). The most recent row always survives (it's the last
-    bucket's close). Unknown/empty timeframe or <=2 rows → returned unchanged."""
+    bucket's close). Unknown/empty timeframe or <=2 rows → returned unchanged.
+
+    The first row is kept as is, ahead of the buckets: it is the period's opening
+    equity, the base every P&L is measured from. Folded into its bucket, the base
+    became that bucket's close: 1Y on weekly buckets started at the first week's
+    Sunday close and read −$7,002.16 where the account was down $8,503.49."""
     if not rows or len(rows) <= 2:
         return rows
     m = re.match(r"\s*(\d+)\s*(min|h|hour|d|day|w|week)\s*$", timeframe or "", re.I)
@@ -711,13 +674,13 @@ def downsample_snapshots(rows, timeframe):
             return (iso[0], iso[1])
         return et.strftime("%Y-%m-%d")  # day bucket (ET calendar date)
 
-    out, prev = [], object()
-    for r in rows:
+    out, prev = rows[:1], object()
+    for r in rows[1:]:
         try:
             k = bucket_key(r)
         except Exception:
             k = object()  # unparseable ts → keep it as its own point
-        if out and k == prev:
+        if len(out) > 1 and k == prev:
             out[-1] = r  # same bucket → keep the later (close) sample
         else:
             out.append(r)
@@ -727,17 +690,19 @@ def downsample_snapshots(rows, timeframe):
 
 @app.get("/portfolio_history")
 def portfolio_history(period: str = "1M", timeframe: str = "1D"):
-    """Equity curve from the journal's equity snapshots (IBKR has no native
-    history; snapshots come from the agent + the cron recorder, see
-    docs/snapshot-recorder.md). Honors `period` by filtering on a date window
-    (NOT a fixed row cap) so every range — 1D/1W/1M/3M/1Y/YTD/ALL — returns its
-    own window, then downsamples to `timeframe` (one close per bucket) so wide
-    ranges render smooth instead of saw-toothed — see downsample_snapshots."""
+    """Equity curve from the broker's equity snapshots (one every ~15 min).
+    Honors `period` by a date window (not a row cap), then downsamples to
+    `timeframe` (one close per bucket) so wide ranges render smooth.
+
+    The curve ends at the latest recorded account equity (every ~30 s), not
+    at the last snapshot, so the period P&L is not up to 15 min stale."""
     since = portfolio_since(period)
-    # since-filtered, then oldest-first. High limit is a safety backstop only —
-    # the window is bounded by `since`, not by the count (ALL has no since, so the
-    # limit does cap it; ample headroom at the recorder's ~96 snapshots/day).
-    rows = list(reversed(journal_db.equity_read(journal(), limit=200000, since=since)))
+    rows = list(reversed(db.equity_read(broker_db(), limit=200000, since=since)))
+    summary = ((db.live_read(broker_db()).get("account") or {}).get("data") or {}).get("summary") or {}
+    live_equity = float(summary.get("NetLiquidation") or 0)
+    if live_equity > 0:
+        # Before downsampling, so it becomes the last bucket's close.
+        rows.append({"ts": utcnow_iso(), "equity": live_equity})
     rows = downsample_snapshots(rows, timeframe)
     equity = [float(r.get("equity") or 0) for r in rows]
     ts = [r.get("ts") for r in rows]
@@ -746,23 +711,7 @@ def portfolio_history(period: str = "1M", timeframe: str = "1D"):
     plpc = [(e - base) / base if base else 0 for e in equity]
     return {"equity": equity, "profit_loss": pl, "profit_loss_pct": plpc,
             "timestamp": ts, "base_value": base, "period": period,
-            "timeframe": timeframe, "source": "equity_snapshots"}
-
-
-@app.get("/bars")
-def bars(symbols: str, timeframe: str = "1Day", start: str = None):
-    b, err = broker_or_error()
-    if err:
-        return Response(err["error"], status_code=503)
-    syms = [s for s in symbols.split(",") if s]
-    raw = b.get_bars(syms, timeframe=timeframe, start=start) or {}
-    out = {}
-    for sym, blist in raw.items():
-        out[sym] = [{"t": x.get("t") or x.get("ts"), "o": x.get("o") or x.get("open"),
-                     "h": x.get("h") or x.get("high"), "l": x.get("l") or x.get("low"),
-                     "c": x.get("c") or x.get("close"), "v": x.get("v") or x.get("volume")}
-                    for x in (blist or [])]
-    return out
+            "timeframe": timeframe, "source": "equity_snapshots", "live": live_equity > 0}
 
 
 @app.get("/benchmark")
@@ -776,70 +725,92 @@ def benchmark(symbol: str = "VTI", period: str = "1D"):
     return {(symbol or "VTI").upper(): fetch_benchmark_bars(symbol, period)}
 
 
-@app.get("/snapshot/{symbol}")
-def snapshot(symbol: str):
-    b, err = broker_or_error()
-    if err:
-        return Response(err["error"], status_code=503)
-    return b.get_snapshot(symbol)
+
+
+def fill_reason(order_type, realized_pnl, from_dashboard, given):
+    """The ledger's Reason for a fill. A stop that filled and closed or
+    reduced a position reads as stopped out, whatever was said when it was
+    placed; a stop that opened one (a stop entry) is an entry like any other.
+    The dashboard's Sell reads as a manual sell. Otherwise the reason the
+    trader gave with the order, and with none, what the fill was: an entry
+    (it opened or added to a position: IBKR reports no realized P&L for it)
+    or how the position was closed."""
+    ot = order_type or ""
+    if from_dashboard:
+        return "manual sell"
+    if realized_pnl is not None and ot in ("STP", "STP LMT"):
+        return "stopped out"
+    if realized_pnl is not None and ot.startswith("TRAIL"):
+        return "trailing stop"
+    if given:
+        return given
+    if realized_pnl is None:
+        return "entry"
+    if ot == "LMT":
+        return "take profit" if realized_pnl > 0 else "limit exit"
+    if ot == "MKT":
+        return "market close"
+    return f"{ot.lower()} close" if ot else "close"
 
 
 @app.get("/trades")
-def trades(period: str = "all"):
-    """Executions from the broker as 'transactions'. Round-trip P&L pairing is
-    not reconstructed here (v1) — round_trips is empty."""
-    b, err = broker_or_error()
-    txs = []
-    if b:
-        try:
-            fills = b.get_fill_activities() or []
-        except Exception:
-            fills = []
-        for i, f in enumerate(fills):
-            txs.append({
-                "id": i, "symbol": f.get("symbol", ""), "side": f.get("side", ""),
-                "quantity": float(f.get("qty") or f.get("quantity") or 0),
-                "price": float(f.get("price") or f.get("fill_price") or 0),
-                "total_value": float(f.get("value") or 0),
-                "commission": float(f.get("commission") or 0),
-                "strategy": None, "is_day_trade": False,
-                "executed_at": f.get("time") or f.get("executed_at") or "",
-                "asset_type": f.get("asset_type"),
-            })
-    return {"period": period, "start": None, "end": utcnow_iso(), "count": len(txs),
-            "realized_pnl": 0, "transactions": txs, "round_trips": []}
+def trades(period: str = "1D"):
+    """The ledger: every fill on the account in the period, newest first, as
+    a trade — time, buy/sell, symbol, quantity, price, total (quantity x price
+    x currency per quoted point) and the currency it is in, its reason (see
+    fill_reason), and the realized P&L of a fill that closed or reduced a
+    position. Totals for the period: realized P&L and commissions.
 
-
-# ── journal feed (the agent's notebook) ───────────────────────────────────
-
-@app.get("/journal")
-def journal_feed(limit: int = 100, kind: str = None, symbol: str = None, since: str = None):
-    """The agent's notebook as a normalized feed. Emits the SHARED /journal
-    contract (identical envelope + field names on the trader API) so trader-ui
-    renders both backends with one component. Read-only projection of the
-    journal table — no logic, no cognition.
-
-    entry = {id, time (ISO-8601 UTC), kind, symbol|null, text, tags|null, meta}.
-    aitrader's journal rows map: ts→time, kind→kind, body→text, tags→tags; there
-    is no per-entry structured meta here (trader fills it from its risk check),
-    so meta is an empty object. Newest-first, capped at `limit`; `since` (ISO or
-    YYYY-MM-DD) and `kind`/`symbol` filter. The UI displays `time` in ET."""
-    rows = journal_db.journal_read(journal(), limit=limit, kind=kind, symbol=symbol, since=since)
-    entries = []
+    Currency per quoted point is the multiplier over the price magnifier: a
+    future quoted in cents (grains, softs, livestock) has a magnifier of 100
+    and its multiplier in dollars. A future whose magnifier the broker has
+    not read yet has no total rather than one a hundred times too large.
+    The total is in the instrument's currency (yen for USD.JPY), never
+    converted: no fill carries the rate it was converted at."""
+    since = portfolio_since(period)
+    conn = broker_db()
+    rows = db.account_fills_read(conn, since=since, limit=5000)
+    orders = db.orders_by_perm(conn)
+    dashboard_id = ((broker_config.load()["backend"].get("roles") or {}).get("dashboard"))
+    points = {}
+    currency = {}
+    fills = []
     for r in rows:
-        ts = r.get("ts")
-        entries.append({
-            "id": r.get("id"),
-            # ts is already stored UTC ISO; re-emit via parse_iso so a naive
-            # string (if any writer ever wrote one) still carries the +00:00.
-            "time": parse_iso(ts).isoformat() if ts else None,
-            "kind": r.get("kind"),
-            "symbol": r.get("symbol"),
-            "text": r.get("body"),
-            "tags": r.get("tags"),
-            "meta": {},
+        iid = r["instrument_id"]
+        if iid not in points:
+            inst = (db.instrument(conn, iid) if iid is not None else None) or {}
+            currency[iid] = inst.get("currency")
+            try:
+                mult = float(inst.get("multiplier") or 1)
+            except ValueError:
+                mult = 1.0
+            magnifier = inst.get("price_magnifier")
+            if magnifier:
+                points[iid] = mult / float(magnifier)
+            elif (r["sec_type"] or "").upper() in ("FUT", "FOP"):
+                points[iid] = None
+            else:
+                points[iid] = mult
+        order = orders.get(r["perm_id"]) or {}
+        # IBKR reports 0 for a fill that opened a position.
+        pnl = r["realized_pnl"] or None
+        reason = fill_reason(order.get("order_type"), pnl,
+                             order.get("connection") is not None and order["connection"] == dashboard_id,
+                             order.get("reason"))
+        fills.append({
+            "time": r["fill_time"], "side": r["side"], "symbol": r["symbol"],
+            "sec_type": r["sec_type"], "qty": r["qty"], "price": r["price"],
+            "total": None if points[iid] is None else r["qty"] * r["price"] * points[iid],
+            "currency": currency[iid],
+            "reason": reason,
+            "realized_pnl": pnl,
+            "commission": r["commission"],
+            "exec_id": r["exec_id"],
         })
-    return {"entries": entries}
+    return {"period": period, "start": since, "end": utcnow_iso(), "count": len(fills),
+            "realized_pnl": sum(f["realized_pnl"] or 0 for f in fills),
+            "commission": sum(f["commission"] or 0 for f in fills),
+            "fills": fills}
 
 
 # ── settings (settings.toml ↔ UI {default,current}) ───────────────────────
@@ -890,185 +861,105 @@ async def delete_settings(request: Request):
     return {"settings": get_settings()}
 
 
-# ── log (tail the agent's latest ccloop session output) ───────────────────
+# ── log (the broker's action log) ─────────────────────────────────────────
 
-def _find_latest_transcript(run_dir):
-    """Newest Claude Code JSONL transcript for the agent's run dir = the LIVE
-    session. Claude Code names its project dir after the cwd with '/' and '.'
-    replaced by '-'. Fall back to a glob if the exact dir name isn't found."""
-    base = os.path.expanduser("~/.claude/projects")
-    exact = os.path.join(base, re.sub(r"[/.]", "-", run_dir))
-    dirs = [exact] if os.path.isdir(exact) else glob.glob(os.path.join(base, "*aitrader*run*"))
-    jsonls = []
-    for d in dirs:
-        try:
-            jsonls += [e.path for e in os.scandir(d) if e.name.endswith(".jsonl")]
-        except OSError:
-            pass
-    return max(jsonls, key=os.path.getmtime) if jsonls else None
-
-
-def _clip(s, limit):
-    s = "" if s is None else str(s)
-    return s if len(s) <= limit else s[:limit] + " …"
-
-
-def _tool_result_text(content, limit=800):
-    if isinstance(content, list):
-        parts = [(b.get("text") or b.get("content") or "") if isinstance(b, dict) else str(b)
-                 for b in content]
-        content = "\n".join(p for p in parts if p)
-    return _clip(str(content).strip(), limit)
-
-
-def _render_transcript(path):
-    """Render a Claude Code JSONL transcript to a readable text stream — the
-    agent's full output: thinking, assistant text, tool calls, tool results.
-    (Injected system/user prompts are skipped as noise; tool RESULTS are kept.)"""
-    blocks = []
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for raw in fh:
-            try:
-                o = json.loads(raw)
-            except ValueError:
-                continue
-            ts = str(o.get("timestamp") or "")[11:19]
-            tag = f"[{ts}] " if ts else ""
-            msg = o.get("message") if isinstance(o.get("message"), dict) else {}
-            content = msg.get("content")
-            if o.get("type") == "assistant" and isinstance(content, list):
-                for b in content:
-                    if not isinstance(b, dict):
-                        continue
-                    bt = b.get("type")
-                    if bt == "thinking" and (b.get("thinking") or "").strip():
-                        blocks.append(f"{tag}💭 {b['thinking'].strip()}")
-                    elif bt == "text" and (b.get("text") or "").strip():
-                        blocks.append(f"{tag}{b['text'].strip()}")
-                    elif bt == "tool_use":
-                        blocks.append(f"{tag}→ {b.get('name', '?')}  {_clip(json.dumps(b.get('input'), default=str), 400)}")
-            elif o.get("type") == "user" and isinstance(content, list):
-                for b in content:
-                    if isinstance(b, dict) and b.get("type") == "tool_result":
-                        blocks.append(f"{tag}← {_tool_result_text(b.get('content'))}")
-    return "\n\n".join(blocks)
+def render_action(a):
+    """One action row as a log line: what changed the account, fills, order
+    status and connection events, with the time in ET."""
+    when = to_et(parse_iso(a["ts"])).strftime("%m/%d %H:%M:%S")
+    r = a.get("result") or {}
+    if a["kind"] == "call":
+        what = f"{a['role']} {a['tool']}"
+        args = {k: v for k, v in (a.get("args") or {}).items() if v not in (None, "", False)}
+        line = f"[{when}] → {what} {args}"
+        if a.get("error"):
+            return f"{line}\n           ✗ {a['error']}"
+        if isinstance(r, dict) and (r.get("status") or r.get("order_id")):
+            line += f"\n           ← {r.get('status')} order {r.get('order_id')} perm {r.get('perm_id')}"
+        return line
+    if a["kind"] == "fill":
+        c = r.get("contract") or {}
+        return (f"[{when}] ◆ fill {r.get('side')} {r.get('shares')} {c.get('local_symbol') or c.get('symbol')} "
+                f"@ {r.get('price')} (client {r.get('client_id')}, order {r.get('order_id')})")
+    if a["kind"] == "order_status":
+        o = r.get("order") or {}
+        c = o.get("contract") or {}
+        return (f"[{when}] · order {o.get('order_id')} {o.get('action')} {o.get('quantity')} "
+                f"{c.get('local_symbol') or c.get('symbol')} {o.get('order_type')} → {o.get('status')} "
+                f"(filled {o.get('filled')})")
+    if a["kind"] == "connection":
+        return f"[{when}] ⚡ {r.get('role')} connection (client {r.get('connection')}) {r.get('state')}"
+    return f"[{when}] {a['kind']} {r}"
 
 
 @app.get("/log")
-def log(bytes: int = 100000):
-    """Engine Log = the agent's live Claude Code transcript rendered to text
-    (thinking + tool calls + results). Tails the last `bytes` of the rendering.
-    Same shape the LogViewer/LogPeek panels already consume."""
-    path = _find_latest_transcript(settings().run_dir)
-    if not path or not os.path.exists(path):
-        return {"path": "", "size": 0, "mtime": 0, "returned_bytes": 0,
-                "truncated": False, "content": "(no agent session output yet)"}
-    sid = os.path.basename(path).split(".")[0][:8]
-    rendered = f"── live session {sid} ──\n\n" + _render_transcript(path)
+def log(bytes: int = 100000, include_reads: bool = False):
+    """The broker's action log rendered to text, newest last: every call that
+    changed the account, every fill, order status change and connection
+    event (read calls too with include_reads). Tails the last `bytes`. Same
+    shape the LogViewer/LogPeek panels consume."""
+    try:
+        rows = db.actions_tail(broker_db(), limit=2000, include_reads=include_reads)
+    except Exception as exc:
+        return {"path": "", "size": 0, "mtime": 0, "returned_bytes": 0, "truncated": False,
+                "content": f"(broker database not readable: {type(exc).__name__}: {exc})"}
+    if not rows:
+        return {"path": "broker.db actions", "size": 0, "mtime": 0, "returned_bytes": 0,
+                "truncated": False, "content": "(no broker actions yet)"}
+    rendered = "\n".join(render_action(a) for a in rows)
     full = rendered.encode("utf-8")
     truncated = len(full) > bytes
     content = full[-bytes:].decode("utf-8", errors="replace") if truncated else rendered
-    return {"path": path, "size": len(full), "mtime": int(os.path.getmtime(path)),
-            "returned_bytes": len(content.encode()), "truncated": truncated,
-            "content": content}
+    return {"path": "broker.db actions", "size": len(full), "mtime": int(parse_iso(rows[-1]["ts"]).timestamp()),
+            "returned_bytes": len(content.encode()), "truncated": truncated, "content": content}
 
 
-# The /strategies, /methods and /reviews stubs lived here to keep a dashboard
-# forked from the old trader UI from crashing on concepts aitrader has none of.
-# Their last callers were removed with the Strategy and Retirement Allocation
-# panels, so the stubs went with them — a strategy CRUD surface is exactly what
-# this system is built not to have, and leaving the endpoint invited it back.
+# ── tasks (the control plane's) ───────────────────────────────────────────
 
-
-def fmt_et(ts):
-    """ISO-8601 UTC string → human ET display, or the raw value if unparseable."""
-    if not ts:
-        return ""
+@app.get("/tasks")
+def control_tasks(reports: int = 40):
+    """What the control plane holds for the trader, read straight from
+    control.db (read-only): every open task in the words the trader was
+    answered with, and the newest reports, oldest first. `enabled` is false
+    in an instance with no control plane (no [control] in broker.toml), and
+    the dashboard then shows no tasks panel."""
+    from aitrader.control import config as control_config
+    from aitrader.control import store as control_store
+    from aitrader.control import tasks as control_tasks_module
     try:
-        return et_display(parse_iso(ts))
-    except Exception:
-        return str(ts)
-
-
-@app.get("/review")
-def review(symbol: str = ""):
-    """The agent's recorded rationale for a symbol, assembled from the journal's
-    durable stores: the position-of-record (why entered, current thesis, planned
-    exit) plus that symbol's notebook entries (the chronological log). This is a
-    pure read of what the agent itself wrote — no cognition, no scoring. Returns
-    404 when the agent recorded nothing for the symbol (UI shows 'no review')."""
-    sym = (symbol or "").strip()
-    if not sym:
-        return Response(status_code=404)
-    j = journal()
-    # The agent may key crypto either slash or no-slash; match the variants.
-    candidates = []
-    for s in (sym, normalize_crypto_symbol(sym), sym.replace("/", "")):
-        if s and s not in candidates:
-            candidates.append(s)
-
-    por = None
-    for s in candidates:
-        por = journal_db.por_get(j, s)
-        if por:
-            break
-
-    entries, seen = [], set()
-    for s in candidates:
-        for e in journal_db.journal_read(j, limit=200, symbol=s):
-            if e.get("id") not in seen:
-                seen.add(e.get("id"))
-                entries.append(e)
-    entries.sort(key=lambda e: e.get("ts") or "", reverse=True)
-
-    if not por and not entries:
-        return Response(status_code=404)
-
-    lines = []
-    if por:
-        lines.append("=== POSITION OF RECORD ===")
-        if por.get("status"):
-            lines.append(f"Status:  {por['status']}")
-        if por.get("opened_at"):
-            lines.append(f"Opened:  {fmt_et(por['opened_at'])}")
-        if por.get("entry_rationale"):
-            lines.append(f"\nWhy entered:\n{por['entry_rationale']}")
-        if por.get("thesis"):
-            lines.append(f"\nThesis (why held):\n{por['thesis']}")
-        if por.get("planned_exit"):
-            lines.append(f"\nPlanned exit:\n{por['planned_exit']}")
-    if entries:
-        if lines:
-            lines.append("")
-        lines.append("=== JOURNAL (newest first) ===")
-        for e in entries:
-            lines.append(f"\n[{fmt_et(e.get('ts'))}] {e.get('kind') or 'note'}")
-            if e.get("body"):
-                lines.append(e["body"])
-
-    reviewed = (por or {}).get("last_reviewed_at") or (por or {}).get("updated_at")
-    if not reviewed and entries:
-        reviewed = entries[0].get("ts")
-    asset_type = (por or {}).get("asset_type") or classify_symbol(sym).value
-    return {
-        "symbol": (por or {}).get("symbol") or sym,
-        "asset_type": asset_type or "",
-        "reviewed_at": reviewed or "",
-        "content": "\n".join(lines),
-        "format": "text",
-    }
-
-
-@app.post("/actions/{action}")
-def actions(action: str):
-    # aitrader has no buyer/engine actions; the runtime is ccloop (systemctl).
-    return {"status": "not_applicable", "action": action,
-            "note": "aitrader has no engine actions; control the runtime via systemctl."}
+        control = control_config.load()["control"]
+    except (OSError, ValueError) as exc:
+        return {"enabled": False, "error": f"broker.toml [control] not readable: {exc}", "tasks": [], "reports": []}
+    if control is None:
+        return {"enabled": False, "tasks": [], "reports": []}
+    path = control_config.db_path(control)
+    if not os.path.exists(path):
+        return {"enabled": True, "error": "the control plane has not started yet", "tasks": [], "reports": []}
+    try:
+        conn = control_store.connect(path, readonly=True)
+        try:
+            marks = ",".join("?" * len(control_store.OPEN_STATES))
+            bodies = [json.loads(r["body"]) for r in conn.execute(
+                f"SELECT body FROM tasks WHERE state IN ({marks}) ORDER BY id", control_store.OPEN_STATES)]
+            rows = conn.execute("SELECT id, ts, task_id, kind, body FROM reports ORDER BY id DESC LIMIT ?",
+                                (max(1, min(int(reports), 500)),)).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        return {"enabled": True, "error": f"control.db not readable: {type(exc).__name__}: {exc}",
+                "tasks": [], "reports": []}
+    return {"enabled": True,
+            "tasks": [{"task": b["id"], "kind": b["kind"], "state": b["state"],
+                       "text": control_tasks_module.describe(b), "position": b.get("position") or 0.0,
+                       "stop": b.get("stop"), "waiting": b.get("waiting"),
+                       "expires": to_et(datetime.fromtimestamp(b["expires"], tz=UTC)).strftime("%m/%d %H:%M ET")
+                       if b.get("expires") else None} for b in bodies],
+            "reports": [{"report": r["id"], "at": to_et(parse_iso(r["ts"])).strftime("%m/%d %H:%M:%S"),
+                         "task": r["task_id"], "what": r["kind"], "text": json.loads(r["body"]).get("text")}
+                        for r in reversed(rows)]}
 
 
 def main():
-    # Nothing in this package installed a log handler, so ib_async's record
-    # of IBKR's own order warnings went to a socket nobody reads.
     from aitrader.logsetup import setup as setup_logging
     setup_logging("api")
     import uvicorn
@@ -1076,8 +967,7 @@ def main():
     s = settings()
     # If portd is running, take the port it allocates us (reachable via Caddy at
     # /<portd_name>-api/); otherwise fall back to the configured api_port. The probe
-    # is a hard ~1s and never hangs startup. Deregister on stop is wired in the
-    # systemd unit (ExecStopPost), so it fires even on SIGKILL of this process.
+    # is a hard ~1s and never hangs startup.
     PORTD_NAME = f"{s.portd_name}-api"
     allocated = portd.allocate(PORTD_NAME)
     port = allocated or s.api_port
@@ -1085,9 +975,8 @@ def main():
         print(f"portd: allocated port {port} as '{PORTD_NAME}'", flush=True)
     else:
         print(f"portd: not in use — binding configured api_port {port}", flush=True)
-    # Publish the actually-bound port so out-of-process readers (the snapshot
-    # recorder timer) reach us regardless of portd dynamic allocation. Rewritten
-    # every start, so a portd reallocation on restart self-heals. Best-effort.
+    # Publish the actually-bound port. Rewritten every start, so a portd
+    # reallocation on restart self-heals. Best-effort.
     try:
         os.makedirs(s.state_dir, exist_ok=True)
         with open(s.api_port_file, "w") as f:

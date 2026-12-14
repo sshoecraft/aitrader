@@ -4,57 +4,92 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aitrader"
-version = "1.72.0"
-description = "Persistent autonomous AI trader — infrastructure MCP servers (broker/scheduler/journal). The AI is the entire decision-maker; runtime is ccloop; this package is plumbing only."
+# ONE version, and it lives in aitrader/__init__.py as `__version__`. The build
+# reads it from there (see [tool.setuptools.dynamic] below), so pip, the wheel
+# filename, importlib.metadata and the dashboard's /status all report the same
+# string. There used to be a literal here as well; it drifted five releases
+# ahead of __init__.py (1.75.0 installed, /status saying 1.70.1) because the
+# release process bumped this one and nothing bumped the other.
+dynamic = ["version"]
+description = "Infrastructure for a persistent autonomous AI trader: the broker daemon (any backend) and its MCP server, and the read-only dashboard. The AI is the entire decision-maker; this package is plumbing only."
 requires-python = ">=3.12"
 license = "PolyForm-Noncommercial-1.0.0"
+# The base install is the broker core: the daemon, broker-mcp, the clock and
+# the waits, and the parts every component shares. Each backend and each
+# other component is an extra, so an app installs exactly what it runs
+# (docs/packaging.md):
+#
+#   pip install "aitrader[ironbeam,control,dashboard,watchdog] @ git+https://github.com/sshoecraft/aitrader"
+#
+# A backend whose extra is missing stops the daemon at start, naming the
+# extra (aitrader.broker.backends.load).
 dependencies = [
     # PINNED BELOW 2.0. The SDK's 2.0.0 removed `mcp.server.fastmcp` (FastMCP ->
-    # mcp.server.mcpserver.MCPServer), so an unpinned upgrade makes all three
-    # aitrader servers die at import with ModuleNotFoundError and the agent boots
-    # with NO broker, NO scheduler and NO journal. That is exactly what a routine
-    # ./install.sh on atrader did (2026-08-07). Lift the cap only together with a
-    # port of aitrader/mcp/*_server.py to the 2.0 API.
+    # mcp.server.mcpserver.MCPServer); broker-mcp is built on it, so an
+    # unpinned upgrade boots the trader with no broker tools. That is exactly
+    # what a routine reinstall did on 2026-08-07. Lift the cap only together
+    # with a port of broker-mcp to the 2.0 API.
     "mcp>=1.2.0,<2",
     "tzdata",
-    # Alpaca SDK — base dep because Alpaca is both a selectable EXECUTION backend
-    # (broker="alpaca") and the common market-DATA feed (data_broker="alpaca",
-    # fronting stock/crypto bars+snapshots in front of any execution broker). See
-    # aitrader/brokers/router.py.
-    "alpaca-py>=0.30.0",
-    # MYSE execution backend (broker="myse") is a REST client.
-    "requests>=2.28",
+    # The broker daemon's HTTP API (and the control plane's, the dashboard's).
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
 ]
 
 [project.optional-dependencies]
-ibkr = ["ib_async>=2.0.0"]
-calendar = ["pandas_market_calendars"]
-sandbox = [
-    "pandas", "numpy",
-    # Pinned. render_chart needs it, and an UNPINNED dependency under
-    # install.sh's --force-reinstall is exactly how mcp 2.0.0 arrived and
-    # took all three MCP servers down (see 1.57.3).
-    "matplotlib>=3.8,<4",
-]
-api = ["fastapi>=0.115.0", "uvicorn[standard]>=0.30.0", "tomli-w>=1.0.0"]
-dev = ["pytest>=7.0", "pytest-cov>=4.0"]
+# IBKR execution timestamps use the decoder hook in ib_async 2.1.
+ibkr = ["ib_async==2.1.0"]
+# REST and one WebSocket stream; trading hours from the exchange calendars.
+ironbeam = ["requests>=2.28", "websockets>=12", "pandas_market_calendars>=4.0"]
+tradestation = ["requests>=2.28", "pandas_market_calendars>=4.0"]
+alpaca = ["requests>=2.28", "websockets>=12"]
+# The control plane needs nothing beyond the core; the extra names it.
+control = []
+# Market-open flags (aitrader.sessions), /settings writing settings.toml,
+# /benchmark from Yahoo.
+dashboard = ["pandas_market_calendars>=4.0", "tomli-w>=1.0.0", "requests>=2.28"]
+watchdog = []
+# The traders' memory (docs/memory.md): aimemory at its newest commit, no cap
+# (the owner's ruling). From GitHub, so installing it needs git.
+memory = ["aimemory @ git+https://github.com/sshoecraft/aimemory"]
+# Every component: the base image.
+all = ["aitrader[ibkr,ironbeam,tradestation,alpaca,control,dashboard,watchdog,memory]"]
+dev = ["pytest>=7.0"]
 
 [project.scripts]
-aitrader-broker-mcp = "aitrader.mcp.broker_server:main"
-aitrader-scheduler-mcp = "aitrader.mcp.scheduler_server:main"
-aitrader-journal-mcp = "aitrader.mcp.journal_server:main"
-# Runtime is ccloop (see CLAUDE.md). `aitrader` is the launcher: chdir to the run
-# dir + exec ccloop with the configured criteria/task (or your own args).
-aitrader = "aitrader.launch:main"
-# FastAPI dashboard backend (UI's data source). Own broker connection. Pure infra.
+# The broker daemon: owns every backend connection (see docs/broker.md).
+aitrader-broker = "aitrader.broker.daemon:main"
+# The trader's broker tools, clock and blocking waits: a stdio MCP server that
+# forwards to the daemon.
+broker-mcp = "aitrader.broker.mcp_server:main"
+# An IBKR Activity Statement's trades into the ledger, through the daemon.
+aitrader-import-statement = "aitrader.broker.statement:main"
+# The one browser sign-in the TradeStation backend needs (docs/tradestation.md).
+aitrader-tradestation-login = "aitrader.broker.backends.tradestation_auth:main"
+# The dashboard's backend (read-only; reads the broker's database).
 aitrader-api = "aitrader.api:main"
+# Texts and emails the owner when the broker, IBKR or the dashboard stops
+# answering (see docs/watchdog.md).
+aitrader-watchdog = "aitrader.watchdog:main"
+# The control plane: holds the tasks the trader wrote and executes them (see
+# docs/control.md). Runs only where broker.toml has a [control] table.
+aitrader-control = "aitrader.control.service:main"
+# The trader's control-plane tools and its blocking wait for a report: a stdio
+# MCP server that forwards to aitrader-control.
+control-mcp = "aitrader.control.mcp_server:main"
+# The traders' memory (docs/memory.md): the service that keeps an instance's
+# store, and the hook Claude Code runs in the trader's session. Runs only where
+# broker.toml has a [memory] table.
+aitrader-memory = "aitrader.memory.service:main"
+aitrader-memory-hook = "aitrader.memory.hook:main"
 # The dashboard UI (React SPA in ui/) is served by ui/bin/trader_ui; the
-# aitrader-ui launcher (bin/) passes it ports from settings.toml. Default ports
-# are 2499 (api) / 2500 (ui). See install.sh / `make ui`.
+# aitrader-ui launcher (bin/) passes it ports from settings.toml.
+
+[tool.setuptools.dynamic]
+# Read statically (AST, no import) because __version__ is a plain string
+# literal — keep it one, or the build will have to import the package to find
+# its own version.
+version = { attr = "aitrader.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["aitrader*"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-v --tb=short"

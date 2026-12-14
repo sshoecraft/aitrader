@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Getting Started - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Getting Started</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Getting Started</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Getting Started with the Ironbeam Trading API
+
+## What this guide covers
+
+A walkthrough of the Ironbeam REST trading API: what it is, how to
+authenticate, how to make your first call, and the small set of mistakes
+that account for most of the support tickets we see from new integrators.
+By the end of this document you will have a working JWT, have made an
+authenticated request to an account endpoint, and understand the
+difference between the two kinds of API key the platform issues.
+
+The five-line happy path:
+
+~~~bash
+TOKEN=$(curl -s https://api.ironbeamapi.com/v3/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"apikey":"YOUR_API_KEY"}' | jq -r .token)
+curl -s https://api.ironbeamapi.com/account/balances \
+  -H "Authorization: Bearer $TOKEN"
+~~~
+
+The rest of this guide explains every part of those two commands and
+what to do when one of them returns something other than HTTP 200.
+
+---
+
+## 1. Overview
+
+The Ironbeam REST API lets you place, modify, and cancel orders on
+futures, options, and option-spread products; pull account balances,
+positions, and fills; fetch market data (quotes, depth, trades)
+and server-computed indicators and option analytics; and search the
+symbol universe. It is a JSON over HTTPS API. There is also a WebSocket
+streaming side — see the [Streaming Overview](streaming-overview.md) —
+but everything in this guide can be done over plain HTTP.
+
+Three things make this API different from a typical "REST CRUD" service
+and are worth internalising up front:
+
+1. **Order placement is asynchronous.** The HTTP response you get from
+   `POST /order/place` tells you the order was *accepted by the
+   platform*, not that it has reached the exchange and certainly not
+   that it has filled. Order state evolves over time, and you observe
+   that evolution either by polling `GET /order/updates` or by
+   subscribing to the [`orderUpdates` streaming channel](streaming-overview.md).
+   See [Order Lifecycle Guide](order-lifecycle.md).
+
+2. **The trading API authenticates per login, not per application.**
+   A JWT is bound to one login, and a token never acts as a different
+   login. For most traders, that login is also their account. A broker or
+   other multi-account login can act on every account it has been given
+   permission over: name the account with `accountId` on each call (or
+   use `accountId=ALL` on the reads that cover several accounts, such
+   as balances, positions, fills and order updates). A tenant-owner API
+   key instead logs in one sub-account per token — see the section on
+   tenant vs non-tenant keys below.
+
+3. **Idempotency and reconciliation are your responsibility.** If you
+   send `POST /order/place` and get a 504 back, the order may or may
+   not have been submitted to the engine. The platform gives you the
+   tools to figure out which (`/order/updates`, the `orderUpdates`
+   stream) but it will not silently dedupe retries for you. See
+   [Reconciliation Guide](reconciliation-guide.md).
+
+The version prefix is mandatory on the login URL (`/v3/auth/login`).
+After login, the JWT carries the version, so you call the other
+endpoints unversioned — `/account/balances`, `/order/place`, etc. —
+and the platform infers the version from your token. (The explicit
+`/v3/...` form also works if you prefer it.)
+
+---
+
+## 2. Prerequisites
+
+Before you write any code you need:
+
+1. **An Ironbeam account.** Issued by your broker, for either the live
+   or the simulated environment. Both use the same API, but they run on
+   separate deployments with their own hosts — see
+   [Environments & Base URLs](environments.md). Going live means
+   changing your credentials and your host.
+2. **An API key.** From your account portal or your broker. Keep it
+   secret — it is the credential.
+3. **Optionally, a sub-account password.** Only required if your key
+   is a *tenant-owner key* (see below). Most direct end-user keys are
+   not.
+
+### Tenant vs non-tenant API keys
+
+This is the single most confusing thing about onboarding, so we cover
+it first.
+
+* **Non-tenant key (most users).** The API key alone identifies the
+  account. The owning broker has the password stored on their side; you
+  never see it. To log in you send only `apikey`. The `username` field
+  is optional — if you supply it, it must match the key's owner; if you
+  omit it, the server fills it in from the key.
+
+* **Tenant-owner key (multi-account brokers / FCMs).** The key
+  identifies a *tenant* (a broker or fund) that has many sub-accounts
+  beneath it. A single login picks one specific sub-account, so you
+  **must** send `username` (the sub-account ID) and `password` (that
+  sub-account's broker password) in addition to `apikey`. Omitting
+  either yields HTTP 400. The sub-account must be one your key is set up
+  to manage: any other `username` is refused with 401
+  `Invalid API key for this user`. A sub-account password the server
+  rejects is answered with 401 `Invalid credentials`.
+
+If you don't know which kind of key you have, try a non-tenant login
+first. A 400 telling you 'username is required for tenant API keys' is
+the diagnostic.
+
+---
+
+## 3. Authentication walkthrough
+
+### 3.1 Endpoint
+
+~~~
+POST /v3/auth/login
+Content-Type: application/json
+~~~
+
+Request body (non-tenant):
+
+~~~json
+{ "apikey": "your-api-key-here" }
+~~~
+
+Request body (tenant):
+
+~~~json
+{
+  "apikey":   "your-tenant-api-key",
+  "username": "1234567890",
+  "password": "the-sub-accounts-broker-password"
+}
+~~~
+
+### 3.2 Successful response
+
+HTTP 200, with the bearer token in the response body **and** duplicated
+in the `Authorization` and `X-Auth-Token` response headers
+(`X-API-Version` just confirms the negotiated version):
+
+~~~json
+{
+  "status": "OK",
+  "token":  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+~~~
+
+~~~
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+X-Auth-Token:   eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+X-API-Version:  v3
+~~~
+
+You can read the token from the body or from either header. We
+recommend the JSON body in production so you don't have to fight your
+HTTP client about whether response headers are case-insensitive.
+
+### 3.3 What the JWT contains
+
+The token is a standard signed JWT with these claims:
+
+| Claim         | Meaning                                           |
+|---------------|---------------------------------------------------|
+| `sub`         | The userId / account login                        |
+| `nameid`      | The owner of the API key you logged in with. Usually the same as `sub`; when a tenant-owner key logs in a sub-account, `sub` is the sub-account and `nameid` is the key's owner. The account the API acts on by default is `sub`. |
+| `role`        | One of `CLIENT`, `BROKER`, `ADMINISTRATOR`, `SUPER` |
+| `accessLevel` | Numeric privilege (10/20/90/99)                   |
+| `apiVer`      | API major version, e.g. `3`                       |
+| `tv`          | Token version. A logout (or a security change by an administrator) raises it, which invalidates every earlier token. |
+| `iss`, `aud`, `exp`, `iat` | Standard JWT plumbing             |
+
+Do **not** parse the token to make authorization decisions on the
+client — the server is authoritative. Do feel free to inspect `exp`
+to know when you'll need a fresh one.
+
+### 3.4 TTL and the refresh window
+
+* **TTL:** 7 days on Ironbeam's deployments (the built-in default if a
+  deployment sets nothing is 2 hours — check with your account manager
+  if it matters to you).
+* **Refresh window:** the final 10 minutes before expiry, by default.
+  During this window the server mints a fresh token on any
+  authenticated request.
+
+You don't have to manage refresh manually in most cases. Every
+authenticated request goes through a server-side filter that, when the
+token is within the refresh window of expiring, issues a freshly-minted JWT and
+attaches it to the response on the `Authorization` and `X-Auth-Token`
+headers. Your client should *replace its cached token* whenever it sees
+those headers on a non-login response. This gives you sliding sessions
+for free as long as you make at least one REST request during the
+refresh window (by default the final 10 minutes of the token's life); a
+request made earlier does not refresh it. Refresh happens only on REST
+responses: an open WebSocket is never sent a new token. Once the token
+a WebSocket connected with has expired, subscriptions already open on
+it keep streaming, but new subscribe requests on that connection are
+refused with an error frame whose `code` is `AUTH_EXPIRED`. Reconnect
+with your newest token.
+
+### 3.5 How to attach the token to subsequent requests
+
+Use the standard `Authorization: Bearer <token>` header. On ordinary
+HTTP requests this is the only accepted place for the token — a
+`?token=` query parameter is ignored, and a request with no
+`Authorization: Bearer` header is rejected with 401. The one exception
+is the WebSocket streaming endpoint, where browser clients cannot set
+request headers on the upgrade: there you may pass the token as a
+`?token=` query parameter instead (see the [Streaming Overview](streaming-overview.md)).
+
+Call the REST API from your own server or a native application. It
+does not send CORS headers, so JavaScript on a web page served from
+another origin cannot read its responses: the browser blocks them. Log
+in and make REST calls from your backend. If a browser page needs the
+WebSocket, pass it the token your backend obtained.
+
+### 3.6 Logging out
+
+~~~
+POST /auth/logout
+Authorization: Bearer <token>
+~~~
+
+Logout bumps the token version on the server. This immediately
+invalidates **every** token previously issued to that user, not just
+the one you're holding, and closes every open WebSocket connection of
+that user. Use it when a user signs out of your UI or when a token may
+have been exposed. Do not call it as routine shutdown cleanup if other
+processes or tabs share the same login. A successful logout answers
+HTTP 200 with `{"status":"OK"}`. A `504` means the logout did not
+answer in time; the server keeps working on it. Send the logout again
+with the same token: `200` means it is done now, and `401` with
+`Token revoked` means the first logout already took effect. Logging in
+again does not revoke earlier tokens.
+
+### 3.7 Code samples — login
+
+**curl**
+
+~~~bash
+curl -sX POST https://api.ironbeamapi.com/v3/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"apikey":"YOUR_API_KEY"}'
+~~~
+
+**JavaScript (fetch)**
+
+~~~javascript
+const res = await fetch("https://api.ironbeamapi.com/v3/auth/login", {
+  method:  "POST",
+  headers: { "Content-Type": "application/json" },
+  body:    JSON.stringify({ apikey: process.env.IRONBEAM_API_KEY }),
+});
+if (!res.ok) throw new Error(`Login failed: ${res.status}`);
+const { token } = await res.json();
+~~~
+
+**Python (requests)**
+
+~~~python
+import os, requests
+r = requests.post(
+    "https://api.ironbeamapi.com/v3/auth/login",
+    json={"apikey": os.environ["IRONBEAM_API_KEY"]},
+    timeout=20,
+)
+r.raise_for_status()
+token = r.json()["token"]
+~~~
+
+---
+
+## 4. Your first authenticated call
+
+The simplest meaningful call is `GET /account/balances`. It returns
+your account's cash, equity, and margin information. It accepts an
+optional `accountId` query parameter. If you omit it, the server uses
+your login's user id (the token's `sub`) as the account. This is what
+you want when your login is itself a trading account, which is the
+usual single-account case. If your login manages accounts without
+being one, pass `accountId=<account>` (or `accountId=ALL` for every
+account you are permissioned on).
+
+If your login can act on more than one account,
+`GET /account/balances?accountId=ALL` returns the balances of each of
+them, each entry with its `accountId`; a trader login can also list
+its accounts with `GET /reference/userInfo` (the `accounts` array). Then pass
+`accountId` on account calls, and name the account in every order you
+place (see [Which account?](order-types-and-tif.md#which-account) in
+the Order Types guide).
+
+**curl**
+
+~~~bash
+curl -s https://api.ironbeamapi.com/account/balances \
+  -H "Authorization: Bearer $TOKEN"
+~~~
+
+**JavaScript**
+
+~~~javascript
+const r = await fetch("https://api.ironbeamapi.com/account/balances", {
+  headers: { Authorization: `Bearer ${token}` },
+});
+const balances = await r.json();
+console.log(balances.balances?.[0]?.netLiquidity);
+~~~
+
+**Python**
+
+~~~python
+r = requests.get(
+    "https://api.ironbeamapi.com/account/balances",
+    headers={"Authorization": f"Bearer {token}"},
+    timeout=35,
+)
+r.raise_for_status()
+print(r.json()["balances"][0]["netLiquidity"])
+~~~
+
+A successful response looks like:
+
+~~~json
+{
+  "status":  "OK",
+  "balances": [{
+    "accountId":            "1234567890",
+    "currencyCode":         "USD",
+    "cashBalance":          50000.0,
+    "cashBalanceAvailable": 50000.0,
+    "openTradeEquity":      -462.5,
+    "totalEquity":          49537.5,
+    "netLiquidity":         49537.5,
+    "marginInfo": { "...": "..." }
+  }]
+}
+~~~
+
+If you see this, you are fully connected. From here you can branch
+into:
+
+* placing your first order — see [Order Types and Time-In-Force](order-types-and-tif.md);
+* looking up symbols — see [Symbol Format Guide](symbol-format-guide.md);
+* understanding what happens *after* you place — see [Order Lifecycle](order-lifecycle.md);
+* pulling quotes and computing any of 166+ indicators server-side — see [Indicators API](indicators-api.md);
+* option greeks, implied vol, and vol surfaces — see [Option Analytics](option-analytics-api.md);
+* which host to call and how live and simulated accounts differ — see [Environments & Base URLs](environments.md);
+* the compatibility rules to code against (ignore unknown fields, tolerate new enum values) and what has changed — see [Changelog & Compatibility](changelog.md#compatibility-policy).
+
+---
+
+## 5. Common pitfalls
+
+### "I get 401 even though I just logged in"
+
+Check the `message` in the 401 body:
+
+1. `Missing bearer token` — no token was sent, or it was sent without
+   the `Bearer ` prefix. The header value must be `Bearer eyJ...`,
+   including the space.
+2. `Token revoked` — `POST /auth/logout` was called for this user from
+   another tab or process. Logout revokes **all** tokens for the user,
+   not just the one used to call it. Log in again.
+3. `Invalid or expired token` — the token is malformed or past its
+   `exp`. Log in again.
+4. `Not logged in` — your token is valid, but the server could not
+   restore your trading session (for example after a long idle period
+   or a server restart). Log in again.
+5. `Access disabled` — see "I got 'Access disabled'" below.
+6. `Unauthorized` (on order placement,
+   `Unauthorized or invalid accountId`) — your token is fine, but the
+   `accountId` you named is not one your login may use.
+
+### "I get 404 on a URL I'm sure is right"
+
+Check for a doubled or misspelled path — e.g. `/v3/v3/account/balances`
+returns 404. After login the recommended form is the unversioned
+`/account/balances`; the explicit `/v3/account/balances` form also
+works.
+
+### "I get 400 'username is required for tenant API keys'"
+
+Your key is a tenant-owner key; you must send the sub-account
+`username` and that sub-account's broker `password` along with the
+`apikey`.
+
+### "I get 429 right after starting up"
+
+The login endpoint is rate-limited per IP address and per API key (or
+per `username`, when you send one): one credential gets 5 attempts at
+once, then 2 per second. If you have a startup loop that calls
+`/auth/login` repeatedly from the same user, you will get 429s. Login
+once and reuse the token. Don't call login per request. 429 responses
+include a `Retry-After` header (in seconds) — honor it before retrying.
+
+### "I'm caching the token but it expires anyway"
+
+Tokens have a finite TTL. The server *will* hand you a refreshed
+token via the `Authorization`/`X-Auth-Token` headers when you're
+within the refresh window on **any** authenticated request — but
+your code has to actually overwrite the cached token when it sees
+those headers. Many client libraries hide response headers from the
+default code path; check yours.
+
+### "My order placement returned 504 — should I retry?"
+
+**Don't blindly retry an order placement on 504.** A 504 means the
+gateway didn't hear back in time; the order may have actually reached
+the engine. Attach a unique `clOrdId` (your own correlation id, up to
+128 characters, echoed back on every read of the order; a longer value
+is cut to its first 128 characters without an error, and leading and
+trailing spaces are removed, so keep yours within 128 characters or you
+will not find it again) to every
+placement. After a 504, query `GET /order/updates?orderState=ALL` (or
+watch the `orderUpdates` stream) and search for your `clOrdId`. If the
+order was for an account other than your login's own, add
+`accountId=<account>` or `accountId=ALL` to that query. A missing
+match leaves the outcome unknown; do not automatically resend. Orders
+that the API explicitly reports as not placed may be retried. Full recipe in
+[Reconciliation Guide](reconciliation-guide.md).
+
+### "Symbols don't resolve"
+
+Bare symbols can be ambiguous (the same root trades on multiple
+exchanges). When ambiguous, the API returns HTTP 409. Resubmit with
+an exchange-qualified symbol like `XCME:ES.Z26`. Full details in
+[Symbol Format Guide](symbol-format-guide.md).
+
+### "I got 'Access disabled' even though my key is valid"
+
+An admin has disabled the user. The API key being valid is necessary
+but not sufficient — admin disable overrides everything. Contact
+support.
+
+### "What does the response envelope look like on errors?"
+
+~~~json
+{ "status": "ERROR", "message": "Human-readable reason" }
+~~~
+
+Status code conveys the category; `message` conveys the specifics.
+Every response, errors included, carries an `X-Request-Id` header;
+quote it when you contact support. You may send your own
+`X-Request-Id` (1–64 letters, digits, `-` or `_`) and the server will
+use it.
+Full reference: [Error Handling](error-handling-reference.md).
+
+### Getting help
+
+If a problem persists, contact Ironbeam API support through the
+channel named in your onboarding materials, or ask your account
+manager. Include the `X-Request-Id` response header from the failing
+call; every response carries one, and it identifies that request to
+support.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

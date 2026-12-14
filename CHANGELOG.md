@@ -2,6 +2,3590 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [2.17.3] — 2026-12-14 — the base image's build
+
+### Why
+
+The Dockerfile copied the code in before `pip install "./aitrader[all]"`, so
+any change to the code, a docstring included, reinstalled every dependency of
+every extra (aimemory and its ML runtime among them) on the VM's two CPUs.
+
+### Changed
+
+- `Dockerfile`: every dependency is installed from `pyproject.toml` alone,
+  before the code is copied, so a code change reuses that layer. After the
+  copy: the package with `--no-deps`, the direct-URL dependencies (aimemory)
+  again at their newest commit with `--no-deps`, as every build took them
+  before, and `pip check`, which fails the build if a newer commit needs a
+  package the cached layer does not have.
+
+## [2.17.2] — 2026-12-14 — the scanner's description
+
+### Why
+
+The small-cap trader's movers reports grade it against every listed gainer.
+Of 74 gainers it saw late or never (all its reports to date,
+`/src/smallcaps/tests/late_movers_analysis.py`), 35 were missing from its
+scans because of filters it set itself, most often a minimum volume: a stock
+early in its move has not yet traded the floor, so the scan leaves it out
+until the move is well along. Live, the same moment: TOP_PERC_GAIN with no
+floor returned 17 of 17 market gainers ($1-30), the trader's own form (volume
+>= 300000) 13 (`tests/scanner_vs_market_probe.py`). The tool's description
+did not say what its filters do; it is what the trader reads.
+
+### Changed
+
+- `scanner`'s description: IBKR scans the whole market and returns only what
+  the filters leave; `above_volume` is shares traded so far today, so a floor
+  drops a stock early in its move; the price bounds are the current price;
+  market cap is in millions of USD; at most 50 rows; a row carries no price,
+  change or volume.
+
+### Added
+
+- `tests/scanner_vs_market_probe.py`: the daemon's scanner, as a trader asks
+  it and without a volume floor, against Alpaca's market-wide movers at the
+  same moment.
+- `tests/alpaca_market_data_probe.py`: what Alpaca's market data gives live on
+  an account's keys (the movers screener is live and built on consolidated
+  data; recent SIP snapshots are refused on the free plan, IEX's are live).
+
+## [2.17.1] — 2026-12-14 — the services' startup refusals
+
+### Why
+
+A broker.toml that is missing reads as an empty one (the daemon runs on its
+defaults), so `aitrader-memory` and `aitrader-control` refused to start with
+"broker.toml has no [memory] table" when the file itself was not there. Seen
+on smallcaps while its VM shut down and the home was already unmounted: the
+file had the table, the message sent the reader to the config instead of the
+mount.
+
+### Changed
+
+- `aitrader.broker.config.absent(table)`: the reason a table is missing,
+  `<path> does not exist` or `<path> has no [<table>] table`. Used by every
+  refusal that names a table: `aitrader-memory` and `aitrader-control` at
+  start, `control-mcp` at start, and the control client (`no control plane:
+  <reason>`). The loaders are unchanged.
+
+## [2.17.0] — 2026-12-14 — the traders' memory (aimemory)
+
+### Why
+
+Each trader is to keep a memory of what actually happened to it (fills,
+closed trades and their results, refusals, withholds, outages, the owner's
+own words), written by code and put in front of the trader when it looks at
+an instrument, with aimemory as the library.
+
+### Added
+
+- **`aitrader/memory/`**: `aitrader-memory`, the service that keeps an
+  instance's store (writer from `broker.db` and `control.db` cursors, the
+  block for a hook, the labeller from the transcript), and
+  `aitrader-memory-hook`, what Claude Code runs (PostToolUse on the broker's
+  and control plane's instrument reads; UserPromptSubmit for the owner's
+  lines). On per instance with a `[memory]` table in `broker.toml`;
+  `docker/agent-run` registers and removes the hooks to match. The `memory`
+  extra brings aimemory from GitHub at its newest commit (so the base image
+  installs git). Procedures off.
+- `tests/memory_offline.py` (the writer over snapshots of both instances'
+  real data: 242 and 29 fills, 86 and 12 closed trades each with its outcome,
+  nothing written twice across a restart, no trader-written tag or reason
+  and no paper/demo/live word in any text) and
+  `tests/memory_service_probe.py` (the service and hook end to end with the
+  real embedder); both pass.
+- **`docs/memory.md`**: what is written and by what (an `aitrader-memory`
+  service reading `broker.db` and `control.db` from cursors, so a restart
+  misses nothing), the episode (one per trade, flat to flat), how a block
+  reaches the trader (`PostToolUse` on the reads that put an instrument in
+  front of it, never at the order call, where it would arrive too late to
+  bear on it), how replies are labelled (from the transcript, with `present`
+  that leaves the block out), what is deliberately not written, procedures
+  off, and the open decisions.
+- `tests/hook_events_probe.py`: `--claude-dir` (measure the Claude Code
+  version the trader runs) and `--wait` (a wait past Claude Code's 30-minute
+  idle abort).
+
+### Measured
+
+- With Claude Code 2.1.332 (the trader's version) under ccloop: a line typed
+  into the session while a blocking MCP call runs is queued and fires
+  `UserPromptSubmit` at once, with its text. An earlier probe on 2.1.346
+  reported such a line never submitted; it had sent the text and Enter in one
+  burst, which the TUI takes as a paste, so the Enter became a newline.
+
+## [2.16.0] — 2026-12-14 — the base: the Alpaca backend and the package split
+
+### Why
+
+`/src/trader` trades on Alpaca, and aitrader is becoming the base that every
+trading app installs (`docs/packaging.md`): the broker daemon, its MCP
+server, the control plane and the dashboard. The base had no Alpaca backend
+since 2.0.0 removed the old router and its adapters.
+
+### Added
+
+- **`aitrader/broker/backends/alpaca.py`** (`docs/alpaca.md`): an Alpaca
+  account (US stocks, crypto) behind the broker's tool surface, on plain REST
+  and Alpaca's two WebSocket streams. `broker.toml` `backend = "alpaca"`,
+  `[alpaca] environment` (paper or live), `quote_feed`, `bars_feed`; keys in
+  `secrets.toml [alpaca]`.
+  - Method bodies from `/src/trader`'s `trader/brokers/alpaca.py`, off the
+    alpaca-py SDK, whose closed enums once emptied `/src/trader`'s whole stock
+    universe over one unknown exchange and whose requests had no timeout.
+  - Every price `/src/trader`'s adapter chose for its caller is gone: a crypto
+    stop is refused (send `STP LMT` with your own limit), a crypto bracket is
+    refused (Alpaca has none; the control plane's `enter` holds exits), a
+    bracket's stop is a plain stop unless `stop_limit_price` is given.
+  - Roles ride in each order's client_order_id (`ai<client id>:<order_ref>:
+    <8 hex>`), so who placed an order survives a restart with nothing kept
+    locally; a bracket's legs are kept under their entry.
+  - A modify is a replacement on Alpaca: the answer is the new order with the
+    same order_ref, and the old one reads Replaced with no order_ref, so the
+    control plane never takes a trailed stop's replacement for a cancelled
+    stop and places a second.
+  - `close_position` cancels its own orders on the symbol and waits for them
+    to end before closing: Alpaca refuses a close against a resting stop.
+  - Hours from Alpaca's calendar (pre-market through after-hours, the regular
+    session, holidays, early closes) in IBKR's hours format; crypto
+    continuous.
+  - Fills from the FILL activities with realized P&L by average cost; the
+    trade-updates stream pushes order status and fills; watched symbols tick
+    from the market-data stream.
+- **`get_order`**, a 28th tool on every backend: one order by `perm_id` (or
+  `order_id`), whoever placed it and whatever its status. A program that
+  polls for a fill, or finds an order whose placement answer was lost, had
+  only listings (open, and completed today); `/src/trader` looks orders up by
+  id in its monitor and its close. Reach is the broker's: IBKR open and
+  today's completed, Ironbeam the current session, TradeStation 90 days,
+  Alpaca any order.
+- **`docs/packaging.md`**: aitrader as one distribution with an extra per
+  component, the apps that install it, and what stays in each app.
+- **The package split** (`pyproject.toml`): the base install is the broker
+  core (`mcp`, fastapi, uvicorn, tzdata); `ibkr`, `ironbeam`, `tradestation`,
+  `alpaca`, `control`, `dashboard` and `watchdog` are extras bringing only
+  their component's libraries, and `all` brings every one (the image installs
+  `aitrader[all]`). A futures app no longer installs `ib_async`, an Alpaca app
+  no longer installs pandas. A daemon started for a backend whose extra is
+  missing stops at once naming it (`backends.MissingExtra`), rather than
+  with an import traceback.
+- `backends/ibkr_hours.py` is `backends/session_hours.py`: it has been the
+  hours format of every backend since Ironbeam and TradeStation rendered
+  their exchange calendars into it, and the IBKR backend is now one extra of
+  several. (Not `hours.py`: `hours` is a local name in the backends that use
+  it.)
+- `aitrader/report.py`: the report config, read-only database access, time
+  and money formatting and the mail, which `futures_report.py` imported from
+  `movers_report.py`. A report no longer imports another report.
+- **The apps broken out**: `/src/smallcaps` and `/src/futures` now hold each
+  trader's own things: its report (`aitrader-movers-report`,
+  `aitrader-futures-report`, removed from the base with their docs and
+  `scripts/daily-report`), its prompt, its compose services, its config
+  templates, and for smallcaps the Codex runtime (`docker/Dockerfile.codex`,
+  `docker/codex-run`, removed here). The base image is `aitrader-base`; each
+  app builds its own image `FROM` it under the tag the stack already runs.
+  `scripts/clean-appledouble` takes a directory, so an app's build cleans its
+  own tree.
+- **`docs/integrating.md`**: for a Claude Code session in another project
+  that is to trade through aitrader, so a new trader (`/src/largecaps`) or an
+  existing program (`/src/trader`) can be built from the docs alone: an AI
+  trader as an instance (its project, home, the names and ports that must
+  differ, config, services, what the runtime does by itself, the prompt's
+  tools), a program as a caller of the daemon (protocol, contracts, answers,
+  behaviour), and `/src/trader` on Alpaca as the worked example, its
+  `Broker` ABC mapped method by method with the gaps named.
+- Tests on a real account: `tests/alpaca_readonly.py` (every read tool and
+  both streams), `tests/alpaca_daemon_readonly.py` (the daemon on this backend
+  end to end, and no account number anywhere in `broker.db`),
+  `tests/alpaca_paper_orders.py` (the order path on a paper account).
+
+### Fixed
+
+- **Order ids that are not numbers were refused at the trader's tool
+  schema.** `tools.py` typed `order_id` / `perm_id` as `int` on
+  `modify_order` and `cancel_order`; broker-mcp builds the model's tool schema
+  from those types and validates every call against it, so an Alpaca UUID,
+  or an Ironbeam v3 bracket exit (`830228795168448.SL`), never reached the
+  daemon. Now `int | str` (and on `get_order`); checked against broker-mcp's
+  own argument model with a UUID, a `.SL` id and a number.
+- **`close_position` cancelled the caller's stop before checking the close it
+  was asked for, on every backend.** Each cancelled the role's own orders on
+  the contract first and built the closing order after, so a close refused
+  for its arguments (an order type, a missing limit; on Alpaca a crypto close
+  at the default DAY) returned an error with the position's resting stop
+  already gone. Found on Alpaca paper; IBKR, Ironbeam (v2 and v3) and
+  TradeStation had the same order of steps. Now the order is built first, and
+  nothing is cancelled unless it is good.
+- Alpaca, found by trading brackets, trailing stops, crypto and partial fills
+  on paper:
+  - **A trailing stop modified by an amount changed its percent.** Alpaca's
+    replace takes one `trail`, in the unit the order trails by: a 5% trail
+    sent `trail_amount=0.50` became a 0.5% trail, an order nobody asked for.
+    The unit given must now be the order's own; the other is refused, naming
+    it. (`trail_percent` had been refused outright.)
+  - **A bracket's stop vanished from `open_orders` once its entry filled.**
+    Alpaca's open listing leaves out a `held` leg; the held legs are now read
+    from their entry, so `open_orders` and `close_position` see the stop.
+  - **A bracket leg could be stuck as nobody's.** Its first stream event can
+    beat the placement answer that records the legs; the "nobody" found then
+    was cached for the process's life, so the leg listed with no order_ref
+    and its stop was refused for modify. A bracket-class order's unknown
+    owner is no longer cached.
+  - A leg listed or replaced on its own carries its entry's `parent_id`.
+  - A crypto order at a tif other than GTC or IOC is refused before it is
+    sent, saying so, instead of Alpaca's 422.
+  - A TRAIL order's `trail_stop_price` is where it triggers (it was the
+    high-water mark, now `trail_high_water`), as on IBKR.
+
+### Verified
+
+- `get_order`: on the Alpaca paper account (a replaced order read Replaced
+  with no order_ref and `replaced_by` its replacement; the cancelled
+  replacement with its order_ref; the filled market buy; an unknown id
+  refused), and on the IBKR paper Gateway, reading only, on a spare client id
+  (`tests/ibkr_get_order_probe.py`: three of today's control-plane orders,
+  filled and cancelled, found by perm_id with their tags; an unknown and a
+  non-numeric id refused). The Ironbeam and TradeStation versions have not
+  run against a broker.
+- `tests/alpaca_readonly.py` and `tests/alpaca_daemon_readonly.py` on a paper
+  account, 2026-12-14: every read answered; 102 BTC/USD ticks in 20 s; the
+  daemon gave instrument ids, served the push stream, ran the recorder; no
+  account number in `broker.db` or the backend's state.
+- `tests/alpaca_paper_orders.py --fill` on the same paper account, 2026-12-14,
+  in the regular session, 1 share of F: a tagged limit placed; modified, the
+  answer the replacement with the same order_ref and the old order Replaced
+  with none; cancelled; the crypto stop-market, crypto bracket and con_id
+  refusals; a market buy's fill read back with its order_ref and no realized
+  P&L; a resting stop cancelled by close_position before the close; flat; the
+  closing fill with realized P&L; 13 order_status events from the trade
+  stream, none showing the replaced order as a cancelled one under its tag.
+- `tests/alpaca_paper_orders.py --fill --extended`, same paper account,
+  2026-12-14, every check passed: a bracket (legs under the entry with its
+  order_ref, target working and stop held after the fill, the stop modified
+  under the same entry, close_position cancelling both legs, flat); a 5%
+  trailing stop (trigger 5% under the high-water mark, an amount refused, 3%
+  accepted as a replacement, cancelled by the close); 1,500 shares filled in
+  two executions with a partly-filled read between, each execution its own
+  exec_id, the close's realized P&L (−$15.00) the average-cost arithmetic;
+  $25 of BTC/USD, a STP LMT stop for the whole position modified, a DAY close
+  refused with the stop still working, the GTC close flat with realized P&L.
+- The split, in a clean venv: the base alone imports the daemon, broker-mcp,
+  the control plane and the watchdog; `ibkr`, `ironbeam` and `alpaca` each
+  stop naming their extra; each extra's dry-run resolves exactly its
+  libraries. `tests/control_offline.py` and `tests/version_consistency.py`
+  pass.
+- Found by those runs and fixed: an RFC 3339 stamp with an offset (`-05:00`)
+  lost its zone, so `status` reported Alpaca's clock five hours early; the
+  news tool called Alpaca's news single-source, which its articles disprove.
+
+## [2.15.1] — 2026-12-01 — the futures report
+
+### Why
+
+The first futures report called the session ending 2026-12-01 a −$539 day.
+The owner's dashboard said +$185 for "1D" the same evening. Both were wrong
+for the question asked, in different ways:
+
+- The report summed the session's closed trades only. Futures settle daily,
+  so a position held through a session gains or loses in that session: the
+  euro short made about +$140 while the gold short lost $539, and the
+  account's equity went from $50,908 at the session's open to $50,534 at its
+  close, −$374.
+- The dashboard's 1D is Ironbeam's own daily P&L, which runs from the last
+  settlement price: by evening it is already the next trading day's (the
+  euro short marked from the 2026-12-01 settlement, 4 × 12,500 × 0.0037).
+
+### Changed
+
+- **Session P&L is the account's equity at the session's close against its
+  open**, from the recorder's snapshots (every 15 minutes, so each end can be
+  up to 15 minutes early), split into closed trades and the rest (open
+  positions and fees). With no snapshot it falls back to closed trades and
+  says so.
+- "Month realized", "Positions now" and "as of" say what each number is:
+  positions and net liquidation are the broker's last read, not the
+  session's close. The footnote says why the dashboard's 1D differs.
+
+### Deployed
+
+- `aitrader:latest` rebuilt; the corrected report mailed by hand.
+
+## [2.15.0] — 2026-12-01 — the futures report
+
+### Why
+
+The owner asked for the futures trader's counterpart of the small-cap
+movers report. The futures trader holds a few micro contracts across asset
+classes for hours or days, so a list of the day's gainers says nothing about
+it; what carries over is the question of what moved and whether the trader
+was in it, plus the account itself.
+
+### Added
+
+- **`aitrader-futures-report`** (`aitrader/futures_report.py`,
+  `docs/futures-report.md`). For the CME session ending on the day:
+  - the account: positions with their unrealized P&L and the stops resting
+    for each (a position with no stop, or stops for more than it, in red),
+    the session's fills, month-to-date realized P&L by trade date;
+  - every market on the instance's commission schedule (micros counted under
+    their full-size market), each its most active nearby month, ranked by
+    the session's move in ATRs, not percent, with the move in dollars per
+    contract and what the trader did in it (calls, orders, fills).
+  - Market data from the instance's broker daemon under the dashboard's role.
+
+### Changed
+
+- `scripts/movers-report` is now **`scripts/daily-report --kind
+  movers|futures`**; the futures job mails at 16:30 CT, after the 16:00 CT
+  close. The movers report's `mail()` takes a subject, so both share it.
+
+### Deployed
+
+- `aitrader:latest` and `smallcaps:latest` built (2.15.0). No container of
+  either instance was recreated: the futures containers stay on 2.9.2 (the
+  rollback tag `aitrader:2.9.2` is kept) and move to 2.15.0 when next
+  recreated.
+- `~/aitrader/.config/aitrader/report.toml` written (mail only); launchd job
+  `com.aitrader.aitrader.futures-report` installed, weekdays 16:30 CST.
+- The report for the session ending 2026-12-01 mailed by hand.
+
+## [2.14.0] — 2026-12-01 — the movers report
+
+### Why
+
+Warrior mailed the owner a page every weekday: the day's biggest small-cap
+gainers and what warrior did with each. It stopped when warrior was retired
+(its launchd job went with it on 2026-11-28), and the small-cap trader that
+replaced warrior had nothing like it. A trader that never has the day's
+movers in front of it trades nothing right however well it reasons; the
+page says, every day, whether it did.
+
+### Added
+
+- **`aitrader-movers-report`** (`aitrader/movers_report.py`,
+  `docs/movers-report.md`). The day's top ten gainers from Alpaca's SIP
+  history (prior close $1–$20, volume ≥ 1M, ranked by the high over the
+  prior close), each with its first +10% and +50% minute and what the trader
+  did: when it was first in front of it (a scan, or a call of its own naming
+  it), the control-plane tasks it set and what became of them, its trades.
+  Then every trade of the day with IBKR's realized P&L. Mailed as HTML with
+  a text part; saved to `<state_dir>/reports/`. Reads the instance's
+  databases read-only; for the owner, never the trader.
+- **`scripts/movers-report`**: runs it in the instance's image on the Mac,
+  times in the Mac's zone; `--install` adds the launchd job
+  `com.aitrader.<instance>.movers-report`, weekdays 16:30 ET, which needs
+  nothing from `/src`.
+- **The broker keeps scanner results** in its action log (`RESULT_KEPT`),
+  so the report can say when a stock was first in a scan the trader ran.
+
+### Two differences from warrior's report, both found on its first day
+
+- **Split-adjusted bars.** TRUG reverse-split on 2026-12-01: its raw prior
+  close was 0.257, so a +204% day fell under the $1 floor.
+- **Every listed stock, not only those Alpaca trades.** Alpaca marks OMH
+  (+237% that day, traded twice by the trader) not tradable.
+
+### Deployed
+
+- `smallcaps:latest` built; `smallcaps-broker` recreated (scanner results
+  kept from 2026-12-01 19:57 CST). The other smallcaps containers stay on
+  2.13.0: nothing they run changed.
+- `~/smallcaps/.config/aitrader/report.toml` written from warrior's Alpaca
+  keys and mail account; the launchd job installed (weekdays 15:30 CST).
+- The report for 2026-12-01 mailed by hand (twice: the first run's outcome
+  was not captured).
+
+## [2.13.0] — 2026-11-30 — what the small-cap trader is shown, and the stop's remaining paths
+
+### Why
+
+The small-cap trader's first two trades were the same trade: a buy on the
+break of the day's (then the pre-market's) high, stopped out minutes later.
+Warrior measured that entry as the losing baseline on 15,273 events. Our own
+tool surface leaned the same way, though it says nothing about what to
+trade: the one example of an order's `reason`, in three tool descriptions,
+was "breakout over 7740", and the scanner ran `TOP_PERC_GAIN` whenever the
+trader named no scan, with a "+10% / volume" filter as its only example.
+A default and an example are suggestions the trader did not reason to.
+
+2.12.0 also left four paths of the stop outside regular hours written and
+not yet seen.
+
+### Changed
+
+- **The scanner has no default scan.** `scan_code` is required in the tool
+  and in every backend. The description lists IBKR's codes alphabetically
+  (adding `MOST_ACTIVE_USD` and `TOP_OPEN_PERC_LOSE`) and gives no example
+  filter values.
+- **No example `reason`** in `place_order`, `place_bracket_order` or
+  `close_position`: "why, in your own words, in at most 30 characters".
+- The futures trader shares these descriptions and gets them when its image
+  is next built.
+
+### Added
+
+- `tests/control_paper.py --stop-through --cases …`: the cases `long`,
+  `plain`, `short`, `trail`, `unfilled`; a case named twice runs twice.
+
+### Verified on IBKR paper (pre-market, SPY, one share, 07:41–07:46 CST)
+
+- **A short's stop** (a buy stop-limit with `outside_rth`, through): five
+  runs. The broker filled its own stop in four (within 3–5 s). In one it had
+  not after 5 s and the buy limit was sent from here at the trader's limit
+  (730.52), filled at 730.35, the resting stop cancelled.
+- **A trailing stop-limit**, 3 cents under the bid: three runs. Placed first
+  at the far `stop_loss` while the quote of the just-subscribed contract was
+  not yet in, then moved to the trail within 1.5 s, up 3–9 times, never
+  down; each time the broker filled it when the market came back through.
+  The trail traded through *without* the broker filling it is still unseen.
+- **The limit sent from here left unfilled**: a stop-limit whose limit was
+  50 cents over the bid. The broker's stop did not fill; 5 s after the
+  market was through, its limit was sent from here and rested; at the
+  task's `flatten_at` the close was sent in its place, filled, and nothing
+  of the task was left at the broker.
+- The long stop-limit and the plain stop, as in 2.12.0.
+- `tests/control_offline.py` passes.
+
+### Deployed
+
+- The small-cap instance, all five containers (broker, control, API, UI,
+  trader), 2026-11-30 07:55 CST. Its armed tasks carried over.
+- The futures instance is not rebuilt.
+
+## [2.12.0] — 2026-11-30 — stops outside regular hours
+
+### Why
+
+The small-cap trader works before the open, and its protection there is a
+stop resting at the broker. Its tool description said a stop-limit with
+`outside_rth` "can work pre- and post-market", from IBKR's FAQ. Warrior had
+measured the opposite on this paper account (2026-10-05: no stop of any
+shape fired in the pre-market). Either way nothing in the control plane
+noticed a stop the market had gone through: the position kept falling and
+the trader, asleep on `wait_for_report`, was not woken.
+
+### Measured first (`tests/control_paper.py --stop-timing`, 07:08–07:22 ET)
+
+Neither statement was right. 24 stop-limits with `outside_rth`, each placed
+where the market was already through it, on SPY, F and PLUG, watched 30 s
+with only the broker able to act:
+
+- **8 of 24 filled**, after 0.8, 1.7, 4.7, 5.4, 5.8, 7.4, 15.0 and 28.0 s.
+  The other 16 were still `PreSubmitted` at 30 s. SPY 5 of 8, F 1 of 8,
+  PLUG 2 of 8.
+- **It is not the next trade that fills one.** That was the first
+  explanation and the tape refuted it: stops rested through up to 14 changes
+  of the last price and 13,136 shares traded at prices through them, and
+  three filled with no change of the last price at all. What decides it is
+  not known.
+- A plain stop is not placed at the exchange until 09:30 (IBKR warning 399).
+
+### Added
+
+- **The control plane watches every stop** (`Plane.through`,
+  `Plane.stop_overdue`; `docs/control.md`, "The stop outside regular hours").
+  - *Through* is a trade at or beyond the stop with the quote there too (the
+    bid for a long, the ask for a short).
+  - The broker then has 5 s (`STOP_GRACE_SEC`) to fill its own stop, twice
+    what a working one takes in regular hours.
+  - **A stop-limit written with `outside_rth` is then sent from here**: the
+    limit order it becomes, at the trader's limit, for the position, through
+    `close_position`, so the resting stop is cancelled first and the two
+    cannot both fill.
+  - **Any other stop is reported (`stop_unfilled`) and nothing is sent.** A
+    plain stop becomes a market order, for which the trader gave no price. A
+    stop-limit without `outside_rth` was written for regular hours: sent
+    before the open it would wait and sell at the bell whatever the price
+    had done since.
+  - It reads no session calendar and knows nothing of the account: it acts
+    on what the broker did. Where the broker fills its stops, it does
+    nothing.
+  - If the limit sent from here rests unfilled, the task's `flatten_at` still
+    closes the position (`Plane.flatten_past_stop`).
+  - No stop is placed beside a working closing order of the same task.
+- A task's description says which of the two its stop is.
+- `tests/control_paper.py --stop-through` and `--stop-timing N`.
+
+### Changed
+
+- **The `enter` / `manage` tool description** no longer says a stop-limit
+  with `outside_rth` works outside regular hours. It says a resting stop may
+  not trigger then, and what the control plane does about it.
+
+### Verified on IBKR paper (pre-market, SPY, one share)
+
+- **A stop-limit with `outside_rth` the broker left unfilled:** the limit
+  order sent from here 5.4 s after the stop was resting, the resting stop
+  cancelled, filled at 729.89 against a limit of 729.78, the task done.
+- **The same when the broker filled its own stop inside 5 s:** nothing sent
+  from here.
+- **A plain stop:** `stop_unfilled` after 5 s, nothing sent, the position
+  open and the task still holding it; `flatten` closed it.
+- `tests/control_offline.py` passes, with the two kinds of stop told apart.
+
+### Not yet verified
+
+- A short position's stop (a buy stop); every run was a long.
+- The limit sent from here left unfilled, and the flatten time taking over.
+- A trailing stop traded through.
+- A live account. Paper stops are IBKR's simulation.
+- Regular hours through `--stop-through` (the broker is expected to fill
+  first every time).
+
+### Not yet in any running container
+
+- The small-cap instance's control plane and trader predate this.
+
+## [2.11.0] — 2026-11-30 — the dashboard's name
+
+### Why
+
+Two instances run on the Mac, and both dashboards called themselves
+"AITrader" in the browser tab: the name was a literal in the page and in the
+code that writes the day's P&L into the tab. With both open, nothing said
+which was the futures trader's and which the small-cap trader's.
+
+### Added
+
+- **`ui_title`** in `settings.toml` (default `AITrader`): what the dashboard
+  calls itself in the browser tab. `aitrader-ui` hands it to the static
+  server as `--title`, which sends it to the page in `/config.js`; the tab
+  reads `<ui_title> +$123.45`. Like the API's address, it is read at start,
+  so a new name needs no rebuild of the UI, only a restart of the UI service.
+- On the Mac the futures home says `ui_title = "Futures"` and the small-cap
+  home `ui_title = "Smallcaps"`.
+
+### Verified
+
+- The static server run from this tree with `--title Smallcaps`: `/config.js`
+  sets the name; without `--title` it sets none and the page keeps `AITrader`.
+- `scripts/ui-typecheck`: the UI builds.
+
+### Not yet in any running container
+
+- Both images predate this, so both tabs still read "AITrader". Each takes
+  effect when its image is built and its UI service recreated. Building
+  `aitrader:latest` also carries 2.10.0 and 2.10.1 to the futures instance,
+  which is on 2.9.2: its other containers move when they are next recreated.
+
+## [2.10.2] — 2026-11-28 — what warrior learned
+
+### Why
+
+The small-cap trader replaced warrior, the archived project that spent months
+trying to reproduce Ross Cameron's small-cap day trading in rules and trained
+models. The trader started with nothing of what warrior measured. Asked
+whether to hand it those lessons, the owner's answer was not yet: it trades
+on its own for a week or two first, so that there is a record to judge any
+later guidance against. What warrior found existed only in warrior's own
+memory notes and a 1.5 MB ledger on the research share, so it is written down
+here for when the question is asked again.
+
+### Added
+
+- `docs/warrior-lessons.md`: what warrior measured that bears on a small-cap
+  trader, with numbers and sources; where the material is; what was decided;
+  what is open. It separates the findings about the broker and execution,
+  which are facts about the plumbing, from the findings about what to trade.
+
+### Not changed
+
+- The trader: no prompt, memory, skill or tool change. Nothing was run.
+
+### Open, recorded in the doc
+
+- Warrior measured on this paper account that no stop triggered in the
+  pre-market (2026-10-05). The control plane's stop rests at the broker and
+  the trader's tool description says a stop-limit with `outside_rth` can work
+  then. Not yet measured through aitrader's own path.
+
+### Outside this tree
+
+- The `warrior` service is gone from the trading stack on the Mac
+  (`~/trading/docker-compose.yml`, its README and `.env`), with its stopped
+  container and its two images. The launchd job that mailed warrior's runner
+  report every weekday (`com.warrior.runner-report`) is removed.
+
+## [2.10.1] — 2026-11-27 — the trader's model
+
+### Why
+
+`docker/agent-run` started every session with `--model=default`: whatever
+Claude Code takes as the account's default. That moved without anything
+here changing. The small-cap trader's first session, on an image built
+2026-11-27 with Claude Code 2.1.332, came up on Fable 5.2. The futures
+trader, on an image three days older, starts on Opus 5.5 from the same flag.
+The owner switched the small-cap trader to Opus with `/model`, which saves
+the choice in the home's settings; but a `--model` flag outranks that
+setting, and Claude Code's documentation does not say whether `default`
+defers to it. So the next relay could have put the trader back on Fable, and
+the futures trader would have followed at its next image build.
+
+### Fixed
+
+- `agent-run` starts every session with **`--model=opus`**. The owner's call:
+  named in the script, not read from a setting.
+
+### Not yet in any running container
+
+- Neither image has been rebuilt with this. The small-cap trader runs Opus
+  from the owner's `/model` in its current session; the futures trader's
+  image is unchanged. It takes effect for each instance when its image is
+  next built and its trader container recreated.
+
+## [2.10.0] — 2026-11-27 — the control plane
+
+### Why
+
+A second instance is to trade small caps, mostly 07:00–09:30 ET. A break
+there fires and is gone inside the time one model turn takes, so a model
+asked at each decision misses it. The owner's design is two tiers. The
+strategy tier is the model: it makes every decision and writes each one down
+as a task, through MCP tools. The control tier is code: it tests each task's
+conditions on every tick and, when they hold, sends the task's order exactly
+as written. It decides nothing.
+
+The futures trader had already built the watching half of this for itself
+out of shell (`watch2.py` in its home): a script that blocks until a stop
+level or a tagged order's `wrong:` price is reached and then wakes the model.
+It could not act, and it read the IB Gateway directly, past the broker
+daemon.
+
+### Added
+
+- **The control plane** (`aitrader/control/`, `docs/control.md`): the tasks
+  the trader wrote, and the thread that executes them.
+  - **Tools the trader gets** (`control-mcp`, a stdio MCP server):
+    - `watch`: report when conditions hold;
+    - `enter`: send this exact order the first moment they hold, then hold
+      these exits;
+    - `manage`: these exits for the position held;
+    - `flatten`: close, now or when conditions hold;
+    - `cancel_task`, `tasks`, `reports`;
+    - `wait_for_report`: the trader's sleep while tasks are in force, ended
+      by the next report or its time limit.
+  - **Conditions** are flat `fact op value` terms: `last`, `bid`, `ask`,
+    `spread`, `volume`, `volume_<N>s`, `vwap`, `high`, `low`,
+    `premarket_high`, `premarket_low`, of the task's contract or another's.
+    A term that cannot be read is refused when the task is set.
+  - **Three values.** A condition whose fact is not known (no quote, the
+    stream or the broker's connection down, a halt, delayed data, a window
+    with too little history) cannot be evaluated: it never counts as
+    holding, and is reported after 30 s. An absent price is not a low price.
+  - **Exits.** The stop rests at the broker, sized to the position, so it
+    protects if the control plane stops. Targets, the trail and a timed
+    flatten are held by the control plane, so the broker never holds more
+    exit quantity than the position and nothing needs OCA groups, which
+    Ironbeam lacks.
+  - **Two processes**, the broker's own split: `control-mcp` per Claude
+    session holds nothing; `aitrader-control` is long-lived, because a thread
+    inside a stdio MCP server would stop at every ccloop relay.
+  - **Orders are the trader's**: sent as role `trader`, tagged
+    `cp:<task id>:<step>`. A separate role's orders would read `mine: false`
+    and be skipped by `cancel_my_orders` and `close_position`.
+  - **After a restart or a reconnect** the account is read again and matched
+    by tag. An order is never sent twice; one that got no answer is looked
+    up.
+  - Turned on per instance by a `[control]` table in `broker.toml`.
+    `docker/agent-run` registers `control-mcp` only where the table is.
+- **`GET /tasks`** on the dashboard API and a **Control Tasks** panel in the
+  UI: the open tasks in the trader's own words, and the newest reports. The
+  panel is absent in an instance with no control plane.
+- **The watchdog checks the control plane** where one is configured: that it
+  answers, that its thread is alive, that it has the broker's stream.
+- **More than one instance** (`docs/docker.md`): what must differ between two
+  instances of the image on one host.
+- `tests/control_offline.py`, `tests/control_paper.py`,
+  `tests/control_record.py`, and `tests/data/ticks-20261127.jsonl` (1,285
+  real ticks of SPY, SPRC and DCX, replayed by the offline suite).
+- `scripts/ui-typecheck`: the UI's `npm ci` and build in a throwaway
+  container.
+- `scripts/clean-appledouble`: lists, and with `--delete` removes, the
+  `._<name>` sidecars macOS leaves on the NFS tree, which make
+  `docker compose build` fail. Only a file with AppleDouble's magic number
+  beside the file it belongs to is touched.
+- **`GET /stream` on the broker daemon**: ticks, fills, order status and
+  connection changes pushed from memory the moment they happen
+  (`docs/broker.md`, "The push stream"). Nothing on the surface could feed a
+  reader that reacts to a price. IBKR's `quote` subscribes, waits up to 4 s
+  and cancels on every call; Ironbeam's stream received quote frames and
+  dropped them; `/events` polls the sqlite action log once a second.
+  - A reader names its instruments, and changes them on the open stream with
+    `POST /stream/<id>/instruments`. The daemon holds one backend
+    subscription per instrument and gives it back when the last reader goes.
+  - Ticks never reach the `actions` table.
+  - **IBKR** holds a `reqMktData` line per watched contract, subscribed again
+    after every reconnect, with IBKR's own VWAP (generic tick 233) and its
+    halt flag. `quote` on a watched contract is answered from the held line
+    and no longer cancels it.
+  - **Ironbeam** forwards its stream's quote frames, each merged into what is
+    known of the symbol, because v3 sends only the fields that changed.
+  - `client.stream()` and `client.stream_instruments()` read it.
+- `tests/ibkr_stock_data_probe.py`: read-only; whether a Gateway's stock data
+  is live or delayed, and how often a held quote updates.
+- `tests/stream_ibkr_paper.py`: the stream end to end against a Gateway, on a
+  daemon of its own in a temporary home, read-only.
+- `scripts/run-in-image`: runs a script of this tree inside the aitrader
+  image. The Docker VM on the Mac does not see `/src` (NFS), so a bind mount
+  of the tree arrives empty; the tree goes in on stdin as a tar.
+
+### Verified on IBKR paper (2026-11-27, market open)
+
+- **Small-cap data is live.** The scanner's top eight % gainers under $20
+  all quoted `data: live`; a held subscription delivered up to 6 updates a
+  second, the first inside 1 s (`tests/ibkr_stock_data_probe.py`).
+- **The stream** (`tests/stream_ibkr_paper.py`, 26 checks): 484 ticks over
+  five names, each with the reader 1.5–4 ms after the daemon had it;
+  instruments added and removed on the open stream; `quote` on a watched
+  name in 8 ms with the subscription still running after it; heartbeats on an
+  empty stream; no tick in the action log; every line given back when the
+  reader left.
+
+- **The control plane** (`tests/control_paper.py`, a broker daemon and an
+  `aitrader-control` of its own on spare client ids; SPY, one or two shares):
+  - **Set and refused:** seven malformed tasks each refused with its reason;
+    a watch fired when its conditions held and another expired when they
+    never did; a 30-minute volume window with 3 s of history shown as not
+    evaluable; `premarket_high` read from the day's bars (731.49).
+  - **An entry that could not fill** (a limit 15% under the market): sent
+    when its condition held, at the broker as `cp:<id>:entry` and
+    `mine: true`, no stop placed before a fill, cancelled at the broker by
+    `cancel_task`. A reader waiting for a report had it 0.02 s later.
+  - **A round trip** (`--fill`): 2 shares bought at market; the stop resting
+    at the broker 115–134 ms after the fill was reported; 1 share sold at a
+    target the moment the bid had reached it; the stop resized from 2 to 1.
+    The entry's fill reached the control plane 19 ms before `place_order`
+    had answered.
+  - **Killed and restarted mid-position:** the same task, the same stop
+    order, no second stop.
+  - **`manage`:** the earlier task superseded and its stop moved in place,
+    the same order at the new price.
+  - **`flatten`:** closed, with nothing of any task left working.
+  - **A trail** (`--more`): the first stop the offset under the bid at the
+    fill; ten moves in 30 s, one a second at most, never back; the position
+    taken out by the broker's resting stop.
+  - **A timed flatten priced off the market:** one limit, 0.05 under the bid
+    of that moment, filled; the stop cancelled with it.
+  - **A stop cancelled at the broker:** placed again once; cancelled again,
+    not placed a third time and reported as a position with no stop.
+  - **The daemon killed with a task armed on `last <= half the price`:** the
+    task did not fire, a new task was refused, the trader was told after
+    30 s, and with the daemon back the plane reconnected, subscribed again
+    and read the fact.
+  - **`control-mcp` over stdio**, spoken to by an MCP client: its eight
+    tools and their schemas; a wait that ended at its 6 s limit; a wait to
+    23:59 ET that ended 0.30 s later at a report; a report not handed over
+    twice; a refusal as the tool's error.
+
+### Found by those runs, and fixed
+
+- **A task finished twice** on a timed flatten: the closing fill was taken in
+  inside the handler of the call's answer, which then finished the task
+  again. An answer's handler now reports first and takes fills in last.
+- **`volume_<N>s` was wrong by up to a second's trades.** Volume was sampled
+  once a second. The replay of the recording against its own volume column
+  showed it; every change is now kept, for as long as the longest window a
+  task reads.
+- **IBKR's cumulative volume steps backwards** now and then by a round lot
+  (420,187 then 420,019 on SPRC). That was being read as a new session and
+  the history thrown away. A window that would come out negative is now not
+  known.
+- **The trader was woken by the report of its own call.** `wait_for_report`
+  returned at once with the `armed` report of the task just set. A report
+  written while the trader's call is being answered now goes back in that
+  answer and is born delivered.
+- **A target's state read `working` after it had filled**, when its fill
+  beat the call's answer.
+- **The trail followed the last trade**, which can be a fraction of a tick
+  (SPRC printed 1.3251); a stop computed from it would be off-tick. It
+  follows the bid (the ask, for a short).
+
+### Verified on the `smallcaps` instance (the Mac, 2026-11-27)
+
+Its own image tag, `smallcaps:latest`, so `aitrader:latest` and the futures
+trader stayed on 2.9.2 with their four containers untouched. All five
+services stopped and started again after the owner's `/login`:
+
+- **Broker:** connected to clyde's paper relay on client ids 31 and 80,
+  healthy, the recorder reading the account.
+- **Control plane:** healthy, its thread alive, the broker's stream up.
+- **The trader's tools:** `broker`, `control`, `ccmemory` and `ccusage` all
+  connected; `agent-run` registered `control` on its own from the
+  `[control]` table.
+- **The trader set a task with them**, unprompted beyond its prompt: an
+  `enter` with three conditions, a resting stop, a target and a timed
+  flatten. Set 12 s before the stop of all five services, it was still
+  armed after their restart, with `last` and `spread` read live; its
+  2-minute volume window was not known for the first two minutes after the
+  restart, as designed (the history is the control plane's memory, not the
+  database's).
+- **Dashboard:** `/status`, `/tasks` (the task in the trader's words) and
+  the UI answered on the ports portd gave them, and through portd at
+  `/smallcaps/` and `/smallcaps-api/`. The futures instance's route still
+  answered.
+
+### Not yet verified
+
+- **A task firing on the `smallcaps` instance**, and everything after the
+  fire there (the order, the stop, the target, the flatten). Those are
+  proved by `tests/control_paper.py` on the same Gateway, not yet by the
+  instance's own trader.
+- **`wait_for_report` through a real Claude session**: over 30 minutes,
+  returned in place, ended early by a report. The shim is proved over stdio
+  with an MCP client; the limits it must survive are Claude Code's.
+- **The control plane on Ironbeam.** Every run was IBKR paper.
+- **A short position, and an entry filled in several pieces.** Written for;
+  every run was a long filled in one piece.
+- **A stock stop outside regular hours.** IBKR's support FAQ (read
+  2026-11-27) says a plain stop on a US stock works only 09:30–16:00 ET and a
+  stop-limit with outside-RTH set can trigger pre- and post-market. Not tried
+  on paper.
+- **The watchdog's control check and the dashboard panel in a running
+  stack.** `GET /tasks` is checked against a real `control.db`; the UI
+  builds.
+- **The Ironbeam stream's quote frames against Ironbeam itself.** The merge
+  and the caps are checked offline (`tests/ironbeam_offline.py`) on frames
+  shaped as Ironbeam's specs give them. A live run needs a second session on
+  the demo login beside the running broker's, and has not been made.
+
+### Changed
+
+- **`CLAUDE.md` §2** names the control plane as infrastructure and states
+  the test that keeps it so: could this code ever produce a different action
+  than the one the agent wrote? It may withhold (a condition it cannot
+  evaluate, the broker's refusal, the task's own expiry) and must report it.
+  It may never substitute. Owner-approved text, 2026-11-27.
+
+## [2.9.2] — 2026-11-23 — broker.db holds one account's history
+
+### Why
+
+The Mac moved from IBKR's paper account to Ironbeam's demo on 2026-11-20.
+IBKR's `broker.db` was archived and the broker started an empty one. On that
+first start the broker copied in `journal.db`'s 11,751 equity snapshots, the
+dashboard's history from before the broker daemon, because `journal.db` was
+still in the state directory (archived as a copy, not moved). The dashboard's
+1M chart then drew IBKR's paper equity, down to $37,088.50 in October,
+leading into an Ironbeam account three days old. `equity_snapshots` records
+no broker or account, so nothing could tell the copied rows from the new
+ones.
+
+The import was a one-time migration for retiring `journal.db`, which has not
+been written since 2026-10-28. It outlived that job and ran again against an
+account it had nothing to do with.
+
+### Removed
+
+- **The `journal.db` equity import** (`daemon.import_history`,
+  `db.equity_import`). The recorder is now the only writer of
+  `equity_snapshots`.
+
+### Data (Mac, demo)
+
+- The 11,751 copied rows and the `equity_import` marker were deleted from
+  `broker.db`, leaving the 264 the recorder wrote on Ironbeam since
+  2026-11-20.
+- `journal.db` (with its WAL and shm) was deleted from the trader's state
+  directory. Identical copies are in `~/aitrader-archive/ibkr-paper-2026-11-20/`.
+
+## [2.9.1] — 2026-11-23 — the dashboard's prices
+
+### Why
+
+The positions and orders tables rounded every price to 2 decimals. An M6E
+short entered at 1.0946, last at 1.0910, with its stop at 1.0946, read
+"1.09 1.09 1.09". A currency future moves in the 3rd and 4th decimals and a
+Treasury in 1/64ths of a point (ZN 107.40625), so the tables could not show
+where a position stood against its own stop.
+
+### Fixed
+
+- **Prices show the precision they carry** (`ui/src/format.ts`): up to 6
+  decimals with trailing zeros dropped, never fewer than 2 (1.0946, 80.40,
+  7259.25, 107.40625). One `formatPrice` now serves the positions table, its
+  FX inverse line and the orders table, which each had their own 2-decimal
+  copy.
+
+## [2.9.0] — 2026-11-20 — Ironbeam's API v3
+
+### Why
+
+On Ironbeam's API v2, cancelling one exit of a working bracket cancels the
+whole bracket and re-creates the entry and the remaining exit under new order
+ids. Nothing in Ironbeam's records ties a new id to the one it replaced
+(demo, 2026-11-20, reproduced twice by `tests/ironbeam_bracket_leg_cancel.py`).
+The broker knew orders only by the ids it had placed, so the new ones read as
+another program's. The trader then could neither move nor cancel its own stop,
+and `close_position` left that stop working, where it could open a new
+position after the close.
+
+Ironbeam's API v3 makes a bracket one order with one `orderId`. A single exit
+is switched off by its role, and a modify keeps the id. v3 is served only by
+the demo (simulated) deployment, `api.ironbeamapi.com`. The live host answers
+v2 only (checked 2026-11-20), so v2 stays, and is fixed as well.
+
+### Added
+
+- **`broker.toml [ironbeam] api = "v3"`.** The default stays v2. There is an
+  optional `host`; v3 on live is refused without one, since no live v3 host
+  is known. See `docs/ironbeam.md`, "API v3". On v3:
+  - **Bracket exits by id.** A bracket's exits are `<orderId>.SL` and
+    `<orderId>.TP`, cancelled or moved by those ids with the order keeping
+    its id.
+  - **Exits land where asked.** Exits Ironbeam measures from the fill are
+    sent as distances from the entry price, then set again from the actual
+    fill.
+  - **Ownership without the order book.** Every order is tagged `clOrdId`
+    `ai<client id>:<order_ref>`, so its owner is known without `orders.json`.
+  - **Tick size and value from v2.** v3 publishes neither, so they come from
+    v2's definitions with the same login.
+  - **Bars** come over the `indicators` feed.
+- **Ironbeam's own API references** are in `docs/ironbeam-api-v2/` and
+  `docs/ironbeam-api-v3/` (v3 spec, stream spec, guides).
+- **New probes:**
+  - `tests/ironbeam_v3_probe.py`: v3 raw reads, `--timing`, `--stream-bars`.
+  - `tests/ironbeam_bracket_leg_cancel.py`: what a leg cancel or modify does,
+    on v2 or v3.
+  - `tests/ironbeam_demo.py`: now takes `--v3` and `--read-only`.
+
+### Fixed
+
+- **v2: a bracket re-created by Ironbeam stays the placer's.**
+  `cancel_order` and `modify_order` on a bracket member find the re-created
+  orders by contract, side, size, type and price, and record them under the
+  same owner. Their result's `replaced` maps old id to new.
+  `cancel_my_orders` and `close_position` cancel entries before exits and
+  sweep up re-created orders, so none survives a close.
+- `tests/ironbeam_demo.py` read `--fill` as the contract root. The new leg
+  probe had the same bug with `--modify`.
+- **v3: a fill's time was its order's.** v3's fills list carries `fillDate`,
+  which is the order's time, and `timeOrderEvent`, the fill's, in
+  nanoseconds. The backend read `fillDate`, so an order that fills when it is
+  placed showed the right time and a resting order did not. An MCL sell stop
+  placed at 08:41:20 CST and filled at 09:18:32 (demo, 2026-11-23) showed
+  filled at 08:41:20, 37 minutes before it had. The fill was also sorted
+  among the others by that time. The time now comes from `timeOrderEvent`;
+  `epoch_ms` reads it in whatever unit Ironbeam sends. The one stored row
+  was corrected in place, in `broker.db` and the backend's `fills.json`.
+
+### Verified (demo, 2026-11-20, after the Friday close)
+
+- `tests/ironbeam_offline.py`: all pass. That covers the v2 adoption,
+  matched on the real re-created bracket's records, plus the v3 order rows,
+  exit offsets, `clOrdId` ownership and the config refusals.
+- **v3 through the backend** (`tests/ironbeam_demo.py --v3 --read-only`):
+  - sign-in (`apikey` alone), accounts and status;
+  - balance;
+  - the MES curve with tick size 0.25 and tick value $1.25 read from v2;
+  - quote, five levels of depth and market hours;
+  - the stream's hello, the `orderUpdates` subscribe and its ping.
+- **v2 through the backend:** status and the account read.
+
+### Verified (demo, 2026-11-23, market open)
+
+`tests/ironbeam_demo.py --v3 --fill`, every step answered:
+- positions, margin and 291 five-minute bars;
+- a limit order placed, modified and cancelled;
+- a bracket that came back as one order with `.SL` and `.TP`. Its target was
+  cancelled alone, leaving the entry and stop under their own ids, then
+  the stop and entry were cancelled;
+- a market buy closed by `close_position`;
+- a bracket with a market entry. After the fill its stop and target rested
+  at exactly the prices asked (7185.0 and 7215.0), and `close_position`
+  left the account flat with nothing working.
+
+The Mac's broker runs `api = "v3"` from this build on.
+
+### Not yet verified
+
+- **The v2 adoption against Ironbeam itself:** a modify of a bracket's stop,
+  and the cancel-and-sweep. The 2026-11-22 probe got no price to place
+  from: v2 demo answered "No quotes found" over raw REST, and bars were
+  refused with "Can't subscribe to time bars". On 2026-11-23 v2 quotes and
+  depth answered again, but the adoption has not been run.
+- **Ironbeam outages seen and since cleared:** v3's account and order
+  calls (positions, fills, `securityMargin`, `/order/updates`,
+  `/order/place`) read-timed out at 30 s on 2026-11-20 after the close and
+  on 2026-11-22 with the market open, while `/v3/reference/health`
+  reported every service up. Two placements that timed out never reached
+  the account. All of these answered on 2026-11-23.
+
+## [2.8.0] — 2026-11-04 — an Ironbeam backend
+
+### Why
+
+TradeStation issues an API key only to an account funded with $10,000, and
+grants futures permission only after that. Ironbeam is a futures-only
+clearing firm. It opened the owner's account already approved for futures,
+and its API needs a $1,000 balance (free at 5+ contracts a month). Its API
+is thinner than TradeStation's:
+- no REST bars;
+- unreliable brackets reported;
+- no client order id;
+- no commission on fills.
+So this backend is built to be proved on Ironbeam's demo environment before
+any real order, and each of those gaps is handled in the open rather than
+papered over.
+
+### Added
+
+- **`backend = "ironbeam"`** (`aitrader/broker/backends/ironbeam.py`,
+  `docs/ironbeam.md`). All 27 tools of the surface, futures only, in the
+  same IBKR-shaped dicts.
+  - Symbols are Ironbeam's `XCME:MES.Z26`.
+  - Order ids leave the broker without the account number Ironbeam builds
+    into them; the daemon's account scrub would otherwise have made them
+    unusable.
+  - `broker.toml [ironbeam]`:
+    - `environment` (`demo` or `live`);
+    - `accounts`;
+    - `commission_per_contract`;
+    - `roles`.
+  - The username and API key are in `secrets.toml`.
+- **How each of Ironbeam's gaps is met:**
+  - **Bars** come through the stream as a time-bar indicator with a history
+    load.
+  - **Quotes** that come back empty are subscribed on the stream and asked
+    again.
+  - **Order status** is read from REST, never from stream frames.
+  - **A bracket whose stop and target Ironbeam did not create** has its
+    entry cancelled and is refused.
+  - **Commission** comes from configuration.
+  - **Realized P&L** is computed by average cost.
+  - **Every request** is paced under Ironbeam's 10-a-second limit.
+- `tests/ironbeam_offline.py` covers what needs no login, and
+  `tests/ironbeam_demo.py` probes the backend against Ironbeam's demo
+  environment step by step.
+
+### Changed
+
+- `backends/tradestation_hours.py` is now **`backends/exchange_hours.py`**,
+  shared by both backends whose brokers publish no market hours.
+- The average-cost arithmetic moved into **`backends/cost_basis.py`**,
+  shared. The TradeStation ledger uses it, and its tests pass unchanged.
+
+### Verified on Ironbeam's demo (2026-11-06, `tests/ironbeam_demo.py`)
+
+- **Sign-in:** username + API key.
+- **Balance:** the $50,000 demo account; margin read.
+- **The MES curve:** contract month, $5 a point from tick 0.25 = $1.25.
+- **Quote and five levels of depth.**
+- **Market hours:** from the CME calendar.
+- **Bars:** 292 five-minute bars of history through the stream's time-bar
+  indicator, against 288 asked for. This was the largest open question.
+- **Margin per contract:** $2,872 initial, $2,611 maintenance.
+- **A limit order** placed 15% under the market, modified, read back and
+  cancelled.
+- **A bracket with absolute stop and target:** Ironbeam created both exits
+  as the entry's children (LMT target and STP stop, linked by
+  `parentOrderId`). All three orders were cancelled.
+- **Stream events:** order-status changes arrived on the stream.
+
+- **A market round trip** (`--fill`): bought 1 MES at 7435.75, closed by
+  `close_position` at 7436.00.
+  - Both fills came back from Ironbeam's fills endpoint, each with its own
+    exec id.
+  - The ledger's realized P&L on the close was +$1.25, which is
+    (7436.00 − 7435.75) × $5.
+  - Fills from before the ledger's first sync read no realized P&L and
+    `mine: false`, as designed.
+
+The first account list after sign-in came back empty, and is now asked again.
+
+### First contact with live (2026-11-20)
+
+- The live API key was issued. `tests/ironbeam_live_readonly.py` checks
+  live with it and cannot place, modify or cancel anything.
+- Ironbeam refused it with the demo login's username ("Invalid api key for
+  this user"): a key belongs to one username.
+- The stream's reconnects then retried the refused sign-in at 1, 2 and 4 s,
+  and Ironbeam answered "403: quarantined". A broker started with a wrong
+  key would have kept itself locked out. **A refused sign-in is now final
+  until restart:** no later call or reconnect asks Ironbeam again.
+
+### Verified on live, read-only (2026-11-20, `tests/ironbeam_live_readonly.py`)
+
+- **Sign-in:** the live account number + the live key, no password. The
+  owner's email as the username was refused the same way.
+- **Real-time data:** the MES quote was 2.4 s old and the last 1-minute bar
+  was the current minute (26 s). Live API data is not the demo's 10-minute
+  delayed feed.
+- **Account:** one account; $10,000 net liquidation, $1,000 available. No
+  positions, orders or fills.
+- **Depth, market hours, bars (96 one-minute bars), margin:** $2,860.84
+  initial and $2,600.76 maintenance per MES.
+- Nothing was placed, modified or cancelled.
+
+### Not yet verified
+
+- An order on live, and the stream's order and fill events there.
+- The commission figures against a live statement. They are Ironbeam's
+  Standard schedule (`docs/ironbeam-fees.md`). Neither the fills nor the
+  security definitions carry a fee, and the exchange part differs by
+  product, so the schedule is the only source.
+
+## [2.7.0] — 2026-11-04 — a TradeStation backend
+
+### Why
+
+IBKR refused the account futures permission twice, both times on its
+"financial profile" without saying which part of it, and any change to that
+profile locks the account out of re-applying for 24–30 days. The owner is
+leaving IBKR. TradeStation's WebAPI places futures orders. Schwab's Trader
+API does not, and the remaining futures brokers are excluded. So the
+broker daemon gets a second backend, and the trader's tools and the
+dashboard stay as they are.
+
+### Added
+
+- **`backend = "tradestation"`** (`aitrader/broker/backends/tradestation.py`,
+  `docs/tradestation.md`). It serves all 27 tools of the surface on
+  TradeStation's WebAPI v3, in the same IBKR-shaped dicts, so the trader,
+  the recorder and the dashboard read either backend alike:
+  - stocks, stock options and futures are traded;
+  - crypto is quote and bar data only, because TradeStation does not trade it;
+  - news, the scanner, option_calc and exercise_option answer that
+    TradeStation's API has none.
+  `broker.toml [tradestation]`:
+  - `environment` (`sim` or `live`);
+  - `accounts`;
+  - `roles`.
+  The API key and secret are in `secrets.toml`, which only the broker mounts.
+- **`aitrader-tradestation-login`**: the one browser sign-in. TradeStation's
+  refresh token does not expire by default, so the daemon stays signed in
+  from then on. A rotating token, if the key is set to rotate, is saved on
+  every refresh.
+- **The order stream** (`/v3/brokerage/stream/.../orders`) feeds the
+  daemon's `order_status` and `fill` events, and reconnects after GoAway or
+  a drop.
+- **Fills and realized P&L.** TradeStation's v3 has no executions endpoint.
+  A fill is an order's filled quantity at its average price, recorded once
+  the order is done. `realized_pnl` is computed by average cost, net of both
+  sides' commissions. It reproduces IBKR's $8.78 on the paper MES round trip
+  recorded in `docs/broker.md`.
+- **Market hours from exchange calendars**
+  (`backends/tradestation_hours.py`), because the API publishes none:
+  - NYSE for stocks, with pre- and after-market;
+  - each future its own CME Group product calendar, by root. The grains'
+    midday break and the livestock day session are both kept.
+  - A root with no calendar is refused, never given another product's hours.
+  The windows are rendered in IBKR's hours format, so `market_status`, the
+  waits and the dashboard read them unchanged.
+- **A stock is `exchange: SMART`**, with its listing venue as
+  `primary_exchange`. A future's contract month comes from its symbol's
+  month code, not its last trading day. Either way an instrument keeps one id
+  in the ledger across backends.
+- `tests/tradestation_offline.py`: everything that needs no TradeStation
+  session (symbols, TradeActions, order bodies, contract months, market
+  hours, realized P&L). It caught a flipped position's leftover units
+  carrying their opening commission as a total instead of per unit.
+
+### Not yet verified
+
+Everything that talks to TradeStation: the sign-in, accounts, balances,
+quotes, bars, depth, orders, brackets, the order stream and fills. That
+needs the API key, which TradeStation issues once the account holds
+$10,000. The SIM environment (`environment = "sim"`) is where it is proved
+first.
+
+## [2.6.0] — 2026-11-04 — the owner is told when the stack stops answering
+
+### Why
+
+On 2026-11-02 at 21:09 CST the live IB Gateway's JVM filled its 768 MB heap
+and stopped answering. For two days every read of positions, orders and
+fills timed out. Meanwhile the broker daemon's `/health` kept saying
+`healthy` (the sockets were open), and the account summary kept "updating"
+from ib_async's cache (`accountSummaryAsync` asks IBKR only when its cache
+is empty). The dashboard showed a two-day-old balance with a fresh
+timestamp, and a trader running on it was blind. Nothing told the owner. It
+came to light when a $4,000 deposit never appeared.
+
+### Added
+
+- `aitrader-watchdog` (`aitrader/watchdog.py`, `docs/watchdog.md`). Once a
+  minute it checks four things:
+  - the broker daemon answers;
+  - every backend connection is up;
+  - the recorder's last full live read (`live_at`) is under 3 minutes old.
+    That check catches a hung Gateway, which nothing else did;
+  - the dashboard API answers.
+  A problem that lasts a minute is sent as one short message, to a carrier's
+  email-to-text address and an inbox, through the host's SMTP server. It is
+  sent again every 30 minutes while it lasts, and once more when it clears.
+  Nothing else is sent. The first build texted "watchdog started", and the
+  owner rejected it: a text must mean act now, or the real one gets ignored.
+  The open alerts are kept in `<state_dir>/watchdog.json`, so a restart
+  re-sends nothing already sent.
+- `settings.toml`: `alert_to`, `alert_smtp`, `alert_from`, `watch_every`,
+  `watch_stale_after`, `watch_grace`, `watch_repeat`. With `alert_to` empty
+  the watchdog will not start, because a watchdog that tells no one looks
+  like protection and isn't.
+
+## [2.5.2] — 2026-10-31 — the trader's waits stay in place in the container
+
+### Fixed
+
+- `docker/agent-run` exports `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0`.
+  Claude Code moves any MCP call that runs past 2 minutes into a background
+  task and returns control to the model; a `wait_*` call blocking is the
+  trader's sleep, so every wait over 2 minutes ended after 2. The Mac
+  trader's `wait_until` for Sunday's open was backgrounded at exactly 120 s
+  on 2026-10-31 and the session went idle. The systemd install set this in
+  the run dir's `.claude/settings.json` (1.51.1); the container never
+  carried it over. The waits' 60 s progress pings guard only against the
+  30-minute idle abort and do not prevent backgrounding.
+
+## [2.5.1] — 2026-10-31 — market hours fetched once a day
+
+### Changed
+
+- A contract's IBKR hours are kept until the next midnight in its time
+  zone, not for 10 minutes. The hours are published a week ahead and do
+  not change through a day, and `market_status` computes open-now and the
+  next open from the kept windows on every call, so refetching every 10
+  minutes bought nothing. The old trader's `market_calendar.py` likewise
+  fetched once per day.
+
+## [2.5.0] — 2026-10-31 — market hours from the broker; the scheduler folded into it
+
+### Why
+
+The scheduler MCP server answered "is it open, when does it open or close"
+from `pandas_market_calendars`, not from the broker: NYSE's regular session
+only for stocks (no pre-market, after-hours, or the 23/5 sessions Nasdaq
+starts on 2026-12-06), and CME's equity-index calendar for every future,
+which the grains, energy and metals the trader holds do not keep (MZW
+trades 19:00–07:45 and 08:30–13:20 CT). IBKR publishes each contract's own
+hours in its contract details, holidays and early closes included, and the
+broker already read them for the dashboard. /src/trader's equivalent
+(`get_available_types`, `get_market_session`) was clock math too; only its
+session close read IBKR (SPY's liquid hours).
+
+### Added
+
+- `market_status(contracts, asset_classes)` and
+  `get_market_schedule(days, contracts, asset_classes)`, broker tools
+  answered from IBKR's `trading_hours` and `liquid_hours`
+  (`backends/ibkr_hours.py`): open now, the current session's close, the
+  next open, for every session and for the regular one; the schedule adds
+  each session over the coming days and the days IBKR lists closed. An
+  asset class is answered with a reference contract's hours (SPY, ES,
+  EUR.USD, BTC); a future is asked about by contract.
+
+### Changed
+
+- The scheduler MCP server is gone. Its clock and waits (`now`,
+  `wait_seconds`, `wait_until`, `wait_until_market_open`,
+  `wait_until_session_close`) are `broker-mcp`'s, same names, answered in
+  that process: a wait outlasts any daemon call. The market waits take an
+  optional `contract` and `regular` and get their target from
+  `market_status`; with none they wait on US stocks' regular session, as
+  before. `wait_seconds`' floor is `broker.toml [broker] wake_floor_seconds`
+  (default 5); `~/.config/scheduler_mcp/settings.toml` and the
+  `SCHEDULER_MCP_*` variables are no longer read.
+- `agent-run` removes an old `scheduler` MCP registration.
+- The exchange-calendar module is `aitrader/sessions.py`, kept for the
+  dashboard's open/closed flags.
+
+## [2.4.1] — 2026-10-31 — P&L computed locally, not subscribed for per call
+
+### Why
+
+`account()` read P&L with IBKR's `reqPnL`, which exists only as a
+subscription: every call subscribed, waited up to 3 s for the first update
+and cancelled. The function body came from `ibkr_mcp`, where a call was
+rare. In the daemon the recorder reads the account every 30 s, so each
+Gateway had a P&L subscription created and torn down about 3,000 times a
+day. None of it needed IBKR: the daemon already records the equity, the
+fills and the positions every figure is made of. Clyde's paper Gateway has
+twice lost its portfolio worker thread and filled its heap; this churn ran
+against it the whole time, and removing it is the first thing tried.
+
+### Fixed
+
+- `account` makes no P&L request. The daemon fills in `pnl` from what it
+  records, the day starting at ET midnight (`timeutil.et_day_start_iso`):
+  - `daily`: net liquidation now minus the day's first equity snapshot, the
+    definition the dashboard's `day_pl` already used (`db.equity_first_since`,
+    shared by both). `None` until that snapshot. Unlike IBKR's figure it
+    counts a deposit or withdrawal made during the day.
+  - `realized`: the realized P&L of the day's fills in `account_fills`.
+  - `unrealized`: the sum over the positions the recorder last read, at
+    most 30 s old.
+  IBKR's account summary has no P&L tags (`UnrealizedPnL` and `RealizedPnL`
+  come only from account updates), so it could not supply them.
+
+## [2.4.0] — 2026-10-31 — one home for every aitrader container
+
+### Why
+
+The four aitrader services did not share a home. The trader mounted the
+host's `~/aitrader` at `/home/aitrader`; the broker, the API and the UI used
+the image's own `/home/aitrader` with the host's `~/.config/aitrader` and
+`~/.local/state/aitrader` mounted into it. So one path named two
+directories: `/home/aitrader/.local/state/aitrader` held `broker.db` in the
+broker's container and nothing in the trader's, and looking for the
+database in `~/aitrader` found an empty placeholder `broker.toml`. The
+owner's call: one home, `~/aitrader`, for all four.
+
+### Changed
+
+- Every aitrader service mounts `~/aitrader` at `/home/aitrader` and
+  nothing else of aitrader's (the broker also mounts the Gateway's
+  `jts.ini`). Config is `~/aitrader/.config/aitrader`, state
+  `~/aitrader/.local/state/aitrader`, copied there from the old locations.
+  No code changed: every path already resolved from `~`.
+- The image keeps the dashboard's launcher, static server and built UI in
+  `/opt/aitrader`. The UI service starts with `aitrader-ui-run`
+  (`docker/ui-run`), which copies them into `~/.local` before starting the
+  launcher, since a build cannot write into a mounted home.
+
+### Added
+
+- `scripts/gateway-heap`: each IB Gateway JVM's heap, whether its
+  `JTS-PortfolioPartitionMgr` thread is alive, and CPU, without forcing a
+  GC. Clyde's paper Gateway lost that thread and filled its 768 MB heap on
+  2026-10-30 and again early on 2026-10-31.
+
+## [2.3.0] — 2026-10-30 — the ledger's history from an account statement
+
+### Why
+
+The ledger only ever showed what the recorder had seen. The recorder's
+executions come from the Gateway, which answers for about the current day,
+so on the Mac's paper account "All" began on 2026-10-29, the day its
+`broker.db` was created. The months of trades before that existed only in
+IBKR's statements. The paper account's Activity Statement (May 4 – Oct 29,
+1,215 trades) also showed what the ledger could not: stocks, futures and
+forex pairs (AUD.JPY, CHF.JPY, USD.JPY), the forex being where the
+account's yen debit came from.
+
+### Added
+
+- `aitrader-import-statement` (`aitrader/broker/statement.py`): an IBKR
+  Activity Statement CSV's trades into `account_fills`, through the daemon
+  (`POST /import/statement`), which stays the database's only writer.
+  - Fills from before the recorder's first fill only: from there on the
+    table has the executions themselves, which a statement's order rows
+    would duplicate.
+  - Each contract resolved through the backend's `contract_details`, so an
+    imported fill lands on the backend's own instrument and gets its price
+    magnifier; a statement's dollar price for a cents-quoted future is
+    stored in cents, as the executions report it.
+  - `statement:<hash>` ids, so a second import of the same statement adds
+    nothing. Realized P&L and commission come from the statement and match
+    its own totals.
+
+### Fixed
+
+- A forex fill's ledger total read as dollars: 7,895 AUD.JPY at 113.4 would
+  have shown 895,293.00 in a column of dollar totals. `/trades` now gives
+  each fill its instrument's `currency`, and the ledger prints a non-USD
+  total with it (895,293.00 JPY). It is not converted: no fill carries the
+  rate it was converted at.
+- A future whose price magnifier was not known showed a total of 0.00, not
+  the blank 2.2.2 meant: the UI read a `null` total as 0.
+
+## [2.2.2] — 2026-10-29 — the order path, tested on a paper Gateway
+
+### Why
+
+2.0.0–2.2.1 left the order path untested: clyde trades live money. The Mac's
+stack was brought onto this code against its paper Gateway to test it, and
+this version is what that test found.
+
+### Fixed
+
+- `open_orders(all_clients=True)` listed another client's cancelled orders as
+  still open. It merged IBKR's fresh answer with every trade in the
+  connection's own cache, and a connection is sent status only for the orders
+  it placed: on the dashboard connection, the trader's orders stayed
+  "Submitted" in the cache after they were cancelled. The dashboard showed
+  them, and its Sell tried to cancel them first, was told "no open order
+  with that id", and refused to close the position (409). Only the
+  connection's own orders are merged from its cache now.
+- The ledger's Total for a future quoted in cents was a hundred times too
+  large: 2 MZSF7 at 1,229¢ read $1,229,000 for $12,290. It multiplied by the
+  contract's multiplier, which IBKR gives in dollars, without dividing by its
+  price magnifier (100), which nothing kept for an instrument no longer held.
+  - `instruments.price_magnifier`, added to an existing `broker.db` on start.
+    The daemon stores it whenever it reads a contract's details, and the
+    recorder reads them for any instrument that filled without one.
+  - `/trades`' total is quantity × price × multiplier / magnifier. A future
+    whose magnifier is not known yet has no total (`null`, blank in the UI).
+- An order IBKR accepted with a warning came back as not placed.
+  - A market order with `outside_rth` drew warning 2109 ("Outside Regular
+    Trading Hours is ignored ... PlaceOrder is now being processed"), and
+    ib_async marked it ValidationError.
+  - `submit()` stopped waiting there, before IBKR's own status and the perm_id
+    arrived. `place_order` answered `status: ValidationError`, `filled: 0`,
+    no perm_id, for an order that filled 0.1 s later. A trader could send it
+    again and double the position.
+  - The broker could not attach the call's `reason` to an order with no
+    perm_id, so the ledger lost it.
+  - `submit()` now waits through ValidationError for IBKR's answer, as it
+    does through PendingSubmit.
+- A stop that opened a position (a sell stop entering a short) read "stopped
+  out" in the ledger: any filled STP did. A stop or trailing stop reads as
+  one only when its fill closed or reduced a position; a stop entry reads as
+  the trader's reason, or "entry".
+
+### Verified on paper (the Mac, through clyde's paper Gateway)
+
+- place / modify as the trader; the dashboard's cancel of the trader's order
+  went out on the trader's connection (client 30).
+- A MES bracket placed and its orders cancelled.
+- A 1-lot MES entry with a protective stop, then the dashboard's Sell. The
+  trader's stop was cancelled on client 30 first, then the position was
+  closed at market on client 80. No position and no working order were left.
+- IBKR's realized P&L is net of both fills' commissions (`docs/broker.md`,
+  Settled). The dashboard connection is sent every client's executions.
+- The ledger shows the trader's reason on an entry and on its own close, and
+  "manual sell" on the dashboard's.
+
+### Changed
+
+- The Ledger panel's Time is a small mono stamp instead of the symbol's 17px
+  serif, the totals label spans Time to Symbol, and Reason takes the width
+  the other columns leave, so the reason is no longer squeezed.
+
+## [2.2.1] — 2026-10-29 — the ledger's reason says what happened
+
+### Why
+
+The owner scans the ledger for the story. A stop that filled is "stopped
+out", not the sentence written when the stop was placed. A bracket's
+target is a take-profit, not the entry's reason. Reasons are read at a
+glance, so they are short.
+
+### Changed
+
+- Ledger Reason:
+  - "stopped out" (or "trailing stop") for a filled stop, and "manual sell"
+    for the dashboard's Sell;
+  - otherwise the trader's reason;
+  - with none, what the fill was (entry, take profit, limit exit, market
+    close).
+- `reason` is at most 30 characters: the tool help asks for a short one,
+  and the daemon cuts longer text without refusing the order. On
+  `place_bracket_order` it is stored on the entry only.
+
+## [2.2.0] — 2026-10-29 — a ledger that tells what happened, and why
+
+### Why
+
+The owner reads the dashboard to find out what happened, for example how a
+day ended down $400 with nothing open. 2.1.0's activity panel was the
+broker's internal call log (roles, arguments, error text) and told no such
+story. A trading ledger is the fills, each with what it was and why it was
+placed.
+
+### Added
+
+- `reason` on `place_order`, `place_bracket_order` and `close_position`: the
+  trader's sentence on why. The broker keeps it on every order the call
+  placed and never sends it to IBKR. `orders.reason` is added to an existing
+  `broker.db` on start.
+- The Ledger panel (replaces Activity). One row per fill in the selected
+  period (Today, 1W, 1M, 3M, YTD, All), newest first: time, buy/sell,
+  symbol, quantity, price, total (× multiplier), realized P&L, and Reason.
+  - Reason is what the fill was (entry, stop, trailing stop, take profit,
+    limit exit, market close, dashboard close) followed by the trader's
+    reason.
+  - The footer shows the period's realized P&L and commissions.
+- Fills are written to `account_fills` the moment the broker reports them,
+  not only on the recorder's 5-minute sync.
+- The broker's contract: an execution's `realized_pnl` is net of
+  commissions. Whether IBKR's figure already is stays open until the first
+  paper round trip (`docs/broker.md`).
+
+### Removed
+
+- `/activity`, `ActivityFeed.tsx` and `db.activity_read`. The Broker Log
+  panel still shows the raw action log.
+- `/trades`' old shape (`transactions`, `round_trips`) and the UI types for
+  it.
+
+## [2.1.0] — 2026-10-29 — the owner's hands on the account: Sell, Cancel and account activity
+
+### Why
+
+2.0.0 made the dashboard read-only. That choice was made when its Cancel
+button could not reach the trader's orders (IBKR lets only the placing client
+id cancel) and its Sell left the trader's stop live. The owner needs to
+control positions from the UI directly. With one broker daemon holding every
+connection, both can now work. 2.0.0 also removed the journal feed, the only
+chronological record of what happened to the account on the dashboard.
+
+### Added
+
+- `POST /cancel/{perm_id}`: `cancel_order` by perm_id as the dashboard role.
+  The daemon sends it on the connection that placed the order, so the
+  trader's orders can be cancelled.
+- `POST /sell?instrument_id=N`:
+  - every working order on that instrument is cancelled first, each on the
+    connection that placed it, then the whole position is closed at market;
+  - if any order cannot be cancelled (placed by a program the broker holds no
+    connection for), nothing is closed and the refusal comes back (409), so
+    no leftover stop can fill after the close and open a position the other
+    way.
+- `GET /activity`: what changed the account, newest first. Orders placed,
+  modified and cancelled (with the role: the trader's or the dashboard's),
+  fills and order status changes, from the broker's action log.
+- UI: the Sell and Cancel buttons are back, behind the same Yes/No confirm,
+  keyed by instrument id and perm id. There is an Activity panel under Open
+  Orders.
+- Broker daemon `POST /record`: records the account, positions and orders
+  now. The dashboard calls it after acting, so its next read shows the
+  effect.
+
+### Changed
+
+- `docs/api.md`, `docs/ui.md`: the dashboard has controls again.
+
+## [2.0.1] — 2026-10-29 — crypto on the venue the account trades, and cash-sized orders
+
+### Why
+
+The live account's crypto permission (Crypto Plus) is on ZEROHASH. IBKR
+lists each coin at PAXOS and at ZEROHASH under different con_ids, and the
+broker sent every crypto spec that named no exchange to PAXOS. So a trader
+asking for BTC got no quote (not subscribed there) and no order (error 460,
+no trading permissions), while ZEROHASH quoted BTC live. And IBKR sizes a
+crypto market buy in cash, not in coins (error 10289: "You must set Cash
+Quantity"), which `place_order` could not express.
+
+### Added
+
+- `broker.toml` `[ibkr] crypto_exchange` (default PAXOS). It is the venue a
+  crypto spec with no exchange resolves to. clyde's file sets ZEROHASH.
+- `cash_quantity` on `place_order` and `preview_order`: the order is sized
+  in cash to spend instead of `quantity`. Give one or the other.
+  `quantity` is no longer required by the signature, but an order with
+  neither is still refused. Trade dicts report `cash_quantity` when set.
+
+### Changed
+
+- `docs/broker.md`'s config example has the new key.
+
+## [2.0.0] — 2026-10-29 — the repo is what clyde runs, and one broker serves the trader and the dashboard
+
+### Why
+
+IBKR was implemented twice: the trader traded through the separate `ibkr_mcp`
+server, and the dashboard read the account through this repo's own 6,200-line
+`aitrader/brokers/` layer. Most of the rest of the tree was the pre-container
+system — in-repo MCP servers, Alpaca and MYSE, the journal/thesis/memory
+machinery, systemd units and the host installer — none of which runs on clyde.
+
+The owner's design: one broker, backend chosen by config, that both the trader
+and the dashboard use. A long-lived daemon owns every backend connection, so a
+Claude Code relay no longer reconnects to the Gateway, and an order can always
+be cancelled on the connection that placed it. Instrument identity is
+translated through database tables, so a new backend is new rows and one
+backend module, not a new tool surface.
+
+### Added
+
+- `aitrader/broker/` (see `docs/broker.md`):
+  - `aitrader-broker`, the daemon. Its own compose service, loopback HTTP JSON
+    (`POST /call/<tool>`, `GET /health`, `GET /events`). One connection per
+    role from `~/.config/aitrader/broker.toml`; IBKR client ids are fixed
+    there (trader 30, dashboard 80, the Gateway's Master API client), never
+    leased, and a refused id (326) stops the daemon from starting instead of
+    taking another one.
+  - `broker.db`: `instruments` (the broker's own ids; a future's root and
+    each dated contract), `instrument_map` (backend native id → instrument),
+    `orders` (with the connection that placed each one), `live_state`,
+    `equity_snapshots`, `account_fills`, `actions`.
+  - The recorder, in the daemon on the dashboard connection: account,
+    positions (with contract details) and open orders every 30 s, executions
+    every 5 min, equity every 15 min. `journal.db`'s equity history is
+    copied in once.
+  - `actions`: every call and every pushed fill, order status and connection
+    event, streamed at `/events`.
+  - Account ids scrubbed from every result and event in the core.
+  - `broker-mcp`, the trader's tools: a stdio MCP server that holds nothing
+    and forwards each call to the daemon, so a ccloop relay no longer
+    reconnects to the Gateway. The 25 tools of ibkr_mcp 0.2.0, defined once
+    in `tools.py`; any contract spec may be `{"instrument_id": N}`, and every
+    contract in a result carries its instrument id.
+  - `backends/ibkr.py`: ported from ibkr_mcp 0.2.0; tool bodies unchanged
+    except that each runs on the connection it is handed. A modify or cancel
+    by perm_id goes out on the connection that placed the order.
+- `aitrader/scheduler/` (`scheduler-mcp`): scheduler_mcp 0.1.0 moved into
+  this repo unchanged, so the image builds from this tree plus ccenv only.
+- `docs/broker.md`.
+
+### Changed
+
+- The dashboard is read-only and never talks to a broker (`api.py` 1.0.0):
+  every endpoint reads `broker.db`. `/status` keeps its shape, adds `as_of`
+  and `error`, restates cents-quoted futures prices from market value over
+  multiplier / price magnifier, takes sector and industry from the
+  contract's category and industry, `open_now` from its published trading
+  hours, and the header's market flags from the exchange calendars. `/log`
+  is the broker's action log; it used to tail session transcripts, which
+  only worked on the old host install and never in a container.
+- `docker/agent-run`:
+  - registers `broker` (`broker-mcp`) and removes an old `ibkr`
+    registration;
+  - writes the trader's global `~/.claude/CLAUDE.md` into
+    `claudeMdExcludes` on every start. The exclude used to be a hand edit
+    in one machine's trader home, so a new home loaded ccenv's coding
+    rules into the trader.
+- `Dockerfile`: no `ibkr_mcp` / `scheduler_mcp` build contexts.
+- `pyproject.toml`: entry points `aitrader-broker`, `broker-mcp`,
+  `scheduler-mcp`, `aitrader-api`. Dependencies: `ib_async`,
+  `pandas_market_calendars`, `fastapi`, `uvicorn` and `tomli-w` are now
+  base dependencies, and `alpaca-py` is dropped.
+- `config.py` 1.0.0: only the dashboard's keys remain.
+- UI:
+  - Sell and Cancel buttons replaced by Session and Status columns.
+  - Analyze, Journal feed, position review and "Buy Cycle" removed.
+  - The log panels are the Broker Log.
+- Orders the broker places default to `order_ref` "aitrader" (was
+  "ibkr-mcp").
+- `docs/api.md`, `docs/ui.md`, `docs/docker.md`, `README.md` rewritten for
+  the container stack.
+- Outside this repo:
+  - `~/trading/docker-compose.yml` gains `aitrader-broker`. The API needs
+    no Gateway or `jts.ini`. The trader gets `broker.toml` read-only and no
+    `IBKR_MCP_*` environment.
+  - `~/aitrader/system-prompt.md` says "broker MCP tools".
+  - `~/.config/aitrader/broker.toml` created.
+
+### Removed
+
+- The second IBKR implementation and everything around it:
+  - `aitrader/broker.py`
+  - `aitrader/brokers/` (IBKR, Alpaca, MYSE, router, pool, client-id lease)
+  - `aitrader/mcp/` (broker, journal and scheduler servers)
+  - `credentials.py`, `futures.py`
+- The journal, thesis and memory machinery the trader no longer uses:
+  - `journal_db.py`, `paths.py`, `thesis.py`
+  - `memory_db.py`, `memory_reconcile.py`, `own_record.py`
+  - `cycle_db.py`, `cycle_ledger.py`, `cycle_validate.py`
+  - `audit.py`, `universe_stats.py`, `shape.py`, `risk.py`
+  - `market_calendar.py`, `launch.py`, `asset_types.py`
+- Dashboard endpoints: `/sell`, `/cancel`, `/thesis/check`, `/journal`,
+  `/review`, `/actions/*`, `/bars`, `/snapshot`.
+- The host install:
+  - `systemd/`, `install.sh`, `uninstall.sh`, `gateway/`, `Makefile`
+  - every `bin/` script but `aitrader-ui`
+- `skills/`, `prompts/`, `extras/`, `scripts/` (including 1.82.0's
+  `margin_preview.py`), `patterns.txt`, `SETUP.md`, `settings.toml.example`
+  and `BRIEF.md`.
+- Every test but `version_consistency.py` (all probed deleted code), and
+  the docs of the deleted modules.
+
+### Verified on clyde (live Gateway, read-only)
+
+- The daemon connected on 30 and 80.
+- Read tools worked through the daemon and through `broker-mcp` over stdio:
+  status, account, positions, open orders, executions, contract details,
+  quote by `instrument_id`, and `preview_order`. IBKR's own refusal came
+  back: error 460, no futures permission on the account yet.
+- MES contract months got instrument rows once, under one root, and were
+  reused on a second lookup.
+- No account id appeared in any result.
+- A second daemon on the same ids was refused (326) and did not start.
+- The dashboard served `/status` ($978 equity) from `broker.db`, and the
+  removed endpoints answer 404.
+
+### Not verified
+
+- The order path (place, modify, cancel routing, brackets): it needs a paper
+  Gateway, so it is tested from the Mac.
+- A Gateway outage and recovery: that forces a full IBKR re-login with 2FA.
+- Fills from other clients reaching the recorder: no fill has happened yet,
+  and nothing on clyde shows whether 80 is set as the Gateway's Master API
+  client id.
+- The trader's start with the new `agent-run`: starting it trades the live
+  account.
+
+## [1.82.0] — 2026-10-29 — sizing the live account against real margin
+
+### Why
+
+The live account on clyde is to be funded with $5,000 and the trader trades
+futures only. Whether that covers margin on even one contract is a question
+for IBKR, not for a remembered table: margins move with price and volatility
+and differ by account.
+
+### Added
+
+- `scripts/margin_preview.py`: an IBKR what-if order (never transmitted) for
+  one lot of the front contract of each listed future, printing the initial
+  and maintenance margin this account would be charged. An operator tool; the
+  trader does not run it and nothing in it chooses a contract.
+
+## [1.81.1] — 2026-10-29 — the trader's system prompt is named for what it is
+
+### Why
+
+`~/aitrader/trader-prompt.md` is passed with `--system-prompt-file` and
+replaces Claude Code's default system prompt; the trader's only user prompt is
+ccloop's `Begin.`. The old name read as a prompt fed to the trader, which hid
+where its standing instructions actually come from.
+
+### Changed
+
+- `docker/agent-run` reads `<run dir>/system-prompt.md`; `docs/docker.md`
+  says so. clyde's `~/aitrader` was renamed with it; agent-run exits with "no
+  system prompt" in a home that holds only the old name.
+
+## [1.81.0] — 2026-10-28 — paper and live are the same account to the trader
+
+### Why
+
+The trader is to start on a live account. The owner wants it to behave exactly
+as it does on paper and not to know which it is on, and does not want a
+paper-only fuse anywhere: a check that refuses a live account is itself a
+paper/live branch. Nothing in the trader's own path ever called aitrader's
+fuse module (the live trader trades through `ibkr_mcp`), but the dashboard's
+connection and aitrader's broker MCP each enforced one, and IBKR crypto was
+reported untradeable on a paper account.
+
+### Removed
+
+- The paper-only fuse: `PaperOnlyError`, `IBKRConnection.assert_paper()` and
+  `is_paper_account()` (`ibkr_connection.py` 1.1.0), the `allow_live`
+  argument through `IBKRConnectionPool` (1.1.0) and `IBKRBroker` (`ibkr.py`
+  1.11.0), the `allow_live` setting (`config.py` 0.5.0), and the whole
+  `aitrader/fuses.py` module, which nothing imported.
+- `IBKRBroker.is_paper()`. Crypto is listed and reported tradeable (24/7) the
+  same way on every account; one that cannot trade it gets IBKR's refusal at
+  order time.
+- The account id from the broker MCP (`broker_server.py` 0.17.0):
+  `broker_status` drops `account`, `paper` and `allow_live`, and
+  `get_account` strips the id. IBKR's DU/U prefix would say which kind it is.
+
+### Changed
+
+- Alpaca's endpoint comes from a new setting, `alpaca_paper` (default true),
+  which says only which endpoint the Alpaca keys were issued for
+  (`alpaca.py` 0.7.4, `api.py` 0.9.3). It used to be `not allow_live`.
+- `CLAUDE.md` §1 and §3 and `BRIEF.md` §1 and §6: the mandate is a trading
+  account, paper or live, behaving the same on either; three fuses, all in the
+  loop, and no paper-only fuse.
+
+Companion change: `ibkr_mcp` 0.2.0 removes its own paper-only fuse and stops
+returning the account id.
+
+## [1.80.4] — 2026-10-23 — the dashboard's P&L % is a share of the account
+
+### Why
+
+After 1.80.3 the signs were right, but the column still didn't add up. Each
+row was P&L over that position's own cost, and the totals row was P&L over
+the gross cost of all of them. For futures that cost is the full contract
+notional, not money the account put up. A $38.5k account showed −$3,937 as
+−7.45%, over $52.8k of notional and share cost. FGL showed −46.19%, its loss
+on its own cost, where its effect on the account was −11%.
+
+### Changed
+
+- Dashboard Positions table: the column is now **P&L % Eq**, unrealized P&L
+  over account equity, for every row and for the totals. The rows sum to the
+  total (−$3,937 → −10.2%). The broker's `unrealized_plpc` is still served
+  by `/status`, unchanged.
+
+## [1.80.3] — 2026-10-23 — a position row reads in one set of units and one sign
+
+### Why
+
+The dashboard's Positions table contradicted itself in two ways.
+
+- **Heat of 2,490% on a short 3 MZW.** IBKR's portfolio `marketPrice` for a
+  cents-quoted future is in dollars (6.2715), while the entry (628.348) and
+  the stop and limit orders (646, 595) are in cents. Heat measured the
+  distance from 6.27 to 646 as the risk, and % Lim read 9,377%. The agent's
+  `get_positions` carried the same 6.27 beside its own cents orders.
+- **P&L % with the wrong sign on every short.** The percent was P&L over
+  signed cost basis, and a short's cost basis is negative. MGC +$626 showed
+  −1.53%, MHG −$123 showed +0.77%, and the totals row, dividing by the net
+  of longs and shorts, showed −$3,257 as +5.92%.
+
+### Fixed
+
+- `ibkr.py` 1.10.2: for a root with `priceMagnifier` > 1, a position's
+  `current_price` is `marketValue / (qty × point_value)`, in quoted units
+  like everything else the adapter returns. MZW now reads 627.15 and its
+  heat is 0.73%. `unrealized_plpc` divides by `|cost_basis|`.
+- `api.py` 0.9.2: `map_position` divides by `|cost|` too.
+- Dashboard: the totals row's P&L % is over gross cost (Σ |value − P&L|).
+- `tests/futures_root_mapping.py`: the live MZW row as a regression case.
+
+## [1.80.2] — 2026-10-05 — futures open/closed is the broker's or it is unknown
+
+### Why
+
+Two ways the futures open/closed answer could be wrong while reading as broker
+truth:
+
+- When the gateway couldn't answer within 10s, IBKR's `futures` flag fell back
+  to Sunday-17:00-to-Friday-17:00 ET weekday arithmetic. That rule has no daily
+  16:00–17:00 CT break, no holiday halt and no early close, so it answered Open
+  through every one of them.
+- The flag is ES's session, and it was the only session anything consulted.
+  Grains pause 07:45–08:30 CT and close at 13:20 CT, and livestock trades a day
+  session only. A ZC or LE position read as tradeable whenever ES was, on the
+  dashboard and in the survey's `tradeable_now`.
+
+### Changed
+
+- `ibkr.py` 1.10.1: on a gateway failure `get_available_types` returns
+  `futures: None` (unknown) instead of the weekday guess. Forex keeps its
+  weekday fallback; IDEALPRO's week has no daily break for it to miss.
+- `broker.py` 2.5.1: the `get_available_types` contract allows `None` and says
+  consumers treat it as not-known-open.
+- `broker_server.py` 0.16.1: `get_all_snapshots` carries `null` through as
+  `tradeable_now` rather than collapsing it to `false`. The tool docstring says
+  what `null` means and that the class flag is ES only.
+- Dashboard: a `null` class flag renders **Unknown**, not Closed.
+
+### Added
+
+- Per-root futures sessions. `resolve_front_month` keeps the active month's
+  `tradingHours` (in its `timeZoneId`) from the contract details it already
+  fetches, so it costs no extra gateway call. `contract_open_now(root)` reads
+  it, and `get_contract_open_now(root)` is the routed form.
+- Futures snapshot CSV column `open_now`: this root's own session, blank when
+  unknown.
+- `/status` futures positions carry `open_now` (`api.py` 0.9.1,
+  `enrich_positions_with_session`). The Sell button uses it before the class
+  flag.
+- `tests/futures_session_probe.py`: a read-only live probe that prints each
+  root's `open_now` and upcoming windows against ES and `get_available_types`.
+
+## [1.80.1] — 2026-10-05 — the dashboard tab says AITrader
+
+### Why
+
+The browser tab read "Trader" (the page's static title, and the fallback while
+settings load or when they fail) or "aitrader" (the portd route name, once
+settings loaded). The product is AITrader.
+
+### Changed
+
+- `ui/index.html` title and the tab title set by `App.tsx` are "AITrader". The tab
+  no longer takes `portd_name`: that is the URL path name portd routes, not a
+  display name.
+
+## [1.80.0] — 2026-10-05 — a 2D chart period
+
+### Why
+
+warrior's dashboard has a 2D period (since ET midnight yesterday) and aitrader's
+had none, so the two dashboards on the same account could not show the same
+two-day P&L.
+
+### Added
+- A 2D button in the header chart, between 1D and 1W. `portfolio_since`
+  resolves `2D` to ET midnight yesterday (like warrior's), on 5-minute points,
+  and `/benchmark` gives 2D Yahoo's `5d` range at 5-minute bars, since Yahoo has
+  no two-day range.
+
+## [1.79.2] — 2026-10-05 — a period's P&L starts at its opening equity
+
+### Why
+
+The header's 1Y P&L read −$7,002.16 while warrior's, from the same equity
+snapshots and the same live equity, read −$8,503.49. `downsample_snapshots`
+kept one row per bucket, the bucket's close, including for the first bucket, so
+the base every P&L is measured from was the first bucket's close, not the
+period's opening equity. 1Y uses weekly buckets, so its base was the first
+week's Sunday close (2026-05-03), and the first week's −$1,501.33 fell out.
+
+### Fixed
+- `downsample_snapshots` keeps the period's first snapshot as its own point,
+  ahead of the buckets. Every range (1W/2W on hourly buckets, 1M/3M/6M on daily,
+  1Y on weekly) now measures from the period's opening equity.
+
+## [1.79.1] — 2026-10-04 — the trader's container is `aitrader`
+
+### Why
+
+The trader's service was named `aitrader-agent`, a name nobody chose. The
+trader is what aitrader is, and attaching to it should be attaching to
+`aitrader`, as `tmux attach -t aitrader` was before it moved into a container.
+
+### Fixed
+- The dashboard sidebar showed only long positions. `AllocationPanel` kept
+  positions with `market_value > 0`, and a short's market value is negative,
+  so with MES long and M6B/M6E/MJY short every donut showed MES alone and P&L
+  read "1 winners · 0 losers" with three losing shorts. Every position held
+  now counts, sized by |market value| and labelled "short" where it is one.
+- Its Risk Concentration donut printed "Total Heat $0": heat is a fraction of
+  equity (0.023 for 2.3%) and the donut formatted it as dollars. It prints as
+  a percent of equity now.
+
+### Changed
+- The trader's compose service and container are `aitrader`; its in-image
+  launcher (`docker/agent-run`) is installed as `aitrader-run`. Attach with
+  `docker --context colima-ib exec -it aitrader tmux attach -t aitrader`. The dashboard services
+  keep their names, `aitrader-api` and `aitrader-ui`.
+- The trader runs ccloop with `--model=default --effort=high --cutoff=0`, the
+  owner's settings, on both a new run and a resume. Model and effort were
+  compose environment variables (`AITRADER_MODEL` / `AITRADER_EFFORT`,
+  default `opus` / `high`); those are gone, so the flags are the one place
+  they are set.
+- The trader gets the owner's whole Claude Code harness, ccenv, which the
+  image had left out except for ccloop: no ccmemory to keep lessons across
+  relays and restarts, no subagents to read old transcripts, no ccusage. The
+  image carries ccenv from GitHub at `/opt/ccenv` (compose context `ccenv`,
+  replacing `ccloop`), and `aitrader-run` runs its installer into the trader's
+  home on every start — the home is a mount, so nothing a build writes there
+  would be seen. A failed install is logged to `~/.cache/ccenv/install.log` and
+  does not stop the trader. `rsync` is added to the image: without it the
+  installer's `cp` fallback nests each package a directory too deep on Linux
+  and the install fails.
+- The installer also writes the owner's global coding rules to
+  `~/.claude/CLAUDE.md`; the trader's `~/.claude/settings.json` excludes that
+  file (`claudeMdExcludes`), so it is written and never loaded.
+- MCP servers are registered the ordinary way, at user scope in the trader's
+  `~/.claude.json`: `ibkr` and `scheduler` by `aitrader-run`, `ccmemory` and
+  `ccusage` by the installer. `docker/agent-mcp.json` and
+  `--strict-mcp-config` are gone — strict mode ignored every server registered
+  anywhere else, which would have dropped ccmemory and ccusage silently.
+- `aitrader-run` sets `hasCompletedOnboarding` and the home directory's
+  folder trust in `~/.claude.json` on every start. Onboarding otherwise
+  ignores a valid credentials file and starts a new browser login, and
+  accepting the trust screen for a home directory is not saved, so with no one
+  at the terminal every start and every ccloop relay would stop at a screen.
+
+## [1.79.0] — 2026-10-04 — aitrader as a container in the trading stack
+
+### Why
+
+On the Mac the dashboard and the trader ran as launchd agents, which start at
+login, not at boot: after a power loss nothing ran until someone logged in.
+The IB Gateway and warrior had already moved into one Docker Compose stack
+(`~/trading`) that comes back at boot by itself. The trader is also meant to be
+the model, trading by its own judgment every session — a run left with Claude
+Code's default system prompt and a goal to finish built a fixed rule-based
+script instead and stopped.
+
+### Added
+- `Dockerfile`, `.dockerignore`: one image for the dashboard API, the dashboard
+  UI and the trader, run as three services (`aitrader-api`, `aitrader-ui`,
+  `aitrader-agent`). The UI is built in a node stage; `ibkr-mcp`,
+  `scheduler-mcp` and ccloop come in as named build contexts. The build fails
+  if `mcp` resolves to 2.0 or later.
+- `docker/agent-run`: the trader's entrypoint. ccloop runs Claude Code as an
+  interactive TUI (subscription, not API billing) with the run dir's
+  `trader-prompt.md` replacing the default system prompt, only the image's MCP
+  servers, and a criterion that is never met. It resumes the newest run started
+  with that criterion. Run inside tmux so the session can be attached.
+- `docker/agent-mcp.json`: the agent's MCP servers by their in-image commands.
+- `docs/docker.md`.
+
+### Changed
+- `settings.toml` `portd_admin` (default `http://127.0.0.1:2019`): where portd's
+  admin API is. In a container portd is on the host, so the API and UI could
+  not register their routes and fell back to fixed ports.
+- `aitrader/portd.py` sends `Host: localhost:<port>` with every admin request:
+  Caddy's admin API refuses (403) a Host that is not its own listen address,
+  which a request from a container to the host's name is not.
+
+## [1.78.2] — 2026-10-02 — portfolio history ends at the live equity
+
+### Why
+
+The dashboard's period P&L is the `/portfolio_history` curve's last point less
+its first, and the curve ended at the last equity snapshot — up to 15 minutes
+old. On 2026-10-02 it read −$815.63 off the 13:33 ET snapshot while the account
+was at −$806.27, and another dashboard on the same account, which ends its curve
+at the live equity, showed the live figure.
+
+### Changed
+- `/portfolio_history` appends the live account equity (the ~3 s `/status`
+  cache) as the curve's last point, before downsampling, so it is the last
+  bucket's close. The response carries `live`: false when the gateway is
+  unreachable, and the curve then ends at the last snapshot as before.
+
+## [1.78.1] — 2026-10-02 — seed equity history from another recorder of the same account
+
+### Why
+
+A tracker that starts today has no equity history: the curve begins at its
+first snapshot and `day_pl` baselines off whatever it recorded first, not ET
+midnight. Another program sharing the account had recorded its equity for
+longer, in a table of the same shape — but that program had switched brokers
+the day before, so most of its history is a different account's.
+
+### Added
+- `scripts/import_equity_snapshots.py` — copies rows from another
+  `equity_snapshots` table into the journal. `--since` is required and has no
+  default: the source carries no account column, so the operator states where
+  its history becomes this account. Dry run unless `--apply`; rows whose
+  timestamp is already present are skipped, so a rerun writes nothing;
+  `notes` becomes `import: <source notes>`. Used once on 2026-10-02: 100 rows
+  from the source's broker switch (2026-10-01 15:32 UTC, equity 44,347.33)
+  onward; the ~800 earlier rows were the previous broker's account and were
+  not copied. A rerun reported 100 present, 0 to copy. Then 9,233 rows from
+  the itrader node's journal (2026-04-27 to 2026-09-25), the same paper
+  account: DUQ124417 is the only account number in that journal and its logs,
+  and its imported "infra trader" backfill joins its own first snapshot at
+  2026-06-15 within $4. No step over 5% between consecutive rows; the account's
+  100k→50k paper reset predates the window. Copied with SQLite's backup API —
+  a plain file copy of the WAL-mode journal missed its 25 newest rows.
+- `tests/status_timing_probe.py` — live, spare client ids: times each broker
+  call inside an uncached `/status`. A fresh API process spends ~5 s of its
+  first `/status` in `get_available_types` (forex/futures trading windows,
+  cached per ET date); steady-state polls take 6–100 ms.
+
+## [1.78.0] — 2026-10-02 — the dashboard API tracks the whole account itself
+
+### Why
+
+The dashboard could show every position and every client's open orders, but
+it recorded nothing on its own: equity snapshots came from a separate systemd
+timer polling `/status`, and trade history came only from the API connection's
+own session fills — on IBKR, client 80's fills since the API started, which is
+normally none. Running the API alone as a tracker for an account shared with
+other programs therefore gave a dashboard with no trade history and, off
+Linux, no snapshots at all (the timer is a systemd unit).
+
+Building it exposed that `get_historical_executions` had never returned a row.
+`reqExecutionsAsync` resolves to a list of `Fill`; the method iterated
+`trade.fills` and raised `AttributeError: 'Fill' object has no attribute
+'fills'` on the first execution. Reproduced live against the paper Gateway by
+`tests/historical_executions_probe.py` before the fix, and 70 executions from
+three API clients after it.
+
+### Changed — `aitrader/brokers/ibkr.py` 1.10.0
+- `get_historical_executions` iterates the fills `reqExecutions` returns, and
+  reads each execution's stored fill (the one IBKR's commission report
+  updates); for an execution the connection had already seen, ib_async hands
+  back a fresh copy with an empty report.
+- `normalize_fill` adds `client_id`, `perm_id`, `order_ref`, `exchange`,
+  `sec_type`, and the commission report's `commission`, `commission_currency`
+  and `realized_pnl` (None until the report arrives). Existing keys unchanged.
+
+### Added — `aitrader/journal_db.py` 0.3.0
+- `account_fills` table with `account_fill_upsert` / `account_fills_read`:
+  every API client's executions, keyed on the execution id. Kept apart from
+  `transactions`, which the agent reads as its own ledger, so another
+  program's fills never enter the agent's record of what it did.
+
+### Added — `aitrader/api.py` 0.9.0
+- `track_account` thread, started by `main()`: an equity snapshot every 15 min
+  (`notes="api tracker"`) and an execution sync every 5 min. Records only;
+  places, modifies and cancels nothing.
+- `/trades` reads `account_fills`, honours `period` (ET-aware, as
+  `/portfolio_history`), sums the broker's realized P&L, and adds `client_id`,
+  `order_id`, `exec_id` and `realized_pnl` per row with `order_ref` in
+  `strategy`.
+- Whole-account history needs the Gateway's Master API client id set to 80.
+
+### Tests
+- `tests/historical_executions_probe.py` — live: the executions the broker
+  returns, by client id.
+- `tests/account_fills_ledger.py` — live, temp journal: one row per execution,
+  re-sync adds none, a recorded commission is never overwritten, `since` by
+  instant, several clients kept apart. 10/10 pass (74 executions, clients 17,
+  30, 34).
+
+### Open
+- The `aitrader-snapshot` timer still exists; a node running both records two
+  snapshots per interval. Retiring it touches the `Makefile`.
+
+## [1.77.7] — 2026-09-23 — the agent's trade history includes today
+
+### Why
+
+`transactions_read(since="2026-09-23T00:00:00Z")` returned zero rows on a
+day with four fills (MCL short, QG buy, QG stop-out, META buy), all present
+in the ledger. `tx_read` filtered `transaction_time >= ?` as a string. Rows
+are stored `2026-09-23 13:57:55+00:00` and callers pass the T form, and `" "`
+sorts before `"T"`, so every fill on the `since` day compared as earlier and
+was dropped. The constitution sends the agent to `transactions_read(symbol,
+since)` to see "whether you are buying back something you just sold", which
+is exactly the same-day case. `own_record` (the history attached to every
+`get_bars`) calls the same function and lost the boundary day of its window.
+The report had the identical defect and was fixed on its own side earlier;
+the shared reader was not.
+
+### Changed — `aitrader/journal_db.py` 0.2.1
+- `tx_read` compares instants: `julianday(transaction_time) >=
+  julianday(?)`. Verified on the live ledger: all 255 stored rows parse, and
+  offset forms (`2026-09-22T19:00:00-05:00`) resolve to the same instant.
+  An unparseable `since` raises `ValueError` instead of returning an empty
+  list.
+- The other `since` filters (journal entries, equity snapshots) store T-form
+  times and are unaffected.
+
+### Tests
+- `tests/transactions_since.py` (read-only, live ledger): `since` = today
+  00:00Z returns exactly the 4 fills whose instant is at or after it
+  (counted independently); the −05:00 form of the same instant matches;
+  garbage raises. ALL PASS; also at 2026-09-22T14:28:21Z (8/8).
+
+## [1.77.6] — 2026-09-23 — the wait hook survives a rebuilt run dir
+
+### Why
+
+1.77.3 registered `aitrader-wait-hook` by editing the live run dir's
+`.claude/settings.json` by hand. A freshly created run dir, or another node,
+would have come up with no hook and no enforcement of the GATE table. The
+agent's `tools/futures_cut.py` workaround (a hardcoded ÷100 on "cents"
+contracts that was wrong for CC and ZM) became actively harmful once the
+survey reported true dollars, and was deleted at the owner's direction.
+
+### Changed — `Makefile` (`run-dir`)
+- Writes the PreToolUse registration (matcher `mcp__scheduler__wait_.*`,
+  command `$(LOCAL_BIN)/aitrader-wait-hook`). Idempotent: any existing
+  aitrader-wait-hook entry is replaced, never duplicated. Run twice against
+  the live run dir, settings.json stayed byte-identical to the hand-made
+  registration.
+
+### Removed
+- Run dir `tools/futures_cut.py`. The agent's note
+  `four-lenses-on-seventy-contracts-is-not-a-futures-survey` was updated so
+  it no longer points at the script or describes the fixed artifacts as
+  live.
+
+## [1.77.5] — 2026-09-23 — every futures survey prices all 70 roots; a refused wait does not end the cycle
+
+### Why
+
+The 08:32 CDT cycle's snapshot result reported `count 49 · requested 70`.
+`dropped` named ZC through VXM, the whole tail of the table, each "snapshot
+carried no price". The agent wrote it off as "sessions shut", but CME
+crypto futures and VIX were trading. `tests/snapshot_repeat_probe.py`
+reproduced it in one process: the first call priced 70/70 in 23s, then
+every later call priced 44/70 in exactly 2.0s. `ib_async` paces outgoing
+requests at ~45/s, and `get_snapshots` read the tickers after a fixed 2s.
+When front months are cached (every survey after a broker server's first),
+the burst of 70 quote requests goes out at once, and the requests queued
+past the first second hadn't returned by the read. That is the "intermittent
+20-root drop" seen since 9/22. In the agent's long-running server it hit
+nearly every cycle and removed grains, softs, livestock, CME crypto and VIX
+from the survey.
+
+In the same cycle the wait hook refused the sleep (leaders EMD, ZF, E7, GC,
+2YY owed), and the agent re-called the wait seven seconds later with no rows
+written. It went through because the refused wait's tool_result, the
+refusal text, counted as the end of the cycle, so the retry saw an empty
+cycle.
+
+### Changed — `aitrader/brokers/ibkr.py`
+- `get_snapshots` waits until every requested ticker has a `last` or
+  `close`, polling every 0.25s under a deadline of 2s + 1s per 20 contracts
+  (15s cap), instead of a fixed 2s. Five consecutive calls in one process
+  now price 70/70 each, warm calls in 2.6-3.3s.
+
+### Changed — `bin/aitrader-wait-hook`
+- A wait whose tool_result is an error (a refusal) no longer closes the
+  cycle.
+- Up to three refusals per cycle, then the next attempt sleeps (no-wedge
+  cap).
+
+### Tests
+- `tests/snapshot_repeat_probe.py` (live, N calls in one process).
+- `tests/wait_hook_transcripts.py` now takes `TRANSCRIPT@CUTOFF` and runs
+  the hook on the real transcript truncated to the moment of the wait. At
+  9/23 13:33:30Z (the sidestepped refusal) and 12:23:42Z (no GATE): refused
+  three times with the owed leaders named, and the fourth attempt sleeps.
+  ALL PASS.
+
+## [1.77.4] — 2026-09-23 — every sector leader's GATE row carries its multi-week facts
+
+### Why
+
+The first cycle under 1.77.3 (08:02 CDT) was the first full one. It had a
+`SECTORS:` line with both leaders per complex, a GATE table with a row for
+every leader, an AUD/USD short ranked above crude and blocked by a real
+number (R:R 1.4 against a 2:1 line, range 155% spent), and a concrete
+re-entry trigger. But the ag row read "ZC / ZM / LE / KC … 0.49 / 0.02 / 0 /
+0.06 ATR". Coffee, −20.5% over 20 sessions, was dismissed on today's move
+alone. The GATE clause (1.77.1) forbids that without `ret20` · `pos52`, and
+the hook only checked that each leader was named.
+
+### Changed — `bin/aitrader-wait-hook`
+- Every futures sector leader must appear on a GATE line that is TAKEN or
+  carries `ret20`. Otherwise the wait is refused once with `Next required
+  action: in each GATE row for <leaders>, write that name's ret20 · pos52
+  beside the blocking number`. This is stricter than the prose clause
+  (which covers only rows blocked on today's move) because telling those
+  rows apart would mean parsing the reason. It's the same two numbers
+  already on the `SECTORS:` line. Symbols match on token boundaries, so
+  `ZC` never matches inside `MZC`.
+- Still once per cycle, still exit 0 on any error.
+
+### Tests
+- `tests/wait_hook_transcripts.py` takes refusal transcripts only (no real
+  cycle yet satisfies the new rule, and no transcript is fabricated). The
+  08:02 cycle is refused naming 13 leaders, including KC, ZM, ZC, LE, and
+  its second attempt sleeps.
+
+## [1.77.3] — 2026-09-23 — the GATE table must exist before the agent sleeps
+
+### Why
+
+First cycle under 1.77.2 (07:21 CDT): the agent made both per-sector calls
+and wrote both leaders for every complex (grains: MZC today, ZM +5.6 ATR over
+20 sessions; softs: SB today, KC −5.3 ATR). Then it skipped the step 4(c)
+GATE table entirely, wrote `CASH: RETAIN` and slept 35 minutes. The leaders
+never got a TAKEN-or-number decision. The constitution calls that "step 4
+NOT DONE", and nothing ever enforced it: `cycle_validate` reports mechanical
+events on a timer, and feeding it back into the session was still open work
+(docs/cycle-ledger.md). The run dir had no hooks at all.
+
+### Added — `bin/aitrader-wait-hook`
+- PreToolUse hook on the scheduler's `wait_*` tools. It reads this cycle's
+  transcript (everything since the previous wait returned). If the cycle
+  surveyed but its text has no GATE section, or a futures sector leader from
+  this cycle's `rank_instruments(per=sector)` results is not named after the
+  GATE marker, it refuses the wait with one positive line: `Next required
+  action: write the step 4(c) GATE table … (leaders) … then call the wait
+  again.`
+- It refuses at most ONCE per cycle, and the second attempt always sleeps,
+  so a defect can never wedge the loop. Any error exits 0. It checks that
+  the table exists and names each leader; it never reads what a row decided.
+- Registered in the run dir's `.claude/settings.json` (`hooks.PreToolUse`,
+  matcher `mcp__scheduler__wait_.*`). Backup:
+  `settings.json.backup-20260923`. The Makefile's `run-dir` target does not
+  write it yet.
+
+### Tests
+- `tests/wait_hook_transcripts.py`, run on the agent's real 9/23 transcripts
+  with a throwaway HOME: the 07:12 cycle (full GATE) sleeps. The 07:21 cycle
+  (no GATE) is refused with the 17 leaders named, and its second attempt
+  sleeps. ALL PASS.
+
+## [1.77.2] — 2026-09-23 — each complex's multi-week leader reaches the decision
+
+### Why
+
+First cycle under 1.77.1 (07:12-07:16 CDT): the agent opened its first
+non-crude position (long 2 QG, a weather-driven natural gas box breakout),
+but it's still energy. It also ignored 1.77.1's GATE clause: only 1 of about
+25 today's-move rejections carried `ret20` · `pos52`. A clause buried in the
+GATE paragraph was skipped on the first cycle. The sector leaders were still
+picked by TODAY's move, so a complex in a multi-week trend never reached the
+table. The 20-session view that cycle, per complex: coffee −20.5% (−5.3 ATR),
+soybean meal +12.8% (+5.6 ATR, pos52 94), gold −6.3%, VIX futures −7.6%.
+None of those showed up in a one-day ranking.
+
+### Changed — `aitrader/mcp/broker_server.py`
+- Survey CSV gains `ret20_atr` = ret20 ÷ atr_pct: the 20-session move in
+  units of the instrument's own daily range, comparable across instruments.
+
+### Changed — `prompts/constitution.md`
+- 3(c2) makes two per-sector calls: `by=move_atr` (today) and
+  `by=ret20_atr` (20 sessions). The `SECTORS:` line carries both leaders
+  per complex, each written as `symbol · move_atr · ret20 · pos52`. The
+  multi-week facts are now part of the required line itself, not a
+  separate clause, and every leader gets a GATE row under 4(c).
+- COUNT YOUR CALLS: two (c2) calls. 1.77.1's GATE clause kept, with its
+  explanation shortened (39,933 chars, 25 NOT-DONE clauses).
+
+### Tests
+- `tests/survey_sector_breadth.py` checks `ret20_atr` and the 20-session
+  per-sector view: ALL PASS live, 70/70.
+
+## [1.77.1] — 2026-09-23 — a one-day gate has to look at the multi-week facts
+
+### Why
+
+1.77.0 worked as built. The agent's first cycle under it (07:09 CDT)
+surveyed 70/70 futures, wrote a `SECTORS:` line naming all ten complexes,
+and gave every leader a GATE row: BRR, EMD, ZC, LE, ZB, SB, VX. Then it
+rejected every one of them the same way: "X ATR < 1.0". That threshold on
+TODAY's move appears in the journal since at least 9/16. No note or rule
+ever set it; it's a habit. Applied to every row, it passes only names that
+already moved more than an ATR today, which on an ordinary day is the
+energy complex. A multi-week trend or a 52-week extreme in grains or softs
+never shows up in a one-day figure.
+
+### Changed — `prompts/constitution.md`
+- 4(c) GATE: a row blocked only by today's move against a threshold must
+  also write that name's `ret20` · `pos52` from the survey; omitted = step 4
+  NOT DONE. It prescribes no level and no direction. It requires the agent
+  to look at the multi-week facts before its one-day gate rejects a name.
+- 4(c) TAKEN-notional bullet: explanation shortened to stay under the
+  40,000-character ceiling (39,961). Every label, the fallback order and the
+  fuse are unchanged. NOT-DONE clauses: 25 (24 in 1.77.0).
+
+## [1.77.0] — 2026-09-23 — the futures survey sees every complex, not just crude
+
+### Why
+
+The owner: "This dude simply will not get off MCL … this whole stuck on MCL
+thing has got to stop." Overnight 9/22-9/23, every journal entry weighed
+crude, diesel and natural gas and nothing else. Measured on the live futures
+CSV, the survey was built to produce exactly that:
+
+- Two of the four required survey lenses were empty on futures:
+  `day_notional` was filled on 0 of 50 rows and `rel_vol` on 0 of 50. The
+  code never computed futures dollars traded ("futures need the
+  multiplier"), and IBKR returns no prior-day volume. So the futures
+  "multi-lens" cut was really top-3 by % move each way.
+- Raw % move crowns the most volatile complex. Crude's ATR is 4.0% of price,
+  heating oil 3.6% and natural gas 2.8%, against a board median of 0.96%.
+  Ranked by move in the instrument's OWN ATR, the same morning's leaders were
+  the peso, sterling, the Aussie dollar and gas.
+- Futures rows had no sector, so nothing could spread the survey across
+  complexes.
+- The agent's 05:25 survey had 50 of 70 rows: every grain but corn, all
+  softs, livestock, VIX and the CME crypto futures were missing, with no
+  sign anything was missing. Run standalone on fresh connections the same
+  call returned 70/70 in 28.7s; the drop is confined to the long-running
+  broker server, whose IBKR connections failed to reconnect cleanly after
+  the gateway's 18:45 restart and whose log went silent after it.
+
+### Added — `aitrader/futures.py` 0.4.0
+- `SECTORS` / `sector_for(root)`: each root's complex (equity_index,
+  energy, metals, rates, fx, grains, softs, livestock, crypto, volatility).
+  A fixed classification, the futures counterpart of a stock's sector.
+
+### Changed — `aitrader/mcp/broker_server.py`
+- Survey CSV: futures rows always carry `sector`. Every type gains
+  `move_atr` = pct_1d / atr_pct. Futures `day_notional` / `prev_notional`
+  = price × contracts × point value, true dollars.
+- The snapshot result reports `requested` and `dropped` ({symbol: reason})
+  and logs a warning when anything is dropped. A short file is no longer
+  silent.
+- `rank_instruments(per=<column>)`: top n within each group, with every
+  group in the file listed (count 0 when empty).
+
+### Changed — `prompts/constitution.md` (backup `constitution.md.backup-20260923`)
+- New step 3(c2): whenever futures has data, call
+  `rank_instruments(asset_type=futures, by=move_atr, direction=abs,
+  per=sector, n=1)` and write a `SECTORS:` line with every complex's leader,
+  plus any `dropped`. Missing line or group = step 3 NOT DONE. The leaders
+  join RANK (4b) and get a GATE row (4c), so each complex gets a TAKEN or a
+  blocking number every cycle. What to trade stays the agent's call.
+- To stay under the 40,000-character ceiling (39,925 → 39,985), explanation
+  sentences were shortened in 0, 3(b), 3A and 6. No fuse, table column, step
+  number or tool signature changed: 23 NOT-DONE clauses before, 24 after.
+
+### Added
+- `tests/survey_sector_breadth.py` (live): builds the real futures CSV and
+  checks every root present or reasoned-dropped, sector on every row,
+  move_atr, futures day_notional, dollar notional, one group per complex.
+  From source against the gateway: ALL PASS, 70/70, day_notional 67/67.
+- `tests/futures_snapshot_probe.py`: per-root view of what get_snapshots
+  returned, marking the ones the survey drops.
+
+## [1.76.3] — 2026-09-22 — the futures universe stats actually compute
+
+### Why
+
+1.76.2 said `atr_pct` was blank on 52 of 70 futures only because
+`aitrader-universe` had not run since the table grew. That was wrong. Run on
+demand, it printed `futures: 0/70 stored · 1 failed batches`, so tonight's
+timer would have failed the same way and left all 70 blank.
+
+`tests/universe_futures_probe.py` surfaced the exception the runner
+swallows: `TimeoutError`. On IBKR, `get_bars` is one serial pull per symbol
+(front-month resolution, now with a volume quote on up to four months, plus
+two 280-day history windows for the 400-day pull), all inside ONE pool call
+capped at 120s. The runner sent all 70 roots in a single 200-symbol batch. 18
+roots fit in 120s; 70 do not. Each root on its own returned bars.
+
+### Changed — `aitrader/universe_stats.py` 0.1.2
+- `BATCH_BY_TYPE = {"futures": 10}`: futures are pulled 10 roots per call.
+  Run from source: `futures: 70/70 stored · 0 failed batches` in 3m47s, and
+  `atr_pct` is present on all 70.
+- A failed batch prints its exception and its symbol range. A bare count is
+  how this failure went unexplained.
+
+### Added
+- `tests/universe_futures_probe.py`: repeats the runner's futures pull and
+  prints the traceback. With `--per-symbol` it names any root that fails
+  alone.
+
+## [1.76.2] — 2026-09-22 — cents-quoted futures are worth dollars, not 100× dollars
+
+### Why
+
+The agent, auditing its own futures screen: "The `notional` column is 100×
+too high for every cents-quoted contract. It told me a sugar contract was
+$2,079,840 — 4,537% of my equity. It's $20,798." It had written a rejection
+off that number, and the whole grain, softs and livestock board went with it.
+
+The cause was mine. IBKR's contract `multiplier` and `minTick` are in
+DOLLARS, but grains, softs and livestock are QUOTED in cents (corn 536.25,
+sugar 18.57), in snapshots, bars, fills and order prices alike. IBKR states
+the ratio as `priceMagnifier`, and `futures.py` never recorded it. Read from
+the gateway: 100 for ZC MZC ZS MZS ZW MZW ZL KC SB CT LE HE, 1 for the
+other 58 roots. Cocoa and soybean meal quote in dollars, so the agent's own
+workaround, which divides CC and ZM by 100 too, is wrong for those two.
+
+The bad dollar conversion reached more than the survey:
+- `position_size` and the risk receipt on every order used the raw
+  multiplier, so a corn stop was priced 100× too dear and sized 100× too
+  small.
+- `round_to_tick` rounded a cents quote to the dollar tick (0.0025 on corn),
+  so an off-grid order price like 536.30 would have gone to the exchange.
+- A futures position's `avg_entry_price` came back in dollars (0.1857)
+  beside a `current_price` in cents (18.57).
+- `aitrader-report` P&L on those roots was 100× too large.
+
+The other defect the agent reported, `atr_pct` blank on 52 of 70 futures,
+is not a code defect. `universe.db` holds exactly the 18 roots it computed
+at 02:30 UTC today. 1.76.0 widened the table to 70 later that day, and
+`aitrader-universe` has not run since. Its next timer fills the other 52.
+
+### Changed — `aitrader/futures.py` 0.3.0
+- Each row carries `magnifier` (IBKR's `priceMagnifier`, default 1).
+- `point_value(root)` = multiplier / magnifier, the dollars per 1.0 of a
+  quoted price. `quoted_tick(root)` = minTick × magnifier. `round_to_tick`
+  uses `quoted_tick`. `get_multiplier` and `get_tick_size` are removed:
+  every caller converted a quoted price, and both returned the figure that
+  was wrong for it.
+
+### Changed — `aitrader/mcp/broker_server.py`
+- Futures survey rows: `multiplier` is `point_value`, `tick` is
+  `quoted_tick`, and `notional` is true dollars for every root.
+- `position_size` and the order risk receipt use `point_value`.
+
+### Changed — `aitrader/brokers/ibkr.py`
+- `normalize_position` divides `averageCost` by the point value, so
+  `avg_entry_price` is in the same units as `current_price`. The position's
+  `multiplier` is the point value too.
+- `discover_future` records `priceMagnifier` for a root resolved at runtime.
+
+### Changed — `bin/aitrader-report`
+- `pnl_basis` uses `point_value`, because fill prices are quoted units.
+
+### Tests
+- `tests/futures_contract_probe.py` prints `priceMagnifier`, and `--check`
+  compares it: 70/70 PASS against the paper gateway.
+- `tests/futures_root_mapping.py` checks point value, quoted tick and
+  rounding for corn, sugar, cattle, cocoa and meal, plus a sugar position's
+  entry in cents. `tests/risk_arith.py` checks corn stop dollars.
+
+## [1.76.1] — 2026-09-22 — futures resolve to the month that trades, not the nearest one
+
+### Why
+
+The owner: "it is seriously tunnel visioning on MCL." One of the agent's
+notes, `route-commodity-theses-to-equity-etfs-not-futures`, says futures are
+"unexecutable for a stop-based method" because on 2026-08-05 9 of 11 MGC
+5-minute bars had v=0 and high == low — no swing point to put a stop at. It
+has routed every commodity thesis to an equity ETF since, and only MCL was
+later found to print structure.
+
+Re-measured through the agent's own path (`get_bars`, asset_type=futures):
+MGC was fine today, but GC and SIL were 100% zero-volume and flat, MHG 94%,
+6E 66%. Full-size gold does not go a morning without a trade. The cause was
+mine: `resolve_front_month` returned the NEAREST expiry, and for products
+listing serial months that month is close to empty —
+
+| root | month I resolved | its volume | month that trades | its volume |
+|---|---|---|---|---|
+| GC  | Sep 2026 | 2   | Dec 2026 | 92,273 |
+| SIL | Sep 2026 | 1   | Dec 2026 | 29,891 |
+| SI  | Sep 2026 | 4   | Dec 2026 | 21,400 |
+| MHG | Sep 2026 | 103 | Nov 2026 | 7,500 |
+| 6E  | Oct 2026 | 378 | Dec 2026 | 83,521 |
+
+The agent's note was an accurate reading of the contract I handed it. MCL,
+MES and ZC were unaffected only because their nearest month is also their
+active one. Orders went to the same empty months, which for a physically
+settled metal is the month nearest delivery.
+
+### Changed — `aitrader/brokers/ibkr.py` 1.9.1
+- `resolve_front_month` picks the ACTIVE month: drop months within 5 days of
+  expiry, take the nearest 4, choose the one with the most volume on IBKR's
+  quote. Volume is a published fact; this chooses which listing of the same
+  instrument an order goes to, like the roll rule already did. IBKR's CONTFUT
+  was checked and rejected — it maps GC to October (2,974) over December.
+  Shut tape (no volume anywhere): nearest month, retried after 30 minutes.
+- `month_volumes`: one quote read across the candidate months, delayed data
+  allowed. The first cut omitted `reqMarketDataType(3)`; `get_bars` reaches
+  this path without the snapshot code having set it, every volume read 0,
+  and every root fell back to the nearest month — the re-measure showed no
+  change until it was added.
+- `prefetch_front_months`: the futures survey resolves the universe 20 roots
+  at a time, so the first survey of the day stays seconds, not a minute, and
+  under IBKR's market-data line cap.
+
+### Measured after (same probe, same morning)
+GC, SI, SIL, MHG, 6E: 0% zero-volume, 0% flat 5-minute bars. MGC moved to
+December (213,294 vs October's 20,285). Thin in every month, so thin in fact:
+10Y (micro yield), MZC (micro corn).
+
+### Added
+- `tests/futures_bar_structure_probe.py`: per root, the share of zero-volume
+  and flat bars through the driver's `get_bars`.
+- `tests/futures_month_liquidity_probe.py`: per root, the first listed months
+  with bar volume, quote volume, and where IBKR's CONTFUT points.
+- `tests/futures_live_smoke.py`: GC/SI/6E months chosen by volume, and their
+  5-minute bars under 20% flat.
+
+### Changed — itrader run-dir memory (after the deploy, so the notes match the running driver)
+- `route-commodity-theses-to-equity-etfs-not-futures`: retracted in place,
+  same filename. Both of its reasons are gone — the flat bars were the dead
+  month, and futures stops fire. No standing rule to route a commodity thesis
+  to an ETF remains.
+- `compiled-futures-execution-and-data-on-ibkr-paper`: §7's "very likely still
+  binds for MGC/GC" updated with the measurement; the §6 MGC-vs-GC "treat the
+  complex as unreadable" read now names the month mismatch as the likely cause.
+
+Deployed to itrader 2026-09-22 (`make full` + `aitrader-api` restart).
+
+## [1.76.0] — 2026-09-22 — the futures universe is IBKR's answer, not my list; and a ticker is not an asset class
+
+### Why
+
+The owner asked why a deterministic script decides what Opus can see. The
+answer was that `aitrader/futures.py` held 18 roots I picked by hand when I
+built the futures universe, with exchanges, multipliers, ticks and margins
+typed from memory. That list decided what the agent could see (the survey and
+`get_tradeable_assets` read only it) and what it could place: an unlisted root
+resolved with a guessed exchange (`CME`) and a 0.01 tick, so Treasuries, micro
+silver, currency futures, grains and CME crypto were unreachable. The
+driver's own docstring called it "the COMPLETE infra enumeration of what the
+broker offers". It was a curated shortlist — the kind of choice the
+constitution says belongs to the agent.
+
+Checking it against IBKR found it wrong in ways that could hurt:
+
+- **Two ticks were wrong.** MHG was typed 0.001 (IBKR: 0.0005), PA 0.10
+  (IBKR: 0.50). A palladium stop rounded to 0.10 is off-tick.
+- **IBKR files some products under another symbol.** Micro silver is symbol
+  `SI` with trading class `SIL` (an earlier `SIL` row had silently failed to
+  resolve for this reason); the full-size currencies are `EUR`/`6E`,
+  `JPY`/`6J`…; bitcoin is `BRR`/`BTC`. The driver read `contract.symbol`
+  everywhere, so a Micro Silver position would have come back as `SI` and been
+  valued at 5,000× instead of 1,000×. And `SI`'s own front-month lookup could
+  return a Micro Silver month, since both share the symbol.
+- **Any table root was taken as a future when no `asset_type` was passed** —
+  and the agent omits it routinely for stocks. `CL` is Colgate, `ES`
+  Eversource, `NG` NovaGold, `SI` Silvergate: a bare `CL` order was a crude
+  order. The overnight-trigger flag and tick rounding were keyed on the same
+  name, so a Colgate stock stop got futures handling. The wider universe adds
+  `ZS` (Zscaler), `ZM` (Zoom), `LE`, `HE`, `CC`, `SB` — this had to be fixed
+  before the table could grow.
+
+### Changed — `aitrader/futures.py` 0.2.0
+- 70 roots, every one read from IBKR's `reqContractDetails`: equity index
+  (E-mini + micro, plus MidCap), energy (CL/QM/MCL, NG/QG, RB, HO), metals
+  (GC/MGC/1OZ, SI/SIL, HG/MHG, PL, PA), rates (ZT ZF ZN TN ZB UB and the
+  2YY/5YY/10Y/30Y micro yields, which are priced IN YIELD), currencies (6E E7
+  M6E, 6J MJY, 6B M6B, 6A M6A, 6C MCD, 6S MSF, 6M), grains (ZC ZS ZW + micros,
+  ZM, ZL), softs (KC SB CC CT), livestock (LE HE), crypto (BRR MBT ETHUSDRR
+  MET MXP) and VIX (VX VXM). Each row carries a readable `name`.
+- `ib_symbol`/`trading_class` where IBKR's naming differs from the root;
+  `root_for`/`ib_fields` map between them. The crypto roots are IBKR's symbols
+  because `BTC`/`ETH` already route to spot crypto.
+- `DISCOVERED` + `register`/`spec_for`: a root resolved from IBKR at runtime
+  joins every lookup (multiplier, tick rounding) for the process's life.
+- `MARGIN_ESTIMATES` and `get_margin_estimate` removed. They were typed from
+  memory, never refreshed, and could not be sourced for 50 new roots.
+- Not available on IBKR, so not added: Micro Henry Hub (MNG). `MXP` on IBKR is
+  Micro XRP, not the peso; the peso is `6M`.
+
+### Changed — `aitrader/brokers/ibkr.py` 1.9.0
+- `agent_symbol(contract)`: the one contract→symbol read, trading-class aware.
+  Used by `normalize_order`, `normalize_position`, `normalize_fill`,
+  `modify_order`, and — through `contract_is` — `held_contracts` and
+  `get_open_orders_for_symbol`.
+- `make_contract` → `bare_root_means_future`: with no `asset_type`, a futures
+  root is the future when one is held under it, or when no US stock trades
+  under the name (MCL, MES, 6E — the agent's bare `MCL` calls keep working).
+  When a real stock does, it RAISES naming both and asks for `asset_type`,
+  because either silent choice is wrong for someone: a bare `CL` was a crude
+  order, and a bare `ES` bar request would otherwise get Eversource's bars.
+  19 of 70 roots collide (`--collisions`): ES, EMD, CL, NG, RB, MGC, SI, SIL,
+  HG, PL, MCD (McDonald's), ZS, ZM, KC, SB, CC, LE, HE, MET. MGC — which the
+  agent traded — is also a Vanguard ETF.
+- `resolve_outside_rth(contract, …)` and every tick-rounding branch read the
+  resolved contract's `secType`, never the name.
+- `resolve_front_month` builds from IBKR symbol + trading class, keeps only
+  that class's months, and caches per root per UTC day.
+- `discover_future(root)`: resolves an unlisted root from IBKR (by symbol, then
+  by trading class); raises naming every listing when a root is ambiguous.
+- `get_snapshot`/`get_snapshots` release each market-data line once read. IBKR
+  caps concurrent lines per account, and nothing ever cancelled them; ~70
+  futures plus forex held open would reach the cap.
+- `get_tradeable_assets(FUTURES)` returns each root's name and IBKR exchange,
+  and its docstring no longer calls the list complete.
+
+### Changed — `aitrader/mcp/broker_server.py` 0.16.0
+Futures survey rows: `name`, `multiplier`, `tick`, `notional`. `est_margin`
+dropped. The column description no longer tells the agent to "size futures by
+NOTIONAL, never contract count" — that was a sizing rule in a tool docstring,
+and it is what made one MNQ read as "125% of equity" to the agent. How to size
+is the agent's call; `position_size` does the dollars-at-the-stop arithmetic.
+
+### Added
+- `tests/futures_contract_probe.py`: read-only `reqContractDetails` probe. With
+  roots it prints what IBKR calls each one; `--check` verifies every
+  `futures.py` row against the gateway (70/70 PASS on 2026-09-22);
+  `--collisions` lists the roots that are also stock tickers.
+- `tests/futures_live_smoke.py` (live, read-only, own client-id block 170+):
+  SIL/SI/6E/BRR/VX resolve to the right IBKR product and quote; SI and SIL
+  are distinct (×5000 vs ×1000); bare ES/CL/MCD are refused naming both, and
+  as explicit stocks return Eversource/Colgate/McDonald's; bare MCL/MES still
+  resolve as futures; ZR (rough rice, not in the table) is discovered from
+  IBKR with CBOT/×2000/0.005. ALL PASS on 2026-09-22.
+- `tests/futures_root_mapping.py` (offline): trading-class mapping both ways,
+  Silver vs Micro Silver kept apart, corrected ticks, the stock/future
+  collision, and the outside-RTH flag following the contract.
+
+### Paper account caveats
+The table makes every root visible and orderable; whether IBKR accepts an
+order is still the account's permissions and data. The agent has traded CME,
+NYMEX and COMEX; nothing has been placed on CBOT (rates, grains, Dow), NYBOT
+(softs) or CFE (VIX) yet. A missing permission comes back as a rejection with
+IBKR's reason attached, not silently.
+
+## [1.75.1] — 2026-09-22 — futures stops fire; the constitution stops saying they don't
+
+### Why
+
+The owner asked why itrader only ever trades MCL among 18 futures, then saw a
+live MCL buy-stop resting `presubmitted` on the positions screen and asked
+where "no broker stop" came from.
+
+It came from `prompts/constitution.md`'s PROTECT step: *"a futures stop
+resting `presubmitted` still does NOT fire — that class is self-managed"* and
+*"futures stops on this node rest `presubmitted` and DO NOT FIRE"*. When I
+wrote it (1.36.2) it was TRUE: no order path I had written set `outsideRth`,
+so IBKR evaluated a futures stop's trigger only in regular hours, and a stop
+on a 23-hour contract was inert for most of its life. I fixed the defect in
+1.53.0 and did not take the workaround back out, so the constitution went on
+describing a bug that no longer existed.
+
+The fix was confirmed live, and the agent recorded it only in its run-dir
+memory, which I never read back: MCL order 489 fired in regular hours on
+2026-07-15, and MCL order 917 — a stop with `outside_rth=True`, placed at
+22:43 ET on 2026-09-11 with price already through it — filled within 90
+seconds in the overnight session. So the constitution kept overruling the
+agent's own evidence.
+
+The cost was not a missed stop; the agent placed stops anyway. It was the
+shape of the book: believing it had to be the stop on every futures position
+by hand, the agent held one futures leg at a time and picked the smallest, and
+of 18 contracts MCL took 14 of the 19 futures episodes (the other five one-off
+tests), while ES, NQ, GC, CL and nine others never saw an order.
+
+### Changed — `prompts/constitution.md` (backup
+`prompts/constitution.md.backup-20260922-prefuturesstops`)
+- PROTECT, working broker stop: `presubmitted` counts as armed for IBKR stock
+  **and futures** stops. A futures stop covers the overnight session only when
+  the order reads `outside_rth: true`, so the agent reads that field back.
+- PROTECT, self-managed exit: futures removed from the unreliable-stop list.
+  Crypto stop-limits stay, and so does the self-managed exit mechanism itself.
+- Net size 39,995 → 39,925 characters, under the 40,000 ceiling.
+
+### Changed — docs and docstring
+- `docs/broker-ibkr.md`: the `outsideRth` section's "UNVERIFIED — keep the
+  constitution's self-managed rule" becomes the verified result with both
+  order ids.
+- `aitrader/brokers/ibkr.py` `place_stop_order` docstring: same correction.
+  No behavior change.
+
+### Changed — itrader run-dir memory (`~itrader/.local/share/aitrader/run/.ccmemory`)
+Nine agent notes still stated the claim as a live constraint or called the
+overnight question open. Each was corrected in place: `micro-futures-exist-at-one-tenth-margin`,
+`snapshot-columns-empty-out-between-sessions-per-asset-class`,
+`supply-shock-check-the-complex-not-the-headline`,
+`weekend-gap-is-not-worse-than-a-weeknight-gap`,
+`compiled-futures-execution-and-data-on-ibkr-paper` (§3 and the MGC bullet in
+§4), `futures-stops-need-outside-rth-true-to-trigger`,
+`futures-standalone-stops-rejected-use-bracket`,
+`stock-stops-trail-fine-futures-stops-dont`, and
+`mgc-accepts-no-place-orders-only-close-position`. The MGC note's "no stop is
+possible" was the 1.68.2 driver defect (no exchange on a held contract's
+orders), not a property of gold futures. It now says so and asks for a
+one-contract re-check.
+
+### Deployed
+Constitution redeployed to itrader and the service restarted, 2026-09-22.
+
+## [1.75.0] — 2026-09-21 — risk arithmetic is infrastructure; and the exits were the cheap half of the problem
+
+### Why
+
+1.74.0 measured that the entries pick nothing: against resampled null
+portfolios the agent's own entry dates land at the **8th percentile** at +1d.
+Five months and 179 releases had all been spent on selection.
+
+The owner's conclusion, and it is the right one: **stop looking for edge.**
+`expectancy = win% × avgWin − loss% × avgLoss` has exactly two levers. Raising
+the win rate is prediction, and it has been measured absent. Raising the payoff
+ratio is arithmetic, and it needs no forecast at all. The account runs a
+**1.64 : 1** payoff at a **25.9%** win rate against a **37.9%** breakeven.
+
+Owner directive, verbatim: *"if you have to ignore the rules or break the rules
+in order to make money, then you do so."*
+
+The thing being withheld here was never a strategy. `docs/trading-knowledge.md:354`
+records that the founding lesson-mine dropped **195 of 643** candidates — *"RSI/
+ADX/ATR multiples, R:R targets, score coefficients, symbol allowlists, fixed
+stop %."* The screeners and the scoring deserved to go. The stop-distance and
+position-sizing **arithmetic** went out with them, and nothing since has been
+able to answer "how wide is this stop in the instrument's own range."
+
+### Added — `tests/exit_probe.py`, and what it found
+
+Replays the same 58 distinct entries (77 round trips collapse to 58 decisions —
+FIFO splits one entry across every closing leg) against real daily OHLC, under
+a static k×ATR(14) stop with **no discretionary exit**, a trailing version, and
+an uncapped version. Entry priced at the entry bar's close in every arm
+including the null, so the comparison is exact. Intrabar pessimism: a bar whose
+range contains both the stop and the exit is a stop-out. All returns net IBKR
+stock friction.
+
+| | n | win | expectancy | payoff | null pctile |
+|---|---|---|---|---|---|
+| **actual, as traded** | 58 | 25.9% | **-0.42%** | 1.64 | — |
+| static 1.5 ATR, +10d | 41 | 51.2% | **+1.69%** | 1.78 | 56 |
+| static 3.0 ATR, +20d | 37 | 56.8% | **+3.18%** | 1.54 | 22 |
+| **trailing 1.0 ATR, +10d** | 41 | 29.3% | **-1.01%** | 0.84 | 4 |
+
+**Three findings, and the second and third were not what was expected.**
+
+**1. The discretionary exits cost about two points per entry.** Every static-stop
+arm beats what was actually traded, at every k and every horizon. Holding to a
+wide stop and a time limit, deciding nothing in between, would have turned
+-0.42% into roughly +1.7%.
+
+**2. That is not edge, and the probe says so.** The identical rule applied to
+**random entry dates in the same names** scores at the 22nd–56th percentile.
+Nothing clears 71. The improvement recovers what the exits were destroying; it
+does not add anything. This is the falsifier the hypothesis was written with,
+and it fired. Anyone reading only the first finding would conclude this release
+found an edge. It did not.
+
+**3. A TRAILING stop was WORSE than a static one at every k below 2.0.**
+`k=1.0` trailing is the single worst arm in the run (-1.01% at +10d, -1.40%
+uncapped) — worse than doing nothing. A trail ratchets up into a rally and is
+then taken out by the ordinary pullback, which is the same noise-harvesting the
+tight static stops were already doing, just later. The capability ships below
+because it is a tool the agent had no way to express; nothing in the prompt or
+the cards encourages its use, deliberately.
+
+### The sample was thin, and it should never have been the sample
+
+**n=41 at the +10 session horizon. 58 entries, ~35 symbols, ten weeks, one
+regime.** All of the above was derived from aitrader's own ledger without
+opening the evidence this project already owns. The owner caught it the same
+day. Both sources were then surveyed, and the result is worth stating precisely
+because it is not a simple retraction.
+
+**`/src/research` had already answered almost all of it, at 70–150×.** Every
+finding above survives contact with it — and none of it needed re-deriving:
+
+| | corpus | n | aitrader's independent result |
+|---|---|---|---|
+| tight stops are ruinous | `exits/out/stocks_ranked.csv`: `atr_1.0` **−0.309%/trade, 29.5% win**; `atr_0.5`+`atr_1.0` compounds to **−1.0, total ruin** | **8,687/row** | stops inside the noise clip both tails |
+| trailing tightens into ruin | `movers_tp/policy_comparison.csv`, paired on identical entries: trail 5% +0.113 → 4% +0.075 → 3% +0.045 → **2% −0.031** (−9.75pp win rate) vs EOD-only +0.107 | **400** | trailing loses to static below 2×ATR; `k=1.0` worst |
+| payoff geometry | `opening_bell`, verbatim: *"Production sets target_range_mult = stop_range_mult = 0.5 — a 1:1 payoff, which needs a >50% win rate… arithmetically doomed by its bracket shape regardless of whether the entry signal has any predictive value"* | 253 sessions, 21.3M bars | the expectancy argument this release is built on |
+| exits cannot create edge | *"exit rules only redistribute outcomes, they cannot create edge"*; at **25 bp every R:R cell goes negative**, OOS gate `beats_null=False` on every row | — | the placebo: every arm at the 22nd–56th percentile of random |
+
+So the conclusions hold and were arrived at independently. The **method** was
+wrong: a day spent re-deriving on 1% of the available data, with confidence that
+was unearned at the time even though it turned out to be placed correctly.
+
+**Root cause, now fixed as a memory:** `/src/research/research.md` reads as the
+master index and has been **stale since 2026-04-30** — it omits 17 later
+directories including `exits/`, `movers_tp/`, `walkforward/`, `edge_test/`,
+`bandwagon/` and `stop_sweep/`, i.e. every one that matters here, and points at
+`/home/trader/research/` rather than `/src/research`. Anyone reading it
+concludes the exit work does not exist. See
+`.ccmemory/research-corpus-index-and-what-it-already-answers`.
+
+**The prior system's `trading.db` is NOT the multi-year trove it sounded like:**
+403 round trips (≈330–370 after removing SPY `cash_parking` sweeps),
+**2026-07-10 → 09-18 — the same ten weeks**, 100% US stocks, long-only, paper,
+~95% day trades. And **249 of its 260 labelled exits (95.8%) are
+`strategy:flatten_eod`**, with exactly **one** `stop_loss` exit: its stop prices
+are recorded intentions, not realized exits, so it cannot answer "did the stop
+work" at all.
+
+### The cross-system finding that only appeared by looking at all three
+
+`trading.db` does hold something aitrader lacks — a stop price on every
+executed entry (`reviews.stop_loss`, 794/794 populated). Measured:
+
+    /src/research says          3.0 x ATR   (be_arm production setting)
+    trader actually ran        ~1.4 x ATR   (a fixed ~5% stop; n=232,
+                                             86% of stops inside 2 ATR)
+    aitrader actually ran      ~0.6-0.9 ATR (n=4-19, and only 5 of 58
+                                             entries had a stop at all)
+
+**Each system ran stops at roughly half the width of the evidence it already
+owned, and this one ran half again as tight as its predecessor.** Nobody
+overrode the research — it was never opened. Recorded in
+`.ccmemory/both-systems-ran-stops-tighter-than-their-own-research`, with the
+caveat that the 232-row figure uses a mean-range proxy with no gap term, so the
+true multiples are *smaller* than 1.41, not larger.
+
+### What in this release the corpus does NOT already cover
+
+**Position sizing.** `research.md` §2 lists *"Heat-budget / sizing
+interactions"* as not covered; `movers_tp/replay.py` hardcodes
+`POSITION_PCT = 0.10` and `opening_bell` takes `risk_per_trade_pct` as a fixed
+input. No sizing study exists anywhere in the corpus. `risk.py` /
+`position_size` is therefore the one part of 1.75.0 that is not re-derivation —
+it is in the single area 12 years of research never measured. There is also **no
+MFE/MAE excursion study** (MAE appears only as a labeling threshold), though
+`exits/out/stocks_trace.parquet` holds the raw material for one.
+
+### A finding this release made and then withdrew, the same day
+
+While reconstructing each entry's stop distance from `cycles.db` (neither
+`transactions` nor `orders_of_record` stores a stop price), a symbol+time join
+reported **5 of 58 entries had a stop placed while the position was open** — and
+it was written up here as the largest number in the release. Then the free
+parameter got swept:
+
+    stop placed in [entry - 0h,  exit]:   5 of 58
+    stop placed in [entry - 4h,  exit]:   7 of 58
+    stop placed in [entry - 24h, exit]:  58 of 58
+
+**A result that runs from 9% to 100% on the window slack is a property of the
+join, not of the book.** Median hold is 4.2 hours, so 24h swallows the whole
+position lifetime and its neighbours, while 0h demands the stop land after a
+FIFO-weighted mean entry time that is not an order timestamp at all. Withdrawn.
+The supporting counts make "unprotected" unlikely regardless: **121 stop
+placements over the period, 55 of them on the 43 traded stock/ETF names**,
+against 58 entries.
+
+What is actually established is narrower and stands: **14 of 55 losing trips
+exited on an `sl_`-shaped `order_ref`**; **25 stop fills in 244 fills**; **106
+distinct stop-placing `client_tag`s placed, of which 72 never filled** — stops
+were placed routinely and mostly rested or were cancelled. And the two stores do
+agree: **168 of 182** distinct `order_ref`s in `transactions` appear as a
+`client_tag` in `cycle_events`.
+
+The lesson, recorded in
+`.ccmemory/most-entries-had-no-stop-placed-near-them`: **sweep the free
+parameter of a join before reporting what it found.** The correct key existed
+and was not used — `client_tag` ↔ `order_ref`, which matches at 92%.
+
+### Added — risk arithmetic as infrastructure (`aitrader/risk.py`)
+
+Pure arithmetic over inputs the caller supplies: `stop_distance`, `in_atr`,
+`risk_amount`, `qty_for_risk`, `r_multiple`, `payoff_ratio`, `describe`. No
+default stop multiple, no default risk fraction, no threshold, nothing that
+ranks, filters, refuses, resizes or reprices.
+
+A bad input is an explicit error, never a substituted default — the
+`cannot_evaluate` discipline from `aitrader/thesis.py`, for the same reason: a
+defaulted input manufactures a risk figure out of a typo, and a fabricated risk
+figure is worse than none. A stop on the wrong side of the entry raises rather
+than returning a negative distance that would flow into a negative size.
+
+The futures multiplier is carried explicitly. `normalize_position` divides a
+futures average cost by the multiplier while leaving `cost_basis` in contract
+terms, so deriving risk from those two fields together is wrong by exactly that
+factor — 2 MGC at a $4 stop is **$80** at risk, not $8.
+
+This promotes into the repo what the agent had already written for itself:
+`~/.local/share/aitrader/run/scripts/atr_stop_sizer.py`, in a sandbox scratch
+directory, unversioned and gone at every relay. It reasoned its way to this and
+had nowhere to put it.
+
+### Added — the numbers arrive BEFORE the decision
+
+`.ccmemory/obligations-must-fire-before-the-decision-they-inform` records the
+same defect shipped twice in one release: a fact wired to arrive after the
+decision it was meant to inform. So:
+
+- **`get_bars` now returns a `noise` block per symbol** — ATR, and the MEDIAN
+  and 90th-percentile true range, each also as % of price — computed from the
+  bars it was already returning, on the timeframe asked for. No extra broker
+  call. Bars are pulled before every entry and for every REVIEW row, so the
+  stop's denominator is on the table while the stop price is still being chosen.
+  The median is there because a stop is not placed against an average.
+- **`measure(op="noise")`** exposes the same profile directly.
+- **`position_size(symbol, entry, stop, risk_dollars, …)`** — a new tool, not a
+  field on an order result, precisely so it fires while the decision is open.
+  Returns qty (unrounded — rounding is venue-specific), stop distance in
+  $/%/ATR, notional, and risk as % of equity. It supplies no default
+  `risk_dollars`, has no ceiling, and cannot refuse.
+- **`place_*` results carry a `risk` receipt** — distance, dollars at risk,
+  risk as a fraction of equity, R to the objective. Explicitly a receipt: it
+  records, it cannot inform the order it rides on.
+
+### Added — `place_trailing_stop_order`
+
+There was no trailing stop anywhere in the codebase: no `TRAIL`, no
+`trailingPercent`, no OCA group; `api.py` set the dashboard's `"trail"` to null
+with the comment *"trail has no broker source here."* The only way a winner had
+ever been let run was the agent hand-re-pricing a resting stop at a 1–2 hour
+cadence, which between cycles does not move at all.
+
+IBKR (`Order(orderType="TRAIL")`, amount or percent, optional `trailStopPrice`
+seed) and Alpaca (`TrailingStopOrderRequest`). `tif` defaults to `gtc` here
+alone — a `day` trailing stop expires at the close and leaves the position
+naked. The ABC carries a concrete default that raises and names `modify_order`
+as the alternative, so a driver without the order type refuses out loud instead
+of leaving a caller believing it has a trailing stop.
+
+**The reporting was the dangerous half.** On a TRAIL, IBKR's `auxPrice` holds
+the trail AMOUNT, not a price level; the live trigger is `trailStopPrice`. Every
+other order type in this driver reports `auxPrice` as `stop_price`, so a TRAIL
+read the same way would have shown a *"$4.20 stop"* on a $180 stock — and step
+5 PROTECT compares exactly that field against the current price to decide
+whether a position is protected. `normalize_order` now substitutes
+`trailStopPrice` and surfaces the distance separately as `trail_amount` /
+`trail_percent`. `blank_if_unset` added because ib_async leaves an unsupplied
+double at UNSET_DOUBLE (~1.8e308), not None or 0, so an amount-based trail's
+unset percent would otherwise print as `1.7976931348623157e+308`.
+
+Crypto is refused by name on both venues rather than silently routed to a
+static stop. IBKR refuses an inverted forex pair: `forex_convert_for_order`
+inverts a price, and a trail *distance* is not a price — converting it would
+place a correctly-shaped order of the wrong size.
+
+### Fixed — two latent protection defects in the bracket path
+
+Both found while mapping the order path, both silently weakening the leg whose
+only job is protection:
+
+- **No tick rounding.** `place_limit/stop/stop_limit_order` all call
+  `round_to_tick(price, symbol)` for futures; `place_bracket_order` did a bare
+  `round(x, 2)` on all three legs, so a futures bracket could carry an off-tick
+  stop.
+- **No `outside_rth` handling at all** — all three legs shipped with IBKR's
+  default `False`. On a futures bracket that leaves the stop leg's TRIGGER
+  unevaluated outside regular hours: inert for most of a 23-hour contract's
+  life, while `get_orders` reports it as a working resting stop and PROTECT
+  counts it as protection. Same AUTO resolution every other order path uses,
+  now plumbed through the MCP tool as well.
+- `close_position` had the same omission: an overnight futures flatten through
+  it was not RTH-eligible. Fixed.
+
+### Changed — `prompts/constitution.md` (39,991 → 39,941 chars)
+
+Backup: `constitution.md.backup-20260921-prerisk`.
+
+**Step 4(c)'s TAKEN action cell now carries THREE things, not two.** The third
+is the one that changes behaviour rather than merely recording it:
+
+> `(3) RISK: the qty position_size(symbol, entry, stop, risk_dollars) returned,
+> with the stop's ATR distance it reports. You choose the stop and the dollars
+> at risk; the width then sets the size, never the reverse. No figure is
+> required or forbidden — card-stops is what the house has measured.`
+
+**This is the risk management, and it is a reversal of the causal arrow.**
+Before: the agent picked a size from conviction and a stop from structure,
+independently, and the loss if the stop hit was whatever it happened to be — the
+account ran stops at ~0.6–0.9 ATR because a wider one would have meant a loss it
+had not sized for. Now the stop comes first and the size falls out of it, which
+is what makes a stop outside the instrument's own noise *affordable*. **A wider
+stop becomes a smaller position, not a bigger loss.** That trade-off is the
+whole release.
+
+It mandates the CALL and the arithmetic and fixes **no** width and **no** risk
+fraction — exactly why it is legal under §2's calculator test. Both halves are
+asserted separately in `tests/constitution_contract.py` so neither can drift
+into the other.
+
+### Added — `prompts/ccmemory-seed/card-stops.md`
+
+The agent has been choosing stop distances with no access to anything this house
+has measured, re-deriving them from its own ten weeks — exactly as this session
+did before being caught. The card carries the corpus's evidence with **every
+sample size attached**: the 8,687-entry stop-width ranking, the 400-trade paired
+TP-vs-trail table, the 124-day tight-stop result, the "doomed by its bracket
+shape" payoff argument, and this account's own paired bootstrap. Cards cost
+**zero** constitution characters.
+
+Evidence, not a rule: it opens *"It sets no width and forbids none"* and closes
+on the limit — *"exit rules only redistribute outcomes, they cannot create
+edge"* — with the placebo percentiles beside it. The contract test asserts the
+sample sizes are present and that no imperative ("you must", "always use") has
+crept in, the same boundary `card-patterns` is held to.
+
+Paid for by two cuts, both **migration rather than judgment** — the removal
+criterion from `.ccmemory/constitution-level-set-gpt-fable-review`:
+
+- 4(f)'s tail — *"buying back above your own exit is sometimes exactly right;
+  this only makes sure you know that you are"* — appears **verbatim in the
+  `get_bars` docstring**, which the agent reads on every bars call, every cycle.
+  The fact moved into the tool result; the prose follows it out. `It gates
+  nothing.` is kept.
+- Session-start C's closing pointer — *"What is tradeable this minute stays step
+  2's `get_available_types`"* — is a forward reference to a step that states the
+  same distinction in full twelve lines later.
+
+### The edit review, in writing
+
+The standing protocol's higher-order-model review **was removed by the owner on
+2026-09-21** (*"That was created back when you were Opus 4.8"*), after it blocked
+this edit for a day over a Fable credit limit. A process gate a billing limit can
+trip is not a quality control. The dated backup stays mandatory, and the review
+question is now answered here, per changed sentence:
+
+> *Does this read as neutral fact/mechanics, or does the phrasing function as a
+> behavioural nudge in either direction?*
+
+- **"THREE things"** — a count. No.
+- **"that stop's distance from your entry in ATR, off the `noise` block returned
+  with those same bars"** — names where the number comes from, as 4(c) already
+  does for the structure price. It reports a ratio and sets no floor. The live
+  risk is **anchoring**: naming ATR at all could imply ATR is the right
+  denominator. It is *a* denominator, it is the one the tool returns, and 4(c)
+  already names `measure`/`op=pivots` the same way without implying pivots are
+  the only structure.
+- **"and its R to your `WORTH:` objective"** — arithmetic between two prices the
+  agent chose. It does not say which R is good. The measured evidence would
+  support saying "below 2R is usually not worth taking"; that sentence is
+  deliberately **not** here, because it is a conclusion and this clause is a
+  confrontation.
+- **"Writing them fixes no width."** — the anti-nudge guard, and it is load-bearing
+  rather than decorative. Without it a mandated ATR figure reads as pressure
+  toward whatever width looks respectable. It restates line 56's *"There is NO
+  repo target, NO multiple, NO %-of-move rule"* locally because a weak model does
+  not join two rules separated by a paragraph.
+
+Keep/cut test: the clause **mandates a confrontation and supplies no
+resolution** — `0.4 ATR / 0.8R` is a complete and legal cell. `tests/constitution_contract.py`
+passes: 39,968 chars, all 23 NOT-DONE fuses, all 8 forced-table rows, all 8 loop
+steps, every named tool real, no malformed example.
+
+**Deliberately NOT in this edit**, and the omission is the point: nothing names
+`place_trailing_stop_order`, and nothing tells the agent to widen a stop. The
+measurement says trailing underperformed and says nothing about what width is
+right for a future trade. One change at a time.
+
+### Changed — CLAUDE.md §2 and §8, BRIEF.md, docs/trading-knowledge.md
+
+None of the above is legal under §2 as it stood, which lists *"position-sizing
+formulas"* as cognition. Ratified rather than left as drift — the record shows
+drift gets deleted, which is how the 195 went.
+
+The line, now written down: **a number computed entirely from inputs the agent
+itself supplied, plus a published market fact, which ranks nothing, filters
+nothing, selects nothing, and cannot refuse, resize or reprice an order, is a
+calculator** — the same class as a quote, or as the %-move ranking §2 already
+admits as data. `atr()` has always shipped, with a docstring saying it *"says
+nothing about whether the value is large or small"*; `(entry − stop) × qty` is
+the same kind of object. `compute_order_prices` stays banned, because it chose
+the levels itself. Still forbidden and stated as such: a default stop multiple,
+a default risk fraction, any threshold in code, any path that refuses or
+resizes an order.
+
+### Changed, same day — the first live trade showed visibility is not enough
+
+Deployed at 09:17 ET. The first new entry on the new system (META, 09:38 ET)
+did the sizing half exactly right: it called `position_size(entry=691,
+stop=679, risk_dollars=420)` **before** placing, and bought exactly the **35**
+shares that $420 ÷ $12 returns. Risk 0.92% of equity, target 3.67R.
+
+The width half did not happen. The same call returned `stop_distance_atr:
+0.565` with a `noise` block reporting META's **median single-session range at
+$17** — and the agent placed a **$12** stop anyway, narrower than an ordinary
+day, without ever opening `card-stops`. A number sitting in a dict was read and
+ignored, which is this project's own doctrine playing out on the first trade.
+
+Two changes, both on the pattern that has actually bound before:
+
+- **`position_size` now says it in words.** When the stop distance is under the
+  name's median true range it returns `inside_median_range: true` and a `note`
+  stating both numbers, the 8,687-entry evidence, and the trade-off: *"A wider
+  stop at the same risk_dollars is a smaller qty, not a larger loss. Your
+  call."* It compares two numbers the call already computes; it refuses and
+  resizes nothing, so it still passes §2's calculator test.
+- **4(c)'s RISK cell requires a named reason** when that flag fires: *"A stop it
+  reports `inside_median_range: true` may still be taken, but ONLY with a reason
+  naming why ordinary noise won't reach it."* The same shape as 4(a)'s green-row
+  HOLD rule, which binds: it mandates the confrontation, never the width.
+
+Constitution 39,941 → **39,995** chars (backup
+`constitution.md.backup-20260921-prenoise`), paid for by compressing 4(f)'s
+restatement of what `own_record` contains — the `get_bars` docstring already
+lists it. `tests/position_size_noise.py` reproduces the live META case
+exactly — $12 stop, $17 median — and asserts the flag, both numbers, the
+evidence, that the qty is still returned and still exactly 35.
+
+### Fixed the same day — the noise check could be passed by choosing a short timeframe
+
+The second live entry on the new system exposed a loophole in the check shipped
+above. After IBIT hit its take-profit (+$1,339) the agent placed a re-entry —
+600 @ 48.40, stop 47.90, target 50.30 — and sized it with
+`position_size(..., timeframe="15Min")`. Against 15-minute noise the $0.50 stop
+read **2.05 ATR, `inside_median_range: False`**. Against IBIT's **daily** range
+it is **0.34 ATR, inside an ordinary $1.00 day** — for a target 3.9% away on a
+name whose median day is ~2%, i.e. a trade that must be carried overnight, on a
+bracket whose stop leg is GTC. `position_size` measured on whatever timeframe it
+was handed, so a multi-day trade passed by asking about intraday noise.
+
+The flag is now **always judged on daily bars**, whatever `timeframe` asks for,
+and says so. That is a fact about exposure, not a rule about width: a stop that
+outlives the session is reached by the day's range, not by one 15-minute bar's.
+The requested timeframe's reading is still reported (`noise`,
+`stop_distance_atr`) beside the daily one (`daily_median_range`,
+`stop_distance_daily_atr`). The constitution needed no change — 4(c) keys on
+`inside_median_range`, which now means the right thing.
+`tests/position_size_noise.py` reproduces the live IBIT call exactly and asserts
+the 15-minute reading is kept, the daily flag fires, and a stop wider than a day
+is not flagged whatever timeframe was requested.
+
+The first live **futures** call (MCL short) confirmed the multiplier path —
+**2 contracts**, not 200, for $130 at a $0.65 stop — and the daily flag fired at
+**0.17 of a daily ATR**. The agent then did the trade-off unprompted: moved the
+stop to 94.80 on daily structure (outside MCL's $2.96 median day), cut the size
+to **1 contract**, took **$300** of risk for 2.3:1, and on the fill filed a
+self-managed exit because a futures stop can rest inert on this node. It also
+exposed that IBKR returned no 15Min futures bars and the requested-timeframe
+reading simply vanished; it now comes back as a named `noise.error`, with the
+daily comparison standing on its own.
+
+### Fixed, found while monitoring the deploy — every IBKR fill time was +5 hours
+
+MU's take-profit filled at the 09:30 ET open and was stored as
+**`2026-09-21 18:30:15+00:00`** — five hours in the future at the moment it was
+read. Systematic, not a one-off: stored stock fill times pile up at 18:00–00:00
+UTC and are nearly empty 13:00–17:00, which is US regular hours shifted +5.
+
+**Proven mechanism**, read from ib_async's own decoder:
+
+```python
+time = parseIBDatetime(timeStr)          # gateway sends a NAIVE wall time
+if not time.tzinfo:
+    tz = self.wrapper.ib.TimezoneTWS     # which zone IS the gateway in?
+    if tz: time = time.replace(tzinfo=ZoneInfo(str(tz)))
+ex.time = time.astimezone(self.wrapper.defaultTimezone)
+```
+
+The gateway reports execution times as naive wall-clock in *its own* zone,
+which `~/Jts/jts.ini` sets to **`Africa/Abidjan`** (UTC+0). ib_async learns that
+only through `IB.TimezoneTWS`, whose default is `''` — documented *"assume local
+system timezone"* — and aitrader never sets it. So the time stays naive, and
+`astimezone()` reads a naive value as HOST-local, **America/Chicago**: 13:30 UTC
+becomes 13:30 CDT becomes 18:30 UTC. **+6h in winter.**
+
+What it touched: every fill timestamp the agent reads about itself
+(`own_record`, `transactions_read`), and any join between fill times and a
+correctly-timed store — part of why the time-window join withdrawn above was
+degenerate. Unaffected: execution, stops, risk management, and hold DURATIONS
+(both ends shift alike). ET-date bucketing survived for regular-hours fills but
+**not** for extended-hours ones: a fill after 19:00 ET, shifted +5h, crossed
+midnight ET and was filed under the next trading day.
+
+**The fix is two changes, and doing only one makes it worse.** Correcting the
+parse fixes new fills; the 245 stored rows would stay shifted, and any position
+opened before the fix and closed after it would compute a hold five hours off.
+Both shipped together:
+
+1. **The parse.** `ibkr_connection.gateway_timezone()` reads `TimeZone=` from
+   the gateway's own `jts.ini` — one source for the value, never copied into
+   settings; only its path is configurable (`ibkr_jts_ini`, defaulting to where
+   `gateway/install.sh` installs it). `new_ib()` is now the only place an `IB()`
+   is built and sets `TimezoneTWS` from it; the three sites that constructed
+   `IB()` directly all route through it, so a fourth cannot forget. A missing
+   file or key logs an error naming the consequence and does not guess a zone.
+2. **The stored rows.** `scripts/fix_ibkr_fill_timezone.py` inverts the shift
+   exactly — `stored → host-local wall time → read as the gateway's zone → UTC`
+   — which goes through the zones rather than a constant, so it is correct
+   across DST (verified: a January value loses 6h, a July value 5h). It repairs
+   every copy of a shifted fill time, and nothing from a correct clock:
+   `transactions.transaction_time` (245), `episodes.opened_at`/`closed_at`,
+   `decisions.opened_at`, `decision_evidence.observed_at` where
+   `source='fill'`, and `decisions.resolved_at` **only** where it equals its
+   episode's `closed_at` — that column is mixed-source, the rest being `now`.
+
+**A claim written earlier in this entry was wrong and is corrected here.** It
+said `transactions.synced_at` made the boundary between shifted and corrected
+rows recoverable. It does not: the upsert's `DO UPDATE` bumps `synced_at` on
+every re-sync, so it records when a row was last seen, not when it was first
+written. The boundary was made clean in TIME instead — the agent's broker MCP
+is the only writer of fills and `aitrader-memory.timer` rebuilds episodes from
+them, so both were stopped, the migration ran, and the agent restarted on the
+fixed code. That upsert also never rewrites `transaction_time`, which is why a
+re-sync neither repairs an old row nor re-breaks a migrated one.
+
+**Applied live 09:49:46 ET**: 538 memory.db values and 245 journal.db values,
+exactly 5.0h removed from each. Both databases backed up first through SQLite's
+online-backup API (a live WAL file cannot be copied as a plain file) to
+`~/.local/state/aitrader/backups/`. Each carries a `migrations` row, and a second
+run is refused per database — a repeat would shift everything another five
+hours.
+
+Verified, not asserted:
+- MU's fill reads **`2026-09-21 13:30:15+00:00` — 09:30:15 ET, the open, to the
+  second.** No stored fill time lies in the future.
+- **Durations did not move.** `edge_probe` on the pre- and post-migration copies
+  is identical (n=78, median hold 4.24h, realized −$1,967.13), and limited to the
+  published window both reproduce the 1.74.0 baseline exactly — n=77, 28.6%
+  win, −0.44%, 4.21h. The only change is `held +5d` +0.55% → +0.54%: one
+  extended-hours entry moved back onto its correct ET date.
+- `tests/ibkr_fill_timezone.py` reproduces ib_async's decoder path on the real
+  wire string with and without the zone, checks `gateway_timezone()` never
+  guesses, that no bare `IB()` remains, and the inverse in summer and winter.
+
+### Fixed, found while monitoring — `intentions_due` had overflowed every cycle for days
+
+Caught by watching the live agent after the timezone deploy: the step-1 call
+`intentions_due()` returned **363,018 characters** and was diverted by the
+harness to a file (*"exceeds maximum allowed tokens"*). Checking backwards,
+it has overflowed on **every call in every session back to at least 18 Sep** —
+so the loop's forward layer, filed with `intend()` every cycle, has been handing
+the agent an overflow notice where its intentions should have been.
+
+Not caused by anything in this release; exposed by it. The payload was
+entirely the `waiting` list: **132 intentions, none due, none ever fired**,
+oldest from 27 Jul, median text **2,345 chars**. `price_through` (91) and
+`session_open` (41) triggers are evaluated by nothing on the journal server —
+it has no quote feed — so they can never fire, never reach `max_fires`, and
+with `expires_at` unset never expire. They accumulate, and the call returned
+all of them in full.
+
+**Fixed at the payload, on the pattern this file already uses for
+`journal_read`** (`cap_entries` exists because twenty journal bodies once came
+to 97,861 characters and the call was refused outright):
+
+- `due` still comes back **whole** — it is what the call exists to deliver.
+- `waiting` becomes an index: newest first, each text cut to its opening (180
+  chars), capped at 40, with its level and trigger kind kept so it can still be
+  compared against price.
+- The cut is **never silent**: `waiting_total`, `waiting_omitted` and
+  `waiting_oldest` are always reported when anything is left out, and the note
+  points at `recall(symbol)`, which already returns any intention in full.
+
+`tests/intentions_due_bounded.py` runs the REAL tool against an online-backup
+copy of the live `memory.db`: **348,751 chars returned whole → 15,384 now**, all
+132 accounted for, 92 omitted and named. A synthetic handful of rows would have
+passed while the real payload overflowed, so the test refuses to run without
+the real database.
+
+**Still open, and it is the cause rather than the symptom:** `price_through` and
+`session_open` intentions are never evaluated, so they will keep accumulating —
+the index now bounds what the agent reads, not what the store holds.
+`session_open` is a pure clock fact the scheduler MCP could resolve;
+`price_through` needs a quote and belongs beside `thesis_check` on the broker
+server, which already evaluates price levels against a live feed.
+
+### Fixed — there is now ONE version
+
+Found while deploying this release: the dashboard's `/status` reported
+**`1.70.1`** on a process running 1.75.0 code. The package carried its version
+in two literals — `pyproject.toml` (what pip installs, what
+`importlib.metadata` reports) and `aitrader/__init__.py`'s `__version__` (what
+`/status` returns) — and the release process bumped only the first. They had
+drifted five releases apart, so every deploy since 1.71.0 announced a version
+that was not the one running.
+
+`aitrader/__init__.py` is now the only place the version exists.
+`pyproject.toml` declares `dynamic = ["version"]` and reads it with
+`[tool.setuptools.dynamic] version = { attr = "aitrader.__version__" }`, which
+setuptools resolves by parsing the file rather than importing the package — so
+`__version__` must stay a plain string literal, and a comment beside it says so.
+Verified by building: the wheel comes out as `aitrader-1.75.0` with
+`Version: 1.75.0` derived from `__init__.py`.
+
+`tests/version_consistency.py` fails if a second literal ever comes back, not
+merely if two literals disagree today — agreement between two copies is exactly
+the state that decays. Negative control run: re-adding `version = "9.9.9"` to
+`pyproject.toml` is caught by name.
+
+### Tests
+
+`tests/risk_arith.py` (62 checks) — shorts signed correctly, futures
+multipliers, wrong-side and zero-width stops raising, a target at the stop
+returning -1R and a target at the entry returning 0R rather than dividing by
+zero, `qty_for_risk` round-tripping against `risk_amount`, and
+`payoff_ratio(152.11, -95.55)` reproducing the account's published 1.59 : 1 and
+38.58% breakeven. Its `noise_profile` block asserts that a single wide bar in
+forty does **not** move the 90th percentile while five in forty does — the
+first draft of that test asserted the opposite and was wrong, not the code.
+
+`tests/trailing_stop.py` (30 checks) — offline order construction and, mostly,
+that a TRAIL reads back as its ratcheted trigger rather than its trail amount,
+that an unset percent reads blank rather than 1.8e308, that a plain stop and a
+limit order are untouched, and that a trailing stop still classifies as
+protection and as a stop-out downstream.
+
+Full suite re-run with no regressions: `shape_measures`, `report_fifo`,
+`own_record`, `thesis_eval`, `thesis_settle`, `constitution_contract`,
+`chart_render`, `universe_stats_store`.
+
+### Still open
+
+- **The inside-the-noise check covers entries, not trails.** It fires on
+  `position_size`, so on new entries only. Trailing an existing stop goes
+  through `modify_order`, which carries no such check — and tightening trails is
+  exactly where the strongest evidence sits (`movers_tp`, n=400: every
+  tightening costs return and win rate). Seen live the same day: IBIT's stop
+  trailed 47.50 → 47.90 at **0.54 daily ATR**, measured by the agent against
+  15-minute noise on a multi-day hold. Defensible in that instance — its own
+  take-profit sat $0.15 above price, so the trail capped nothing — but the gap is
+  real. The fix is the held-back 4(a) REVIEW change: a TRAIL verdict names the
+  new stop's distance against the daily range of the timeframe the position is
+  held on.
+- **A DAY bracket parent that expires unfilled leaves its GTC children
+  listed.** Seen at the 2026-09-21 close: the IBIT 48.40 and META 691 entries
+  (tif `day`) expired unfilled, and their stop/take-profit legs (1050/1051,
+  1043/1044) — forced to GTC by `place_bracket_order`, pre-existing behaviour —
+  were still in the order list. The agent caught and cancelled all four. Not
+  yet known whether IBKR would ever activate a child whose parent never filled,
+  or whether they were inert but visible. Settle it on the paper gateway before
+  relying on the venue to clean them up; until then it is the agent's
+  housekeeping, which it did.
+- **Why 72 of 106 placed stops never filled.** Cancelled, replaced by a trail,
+  or superseded by a discretionary exit? That is answerable from `cycle_events`
+  via `client_tag` and it bears directly on the 41 discretionary losses.
+- **Re-run `tests/exit_probe.py` against `/data/trader/bars.duckdb`** (56 GB,
+  ~12,500 symbols, daily 2014→2026) instead of a 35-symbol ten-week cache, and
+  replace its unpaired placebo with `/src/research/movers_tp/significance.py`'s
+  **paired bootstrap** — every policy on the same entries, 20,000 resamples,
+  which is the test this comparison actually needs. Bound anything derived from
+  that store by its two documented defects: a survivorship-biased stock universe
+  (~491 names with 2015 history, only 5 ever delisted — vanilla 12-2 momentum
+  posts a fake Sharpe 1.34) and `adjustment=all` price-level look-ahead that
+  corrupts microcap price/liquidity filters.
+- **Do not rebuild a walk-forward harness.** `/src/research/walkforward/walk.py`
+  (21 non-overlapping 6-month windows, 2015→2025) and `/src/research/edge_test/`
+  (pluggable `exits.py`, already containing `be_arm_trail(3.0, 2.0, 2.0)` and
+  `fixed_hold(n)`, strict no-lookahead, T+1 open fills) both exist and have
+  saved results.
+- Whether the `RISK:` cell actually binds. Every forced artifact in this file
+  has a compliance rate and several have measured near zero
+  (`.ccmemory/substeps-do-not-bind-atrader-validator-escape`). This one is a
+  sub-clause of an established cell, which is the weakest placement there is —
+  check the next 20 TAKEN cells before believing it landed.
+- **Nothing here creates edge**, and the probe is explicit about it. At a 26%
+  hit rate the arithmetic can carry this toward flat; it cannot manufacture a
+  return the entries do not contain.
+
+## [1.74.0] — 2026-09-20 — the holding period was emitted, not chosen; and a probe that can tell edge from luck
+
+### Why
+Five months, 179 releases, and an equity curve that is a straight line down:
+$50,840 on 2026-04-27 to $44,424 on 2026-09-20, **-12.6%**, while SPY rose
+5.7%. Nobody could say whether any release had helped, because nothing
+measured outcome.
+
+Measured this session against the live ledger and real daily bars — 77 priced
+stock/ETF round trips, 2026-07-06 to 09-18:
+
+| | expectancy per round trip |
+|---|---|
+| actual behaviour (median hold **4.2h**) | **-0.44%** |
+| the same entries held 3 sessions | +0.15% |
+| the same entries held 5 sessions | +0.55% |
+| **RANDOM entry dates, same names, same sides, same window, 5 sessions** | **+1.28%** (null median) |
+
+Two findings, and the second is the uncomfortable one.
+
+**The exits cost about two points per round trip.** Of 55 losing trips, **14
+exited on a stop and 41 on the agent's own discretionary verdict** — the
+discretionary ones for -$4,335 against the stops' -$2,192.
+
+**The entries pick nothing.** Against 400 resampled null portfolios the agent's
+own entry dates land at the **8th percentile** at +1d, 21st at +3d, 22nd at
++5d and 27th at +10d. Picking a date at random in the same names over the same
+weeks does better. The survey, the ranking, the GATE table and the pattern
+vocabulary are not, on this evidence, selecting anything.
+
+Nothing in the constitution ever set a maximum holding period. The 4.2-hour
+median was **emitted** by two rules that had nothing to do with each other:
+4(c) required every new entry's structure price — and therefore its stop — to
+be read off the name's **5/15-minute bars**, and 4(a) judged CONFIRMS/FALSIFIES
+against whatever this cycle's bars looked like, at a 1-2h wake cadence. A
+five-minute swing low sits inside ordinary noise on every name in this book, so
+a multi-day thesis was being entered with an intraday invalidation under it and
+re-tried six to fifteen times a day.
+
+Owner directive: *"I don't care how long you hold anything. If you've got a
+rule that ... is stopping you from noting a pattern, remove it."*
+
+### Changed — `prompts/constitution.md` (39,981 -> 39,991 chars)
+Backup: `constitution.md.backup-20260920-preholding`.
+
+**4(c)** no longer names a timeframe. The entry's bars and its `op=pivots` read
+come off *the timeframe the thesis is about* — daily for a multi-day shape,
+5/15-minute for an intraday one — and the action cell now names which timeframe
+it read. 4(b) already said "the timeframe you would trade"; 4(c) was the
+inconsistent one.
+
+**4(a)** scopes falsification: the level you NAMED at entry breaking, read on
+the timeframe you said you were trading. Everything else in that bullet stands
+verbatim.
+
+**Not touched: step 7's wake cadence.** Waking often is free. What was
+expensive was pinning the invalidation to a chart 100x faster than the thesis.
+
+Three pure-restatement passages were condensed to pay for the additions: the
+`## What you have` pointers to `transactions_read` / memory / broker / native
+(all four rules stated earlier in the file — `:16`, `:48`, `:158`, `:159`,
+Tool Call Mechanics), the `Placing an Order` preamble, and the parenthetical
+about a resting stop reading `status: new`, which appears verbatim at `:103`.
+All 23 `NOT DONE` fuses, all 7 forced tables and every tool signature survive.
+
+### Review caught four defects in the first draft, all real
+The draft went further and was wrong to. It deleted *"A momentum/strength
+thesis ... printing lower lows is FALSIFIED — CONFIRM may not be written next
+to it"* and replaced it with the opposite claim ("being red inside your own
+stated range is what a thesis costs, not evidence against it"); it asserted
+that an intact invalidation plus an unreached objective **is** CONFIRMS·HOLD,
+which forces a verdict three lines under the rule that every verdict is legal
+in every state; it shipped a backticked fill-in-the-blank,
+`HOLD — invalidation intact at <price>`, which is exactly the artifact a weak
+model templates off and which would have discharged the verdict-and-reason fuse
+forever; and it dropped the "THIS cycle's bars" freshness requirement from both
+4(a) and 4(c) — which matters *more* on daily bars, since a daily bar does not
+visibly change between cycles.
+
+Together those reopened the hole 1.42.0 was written to close: a dead-but-
+unbroken thesis whose only exit is the broker stop. Every one of them is
+reverted, and `tests/constitution_contract.py` now asserts each guard by name
+so it cannot be deleted quietly a second time.
+
+The correction that mattered most was to the reasoning, not the text: **the 41
+discretionary exits were bad decisions, not too-frequent ones.** The cure is a
+better-anchored verdict, not a cheaper one. Scoping falsification to the
+declared level on the declared timeframe does that; making HOLD free does not.
+
+### Added — `tests/edge_probe.py`
+The instrument this project has never had. Against the real fill ledger and
+real bars it reports: round trips with median hold and expectancy; the same
+entries held 1/3/5/10 sessions; excess return vs SPY and QQQ; stop-versus-
+discretionary exit attribution; and **the placebo** — N resampled portfolios of
+random entry dates in the same names, same sides, same window, with the actual
+result's percentile inside that null distribution.
+
+The placebo is the part that matters. An entry rule that cannot beat a random
+date in the same name over the same weeks has no edge however good the story
+is, and index-adjustment alone will not show that: excess-vs-SPY stays positive
+here while the placebo eats the entire effect, because the *names* drifted (PBF
++4.50%, MPC +4.38%, VLO +4.01% average 5-session forward return) and SPY did
++0.16%. A concentrated long book in a rising tape produces a number that looks
+like skill under every test except this one.
+
+Exit attribution reads the order tag's `sl_` shape, never `reason` — that field
+holds either a factual label or the agent's free prose, and a substring test
+for "stop" matches *"EXIT on falsified mechanism, NOT on the stop"*, reporting
+200 of 244 fills as stop-outs where the structural tag finds 32.
+
+Run it before and after any change claiming to improve selection or timing, and
+believe the percentile rather than the narrative.
+
+### Still open
+- **The review protocol was not fully satisfied.** A constitution edit requires
+  review by a model above the editor; no `ask_fable` / `ask_gpt` server was
+  reachable from this session, so the review above is a peer review. Run the
+  higher-order review before `make const` puts this in front of the agent.
+- 4(a)'s green-position bullet still requires a named-fact argument to hold an
+  extended winner. 21 of the 103 exits in this window were `trim_*`, and
+  average realized win was $144 against a mean favourable excursion of +4.63%,
+  so it is the next candidate — but it was left alone deliberately: one change
+  at a time, or neither result means anything.
+- The TAKEN cell's "TWO things" enumeration is not exhaustive — 4(c) also fuses
+  the notional annotations separately at `:66`. Pre-existing, worth renumbering.
+- Nothing here creates edge. It stops a measured loss. Whether any component of
+  this system can beat the placebo is now, for the first time, a question that
+  can be asked.
+
+## [1.73.0] — 2026-09-20 — the only instrument that measured outcome was wrong six ways
+
+### Why
+`aitrader-report --period weekly` printed a realized P&L of **-$962,469.75** and
+a profit factor of **0.00** for 09/07-09/13, a week in which the account moved
+**-$630.10**. Those two numbers cannot both describe the same $45k account. The
+report has been emailing that arithmetic since 1.33.0, and nothing ever checked
+it: `compute_activity` is the most-reused calculation in the repo and had no
+test at all.
+
+It matters more than a cosmetic bug. This report is the only thing in the
+system that computes a win rate, and the equity curve has fallen for five
+months across 179 releases with no way to tell whether any of them helped.
+August was reported as a **profitable** month — +$498.17 realized, 61.1% win
+rate, profit factor 1.67. It was actually **-$184.51**, 47.8%, and 0.88.
+
+Six defects stacked in one function — the last two surfaced only while
+verifying the fix for the first four:
+
+1. **Forex P&L was summed in the quote currency as if it were dollars.** The
+   dominant cause. `(price - entry) * qty` on a JPY-quoted leg is yen; 100,000
+   units of a one-yen move booked as "$100,000". There is no FX rate anywhere
+   in this report and inventing one would be worse than omitting the leg.
+2. **P&L was multiplied by the whole fill quantity instead of the quantity
+   actually covered.** `covered` was computed two lines above and used only to
+   guard the average entry. Any sell only partly covered by the FIFO queue —
+   routine at a ledger-window boundary, and universal for shorts — inflated
+   without bound.
+3. **No futures multiplier.** 2 MGC at 2600 is $52,000 of gold; the code read
+   $5,200. `aitrader/futures.py` has had `get_multiplier()` and a full spec
+   table the whole time and the report never imported it. This one errs small,
+   which is why it hid behind the other three.
+4. **Shorts were structurally mishandled.** The queue held buys only, so a
+   sell-to-open produced `entry=None` and was dropped from the closed-trade
+   set entirely, while the later buy-to-cover was pushed on as a fresh long
+   lot — meaning the next unrelated sell in that name matched against a cover
+   price. Every short round trip was missing from the win rate, and the long
+   round trips after one were wrong.
+5. **The day window was compared as ISO STRINGS, and the formats differ.**
+   `transactions.transaction_time` is stored space-separated
+   (`2026-09-18 22:30:52+00:00`); `et_day_bounds` emits the `T` form. A space
+   sorts before `T`, so every fill compared as earlier than its own day's
+   04:00 boundary. The daily report for 2026-09-18 printed "No activity today"
+   over four fills sitting in the ledger, and the periodic windows silently
+   admitted only the rows whose date PARTS happened to differ. Found by
+   running the fixed report against a day known to have fills — which is the
+   only reason it was found at all.
+6. **Notional had the same currency defect as P&L.** `qty * price` on a
+   JPY-quoted leg is yen, and the daily "Deployed" line summed it as dollars:
+   one 55,000-unit USD/JPY buy rendered as **$8,596,522.96** of capital
+   deployed on a $44,000 account.
+
+### Changed — `bin/aitrader-report` 1.1.1 → 1.2.0
+`compute_activity` now walks both directions: a buy covers an open short before
+it opens a long, a sell closes an open long before it opens a short, and P&L
+lands on whichever leg closed something. Realized P&L is
+`(exit - entry) * covered * multiplier`, signed for direction. Lots carry their
+fill time, so holding period falls out of the same walk.
+
+Window membership is decided on parsed INSTANTS, never on the ISO strings, so
+a separator difference between two stores can no longer silently empty a
+report. Notional is dollars on exactly the same terms P&L is: a leg with no USD
+basis contributes to neither, and says so in place of a number.
+
+`ledger_asset_type()` classifies each row: the `asset_type` column when the sync
+populated it (every historical row has it empty), else the symbol — a futures
+root is one `aitrader.futures.SPECS` knows, and a bare currency code is one of
+the residual-sweep legs `flatten_currency` writes. Neither is something
+`classify_symbol` can recognise on its own, since both look like ordinary
+tickers.
+
+`pnl_basis()` returns the multiplier and, where the arithmetic does not yield
+dollars, the reason. Only an `XXX/USD` pair converts by arithmetic alone; a
+JPY-quoted leg and a bare-currency conversion both come back with no P&L and a
+note, and the period summary counts them under "Closes with no USD basis" so an
+omission is visible rather than silent. A closing leg with no covering lot still
+reports the fill and still invents no cost basis.
+
+`aggregate_period` draws closed trades from **both** fill lists rather than
+sells only, and gains average win, average loss, median holding period, and the
+win rate this period's own payoff ratio would need to break even. That last one
+is the number whose absence let a 33.3% win rate against a 38.6% break-even
+read as an ordinary week. The daily report's realized total and its activity
+timeline likewise now recognise a buy-to-cover as a realizing fill.
+
+### Added — `tests/report_fifo.py`
+35 checks, each hand-computed in its own docstring: long and short round trips
+in both directions, a cover that must not become a long lot, partial-lot
+coverage, FIFO ordering across lots, the MGC multiplier, USD-quoted versus
+JPY-quoted versus bare-currency forex, an orphan close, and a whole-report
+assertion that realized P&L stays within an order of magnitude of the equity
+move — which is precisely what -$962,469.75 against -$630.10 violated.
+
+### Verified
+Against the live `itrader` ledger, read-only. Weekly 09/07-09/13 now reports
+realized **-$311.90** against a -$630.10 equity change (the remainder being
+market move on held positions), 24 closed trades, 33.3% win rate against a
+38.6% break-even, median hold 16.9h, 6 closes with no USD basis. August:
+**-$184.51**, 47.8%, profit factor 0.88, median hold 1.5h. The 09-18 daily
+report now lists its four fills instead of "No activity today".
+
+August had been reported as a PROFITABLE month — +$498.17 realized, 61.1% win
+rate, profit factor 1.67. It was none of those things.
+
 ## [1.72.0] — 2026-09-10 — the probe could not measure a reasoning model
 
 ### Why
@@ -3222,7 +6806,7 @@ Owner feedback on a live daily report email flagged two problems in the same
 table. First, buy/sell rows carried the agent's full journal-style rationale
 verbatim — multi-sentence theses with sizing math and risk framing meant for
 the notebook, not a scannable ledger ("remove reason for buy - or make it 1
-liner ... this is stupid"). Second, a single logical order that filled in
+liner ... this is wrong"). Second, a single logical order that filled in
 pieces (4 AAVE/USD buy fills at 01:10, a stop that filled as 2 AAVE/USD sells
 at 13:05) rendered as that many separate rows, each repeating the identical
 reason text ("if its the same symbol at the same time for the same reason
@@ -5935,7 +9519,7 @@ The live agent, prodded by the account owner, hardened its OWN run-dir `CLAUDE.m
 `deploy-aggressively-default` feedback memory — but the run-dir copy is a deployment artifact that
 the next `./install.sh`/copy overwrites, so its self-hardening was ephemeral. The owner wants the
 directive durable: in the **source** constitution so every node and every repo clone gets it by
-default ("that motherfucker is a huge goddamn pussy" — the agent kept rationalizing 36% idle cash +
+default (the owner: far too timid — the agent kept rationalizing 36% idle cash +
 untouched margin into a confirmed risk-on rally).
 
 ### Changed — `prompts/constitution.md` (constitution-only; deploy = copy to run dir + restart)

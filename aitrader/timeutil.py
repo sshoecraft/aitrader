@@ -30,6 +30,13 @@ def to_et(dt):
     return dt.astimezone(ET)
 
 
+def et_day_start_iso():
+    """ET midnight of the current ET day, as a UTC ISO-8601 string: where
+    "today" begins for a day's P&L. The market day is an ET day; a UTC
+    midnight would put a late-evening ET snapshot in the next day."""
+    return to_et(utcnow()).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC).isoformat()
+
+
 def et_display(dt):
     """Human ET string, e.g. '2026-06-15 09:30:00 EDT'. The NYSE session clock."""
     return to_et(dt).strftime("%Y-%m-%d %H:%M:%S %Z")

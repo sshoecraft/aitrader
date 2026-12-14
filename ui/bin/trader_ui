@@ -14,6 +14,7 @@ service file flags below — no rebuild needed to point the UI at a different AP
 import argparse
 import functools
 import http.server
+import json
 import os
 import sys
 
@@ -33,10 +34,11 @@ class SPAHandler(http.server.SimpleHTTPRequestHandler):
     """
 
     def __init__(self, *args, directory=None, api_port=None, api_host=None,
-                 api_base=None, **kwargs):
+                 api_base=None, title=None, **kwargs):
         self.api_port = api_port
         self.api_host = api_host
         self.api_base = api_base
+        self.title = title
         super().__init__(*args, directory=directory or UI_DIR, **kwargs)
 
     def send_config(self):
@@ -50,6 +52,11 @@ class SPAHandler(http.server.SimpleHTTPRequestHandler):
             lines.append(f'window.__API_PORT__ = "{self.api_port}";')
         if self.api_host:
             lines.append(f'window.__API_HOST__ = "{self.api_host}";')
+        # The dashboard's name. Set on the document here as well, so the tab
+        # carries it before the bundle has loaded.
+        if self.title:
+            lines.append(f"window.uiTitle = {json.dumps(self.title)};")
+            lines.append("document.title = window.uiTitle;")
         body = ("\n".join(lines) + "\n").encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/javascript")
@@ -87,6 +94,8 @@ def main():
                         help="Explicit API base the SPA should call (full URL or a "
                              "same-origin path like /aitrader-api for portd routing). "
                              "Overrides --api-port/--api-host.")
+    parser.add_argument("--title", default=None,
+                        help="The dashboard's name in the browser tab (default: AITrader)")
     args = parser.parse_args()
 
     if not os.path.isdir(UI_DIR):
@@ -96,7 +105,7 @@ def main():
 
     handler = functools.partial(
         SPAHandler, directory=UI_DIR, api_port=args.api_port, api_host=args.api_host,
-        api_base=args.api_base,
+        api_base=args.api_base, title=args.title,
     )
     server = http.server.HTTPServer((args.host, args.port), handler)
     api_desc = (f"api {args.api_base}" if args.api_base

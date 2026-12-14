@@ -19,7 +19,7 @@ however models actually call them, since even a fixed parser will drift again.
 
 ## Model/architecture choice (2026-06-23)
 
-[[local-model-gemma31b-dense-validated]]: Qwen3.6-35B-A3B (35B total, only 3B active/token,
+`local-model-gemma31b-dense-validated`: Qwen3.6-35B-A3B (35B total, only 3B active/token,
 MoE) aced single-turn benchmarks (96% finance MMLU) but failed the live agentic loop —
 clung to a losing BTC position across cycles, refused to use ~$34K buying power, reactive
 only when badgered. Swapped to gemma-4-31B-it-INT8 (DENSE, full 31B active) on the identical
@@ -30,7 +30,7 @@ config that made this work: INT8 quant required to fit the full 262144 ctx (full
 only ~155k, too small for Claude Code); `--tool-call-parser gemma4 --reasoning-parser
 gemma4` (both correct for this family; hermes/pythonic are wrong).
 
-This finding was later partially reopened: [[atrader-model-regressed-to-4b-active-moe]]
+This finding was later partially reopened: `atrader-model-regressed-to-4b-active-moe`
 (2026-07-24) found that gemma-4-26B-A4B-it (a DIFFERENT, 4B-active MoE build, not the
 Qwen3.6-35B-A3B originally tested) wedged in degenerate loops — but root cause there was
 Google's card sampling defaults (temperature 1.0, no `repetition_penalty`), not the
@@ -55,7 +55,7 @@ launch fails with a GPU-memory-utilization error that looks like a config proble
 `pkill -f 'VLLM::Worker_TP'` before relaunching. `--gpu-memory-utilization 0.97` leaves only
 ~0.7 GiB slack on a 23.56 GiB card — brittle, don't push higher.
 
-[[local-claude-opus-pin-tool-call-visibility]] (2026-07-11): serving via `ANTHROPIC_MODEL=<raw
+`local-claude-opus-pin-tool-call-visibility` (2026-07-11): serving via `ANTHROPIC_MODEL=<raw
 vllm model id>` left the Claude Code TUI showing only one collapsed
 "Thought for Nm, called X Y times" line per turn with no visible final answer — because
 Claude Code enables thinking/interleaved-tool-call rendering by pattern-matching the model
@@ -73,12 +73,12 @@ string. As of that note, only `extras/local_claude` (repo source) had the fix �
 
 All of the following are the SAME underlying class: gemma4's native tool-call wire format
 uses the 5-char delimiter `<|"|>` around string values, not JSON double-quotes
-([[gemma4-native-format-quoted-docstring-examples]]) — `vllm/tool_parsers/
+(`gemma4-native-format-quoted-docstring-examples`) — `vllm/tool_parsers/
 gemma4_tool_parser.py` (and `vllm/parser/gemma4.py` for the native/"engine" variant) has to
 parse whichever convention the model actually emitted, and repeatedly got it wrong in
 different ways:
 
-- **Quote/comma truncation (fixed 2026-06-23, [[vllm-gemma4-quotefix-patch]]).** A model
+- **Quote/comma truncation (fixed 2026-06-23, `vllm-gemma4-quotefix-patch`).** A model
   value wrapped in ordinary `"..."` quotes (rather than the recognized `<|"|>` delimiter)
   fell through to the BARE-value parse branch, which reads only up to the first comma —
   so `body:"End of day. Holding GIS, MRK, PM..."` truncated at `GIS` and the rest became
@@ -91,7 +91,7 @@ different ways:
   (`patch -p0 < /home/steve/models/gemma4-quotefix.patch` from `site-packages/vllm/`,
   needs a vLLM restart to load — running processes don't pick up a patched file).
 
-- **`kind`-field corruption, live incident (2026-06-29, [[journal-malformed-toolcall-kind-corruption]]).**
+- **`kind`-field corruption, live incident (2026-06-29, `journal-malformed-toolcall-kind-corruption`).**
   Downstream symptom of the same parser bug, caught via the dashboard: journal entry 92's
   `kind` field held 31KB of literal `}` characters (a runaway-brace flood that should have
   gone into `symbol`/`body`), breaking the UI badge and bloating `journal_read` to 66KB;
@@ -103,7 +103,7 @@ different ways:
   length(kind) FROM journal` — sane kinds are short tags (entry/note/reconcile/thesis/
   trade_plan); a huge or garbled `kind` means the parser regressed again.
 
-- **Trailing backtick on the LAST string arg (2026-07-04, [[vllm-gemma-trailing-backtick-lastarg]]).**
+- **Trailing backtick on the LAST string arg (2026-07-04, `vllm-gemma-trailing-backtick-lastarg`).**
   The parser appends a stray backtick to whichever argument the model emits LAST
   (positional to arg order, not to the function signature) — e.g. `get_snapshots(...,
   BNB/USD\`)`, which Alpaca's symbol validator rejects, wedging the agent in an
@@ -118,7 +118,7 @@ different ways:
   asset_type args are covered — journal body/tags, order intent, and client_tag remain
   exposed to the same corruption on their last argument if it recurs.
 
-- **UUID character-dropping on long order ids (2026-07-10, [[order-id-mangling-prefix-resolver]]).**
+- **UUID character-dropping on long order ids (2026-07-10, `order-id-mangling-prefix-resolver`).**
   Overnight the model tried to raise its own AMD stop and passed a broker order id with
   ONE hex character dropped from an 11-char group; `modify_order`/`cancel_order` both
   rejected it, the corrupted id then sat in the journal tail and was reused verbatim every
@@ -132,7 +132,7 @@ different ways:
   untouched so the broker reports the real error.
 
 - **Blended-quoting-convention corruption from docstring examples (1.49.2, 2026-07-13,
-  [[gemma4-native-format-quoted-docstring-examples]]).** `rank_instruments` calls arrived
+  `gemma4-native-format-quoted-docstring-examples`).** `rank_instruments` calls arrived
   garbled in two different shapes on the same day (one merged two args behind a stray
   `**,` boundary; the other swallowed an entire call into one ordinary-quoted string) —
   correctly rejected by AssetType validation both times, never executed wrong. Root cause
@@ -153,7 +153,7 @@ different ways:
 
 ## Model reasoning failures distinct from parser corruption
 
-- **Crypto floor self-blinding (2026-07-10, [[gemma-crypto-floor-self-blinding]]).** Not a
+- **Crypto floor self-blinding (2026-07-10, `gemma-crypto-floor-self-blinding`).** Not a
   parser bug — the model itself ratcheted `rank_instruments(crypto, ...)` filter floors
   from a working `min_price=0.1, min_volume=100000` to a copy of the SAME cycle's stock
   filter (`min_price=1, min_volume=1000000`), scaled price 10→1 but volume copied verbatim.
@@ -172,7 +172,7 @@ different ways:
 
 ## MCP tool-boundary tolerance (infra-side lessons, not parser bugs)
 
-- **[[mcp-tools-tolerate-comma-strings]] (2026-06-23, itrader/opus — the SAME infra fix
+- **`mcp-tools-tolerate-comma-strings` (2026-06-23, itrader/opus — the SAME infra fix
   matters for gemma too).** `get_snapshots` was typed `symbols: list`, hard-rejecting a
   comma-separated string like `"ES,NQ,GC,CL"` (pydantic doesn't coerce string→list); the
   agent's bad recovery was to skip the entire futures asset class rather than resend clean.
@@ -180,10 +180,10 @@ different ways:
   (one chokepoint, not duplicated per broker) — doctrine: both weak and strong models pass
   comma-strings, so the tool layer must tolerate the input shape models actually produce,
   the same principle later applied to symbol-cleaning in
-  [[vllm-gemma-trailing-backtick-lastarg]] and to id-cleaning in
-  [[order-id-mangling-prefix-resolver]].
+  `vllm-gemma-trailing-backtick-lastarg` and to id-cleaning in
+  `order-id-mangling-prefix-resolver`.
 
-- **[[mcp-list-results-render-per-element]] (2026-07-10).** Separately from any parser bug,
+- **`mcp-list-results-render-per-element` (2026-07-10).** Separately from any parser bug,
   the MCP SDK itself (fastmcp `_convert_to_content`) renders a Python list return as ONE
   content block PER ELEMENT — a single-position `get_positions` list therefore arrived as a
   bare object with no array brackets, and the model correctly could not tell "one row" from
@@ -195,13 +195,13 @@ different ways:
 ## Cross-cutting doctrine
 
 Fix corruption at the layer that produces it — parser bugs get parser patches
-([[vllm-gemma4-quotefix-patch]]), not MCP-side sanitization
-([[journal-malformed-toolcall-kind-corruption]] explicitly reverted a sanitize-on-write
+(`vllm-gemma4-quotefix-patch`), not MCP-side sanitization
+(`journal-malformed-toolcall-kind-corruption` explicitly reverted a sanitize-on-write
 attempt once the real fix landed). But independently, make every MCP tool boundary tolerant
 of the argument shapes models actually emit — comma-strings, stray quote/backtick
 punctuation, corrupted ids — because even a fixed parser drifts again with the next model
 swap or vLLM upgrade, and because this tolerance also helps well-behaved models
-([[mcp-tools-tolerate-comma-strings]]). When a call is rejected outright (bad AssetType,
+(`mcp-tools-tolerate-comma-strings`). When a call is rejected outright (bad AssetType,
 bad UUID, schema mismatch), that is the SAFE failure mode — the dangerous case is
 corruption that still parses into something plausible and executes wrong; several fixes
 above (docstring rewrite, exclusion tallies) deliberately chose to keep failing loudly

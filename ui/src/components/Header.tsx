@@ -16,8 +16,6 @@ interface HeaderProps {
   accountType: string | null;
   onSettingsOpen: () => void;
   onLogOpen: () => void;
-  onAnalyzeOpen: () => void;
-  onTriggerBuyCycle: () => void;
   heroPanels?: ReactNode;
 }
 
@@ -65,10 +63,12 @@ function formatUpdateAge(d: Date | null): string {
   return `updated ${h}h ago`;
 }
 
-type ChartPeriod = '1D' | '1W' | '2W' | '1M' | '3M' | '6M' | '1Y';
+type ChartPeriod = '1D' | '2D' | '1W' | '2W' | '1M' | '3M' | '6M' | '1Y';
 
+// 1D and 2D start at ET midnight (today, yesterday); the rest are rolling windows.
 const PERIOD_CONFIG: Record<ChartPeriod, { apiPeriod: string; timeframe: string }> = {
   '1D': { apiPeriod: '1D',  timeframe: '5Min' },
+  '2D': { apiPeriod: '2D',  timeframe: '5Min' },
   '1W': { apiPeriod: '1W',  timeframe: '3H'   },
   '2W': { apiPeriod: '2W',  timeframe: '6H'   },
   '1M': { apiPeriod: '1M',  timeframe: '1D'   },
@@ -266,7 +266,7 @@ function Icon({ name }: { name: string }) {
 export default function Header({
   account, health, dayPL, version, lastUpdated,
   onRefresh, refreshing, availableTypes,
-  onSettingsOpen, onLogOpen, onAnalyzeOpen, onTriggerBuyCycle,
+  onSettingsOpen, onLogOpen,
   heroPanels,
 }: HeaderProps) {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -456,8 +456,8 @@ export default function Header({
         </div>
         <div className="market-flags">
           {(Object.keys(TYPE_LABELS) as Array<keyof AvailableTypes>).map(k => (
-            <span key={k} className={`market-flag ${availableTypes[k] ? 'open' : 'closed'}`}>
-              {TYPE_LABELS[k]} {availableTypes[k] ? 'Open' : 'Closed'}
+            <span key={k} className={`market-flag ${availableTypes[k] === null ? 'unknown' : availableTypes[k] ? 'open' : 'closed'}`}>
+              {TYPE_LABELS[k]} {availableTypes[k] === null ? 'Unknown' : availableTypes[k] ? 'Open' : 'Closed'}
             </span>
           ))}
         </div>
@@ -470,13 +470,7 @@ export default function Header({
           >
             <Icon name="refresh" /> Refresh
           </button>
-          <button className="tool-btn" onClick={onAnalyzeOpen} title="Analyze">
-            <Icon name="analyze" /> Analyze
-          </button>
-          <button className="tool-btn" onClick={onTriggerBuyCycle} title="Trigger buy cycle">
-            <Icon name="play" /> Buy Cycle
-          </button>
-          <button className="tool-btn" onClick={onLogOpen} title="Engine log">
+          <button className="tool-btn" onClick={onLogOpen} title="Broker log">
             <Icon name="log" />
           </button>
           <button className="tool-btn" onClick={onSettingsOpen} title="Settings">
@@ -579,7 +573,7 @@ export default function Header({
             })()}
           </div>
           <div className="chart-periods">
-            {(['1D', '1W', '2W', '1M', '3M', '6M', '1Y'] as ChartPeriod[]).map(p => (
+            {(['1D', '2D', '1W', '2W', '1M', '3M', '6M', '1Y'] as ChartPeriod[]).map(p => (
               <button
                 key={p}
                 className={`chart-period-btn ${chartPeriod === p ? 'active' : ''}`}

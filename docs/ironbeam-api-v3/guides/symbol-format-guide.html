@@ -1,0 +1,1099 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Symbol Format Guide - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Symbol Format Guide</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Symbol Format Guide</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Symbol Format Guide
+
+## What this guide covers
+
+How to read and write the symbols the Ironbeam API expects: futures,
+options, calendar spreads, and option spreads. By the end you'll be
+able to look at a string like `XCME:+1:ES.H26.C6700-1:ES.H26.C7000`
+and know exactly what instrument it refers to, and you'll know which
+endpoints to use to discover symbols at runtime instead of hardcoding
+them.
+
+---
+
+## 1. Anatomy of an Ironbeam symbol
+
+An outright futures symbol has up to three parts:
+
+~~~
+EXCHANGE : ROOT . MONTHCODE YEAR
+   |        |        |       |
+   |        |        |       +-- two-digit year, e.g. 25 = 2025
+   |        |        +---------- single-letter futures month code
+   |        +-------------------- product root, e.g. ES, NQ, GC, CL
+   +----------------------------- exchange code, e.g. XCME, XCEC, XNYM
+~~~
+
+Options append a fourth segment, `.{C|P}{STRIKE}` ([§2](#2-options));
+spreads compose several contracts into one symbol ([§3](#3-calendar-futures-spreads)–[§4](#4-option-spreads-verticals-butterflies-condors-etc)).
+
+Examples:
+
+| Symbol         | Meaning                                             |
+|----------------|-----------------------------------------------------|
+| `ES.Z25`       | E-mini S&P 500 December 2025 (exchange omitted)     |
+| `XCME:ES.Z25`  | Same contract, exchange-qualified                   |
+| `XCME:NQ.H26`  | E-mini Nasdaq-100 March 2026                        |
+| `XCEC:GC.Q25`  | COMEX Gold August 2025                              |
+| `XCME:MES.M25` | Micro E-mini S&P 500 June 2025                      |
+
+The `EXCHANGE:` prefix is optional. Bare symbols like `ES.Z25` are the
+common case and the platform resolves them automatically. The prefix
+is the instrument's own exchange, the part before the colon in its
+`exchSym`. Exchange codes are usually ISO 10383 MIC codes (`XCME`,
+`XCBT`, `XCEC`, `XNYM`), but never assume the format: take it from the
+instrument's `exchSym`. `CME` and `ICE` are market-data sources, not
+exchange codes, and are not accepted as a prefix. Most users will
+never need to type one. Cross-listings of the same root on multiple exchanges are rare.
+When one does happen, endpoints that must resolve a bare symbol to
+exactly one instrument (order placement, quotes, `/search/options`)
+return `409 Conflict` and you can resubmit the same call with the
+exchange prefix added; discovery endpoints like
+`/reference/securityDefinitions` instead return every matching
+exchange's record, and leave out an entry that names no instrument
+rather than refusing it. Two more treat a symbol differently:
+
+* `POST /order/flatten` matches what you hold rather than looking the
+  symbol up: a bare symbol covers the instrument on any exchange (never
+  a `409`), and an entry that names nothing you hold covers nothing. A
+  market-data source or exchange nickname as the prefix (`CME:`,
+  `NYMEX:`) is still refused (`400 Unknown symbol`), and a spread is
+  refused too (`400`).
+* `GET /market/indicator` and the `indicator` stream check the symbol
+  when the indicator is fed the symbol's bars or looks up its
+  expiration (`DaysToExpiration`): one that names no instrument is
+  `400 Unknown symbol`, a symbol-only value listed on more than one
+  exchange is `409`, and `503` with `Retry-After` means definitions
+  cannot be looked up right now (on the stream these arrive as error
+  frames). Otherwise, and in a raw `formula`, the symbol is passed to
+  the engine as written. See the [Indicators API](indicators-api.md).
+
+The month part is a single-letter code — one of 12, covering all
+calendar months (`F`–`Z`, skipping a few letters); the full table is in
+[§1.1](#11-month-codes) below.
+
+### 1.1 Month codes
+
+Futures use single-letter month codes inherited from CME Group
+conventions:
+
+| Code | Month     | Code | Month     |
+|------|-----------|------|-----------|
+| F    | January   | N    | July      |
+| G    | February  | Q    | August    |
+| H    | March     | U    | September |
+| J    | April     | V    | October   |
+| K    | May       | X    | November  |
+| M    | June      | Z    | December  |
+
+Mnemonics that have stood the test of time: H, M, U, Z mark the
+quarterly cycle (Mar / Jun / Sep / Dec) for stock-index futures.
+Most equity index futures only list quarterly months. Energy and
+metals list monthlies and use the full code set.
+
+### 1.2 Year encoding
+
+Two digits, no century. `25` is 2025. The platform handles the
+century rollover internally; you do not need to think about it.
+
+### 1.3 Exchange codes
+
+Common ones you'll see:
+
+| Code  | Exchange                            |
+|-------|-------------------------------------|
+| XCME  | CME (Chicago Mercantile Exchange)   |
+| XCBT  | CBOT                                |
+| XCEC  | COMEX                               |
+| XNYM  | NYMEX                               |
+
+Take the code from an instrument's `exchSym` rather than hardcoding
+this table. `GET /reference/exchangeSources` lists the market-data
+sources the server is configured for; it can include `CME` and `ICE`,
+which are sources, not exchange codes, and are not accepted as a
+symbol prefix.
+
+---
+
+## 2. Options
+
+Options on futures have an option product/series followed by
+`.{TYPE}{STRIKE}`. For standard contracts this can look like the
+underlying with a strike appended:
+
+~~~
+XCME:ES.Z25.C5500    -> December 2025 ES, Call, strike 5500
+XCME:ES.Z25.P5400    -> December 2025 ES, Put,  strike 5400
+~~~
+
+* `C` = Call, `P` = Put.
+* The strike is rendered as the integer or fractional value the
+  exchange uses; for index options that's a whole number, for some
+  rates products it's encoded with implicit decimals.
+
+Weekly and other option products can have a different root and month
+from their underlying future, and weekly symbols can include `.W1`
+through `.W5`. For example, `XCME:EX3.V26.W3.P7850` is an option on
+`XCME:MES.Z26`, not `XCME:ES.Z26`. Read `underlyingSymbol` from its
+security definition; do not reconstruct it by stripping off the strike.
+
+When the API returns an option security definition you'll see the
+strike and option type as separate first-class fields on top of being
+embedded in the symbol. All responses carry a `status` field; on errors
+a `message` field describes what went wrong (it is absent on success).
+The payload array (here `securityDefinitions`) is a sibling key:
+
+~~~json
+{
+  "status": "OK",
+  "securityDefinitions": [ {
+    "exchSym":            "XCME:ES.Z25.C3500",
+    "exchangeSource":     "CME",
+    "marketComplex":      "Stock Indexes",
+    "marketGroup":        "EW",
+    "maturityMonth":      12,
+    "maturityYear":       2025,
+    "productDescription": "E-Mini S&P 500 Options",
+    "optionType":         "CALL",
+    "strikePrice":        3500.0,
+    "underlyingSymbol":   "ES.Z25",
+    "securityType":       "OPT"
+  } ]
+}
+~~~
+
+Always trust those fields over your own parser for the symbol string
+when both are available — the symbol is the *id*, the fields are the
+*description*.
+
+### Option expiration
+
+Use `GET /v3/reference/securityDefinitions` for `expirationTime`, the
+catalogue's expiration timestamp in **epoch milliseconds**. It is an
+absolute instant; a timezone is needed only when displaying it. The
+field is omitted when an expiration is unavailable. `maturityMonth`
+and `maturityYear` identify the contract month, not a day or time.
+
+The following Bash requests assume a bearer token in `$TOKEN` from
+[Getting Started](getting-started.md). Set `$BASE` to your environment's
+HTTPS origin, without `/v3`; see [Environments](environments.md).
+
+~~~bash
+: "${BASE:?Set BASE to your API HTTPS origin}"
+OPTION=XCME:EX3.V26.W3.P7850
+curl -sS --get "$BASE/v3/reference/securityDefinitions" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "symbols=$OPTION"
+~~~
+
+Response captured on 2026-10-12 (catalogue contents can change):
+
+~~~json
+{
+  "status": "OK",
+  "securityDefinitions": [
+    {
+      "exchSym": "XCME:EX3.V26.W3.P7850",
+      "exchangeSource": "CME",
+      "marketComplex": "Stock Indexes",
+      "marketGroup": "EO",
+      "maturityMonth": 10,
+      "maturityYear": 2026,
+      "expirationTime": 1792180800000,
+      "productDescription": "Micro Mini Sp Eom",
+      "optionType": "PUT",
+      "strikePrice": 7850.0,
+      "underlyingSymbol": "MES.Z26",
+      "securityType": "OPT"
+    }
+  ]
+}
+~~~
+
+The record's `underlyingSymbol` is `MES.Z26`, its `optionType` is `PUT`,
+and its `strikePrice` is `7850`. The description and displayed
+`marketGroup` do not replace the underlying or the option product
+code in the symbol. The **exact returned** `expirationTime` is the value
+accepted by `/v3/search/options?expiration=…`.
+
+To retain that exact integer and display it in UTC and New York time
+(Python 3.9 or later, with IANA timezone data; Windows installations
+may need the `tzdata` package):
+
+~~~bash
+EXPIRATION=$(curl -sS --get "$BASE/v3/reference/securityDefinitions" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "symbols=$OPTION" |
+  python -c 'import json,sys; d=json.load(sys.stdin); rows=d.get("securityDefinitions", []); assert d.get("status")=="OK" and len(rows)==1 and rows[0].get("expirationTime"), "No expiration returned"; print(rows[0]["expirationTime"])')
+
+python - "${EXPIRATION:?No expiration returned}" <<'PY'
+import sys
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+expiry = datetime.fromtimestamp(int(sys.argv[1]) / 1000, timezone.utc)
+print("UTC:", expiry.isoformat())
+print("New York:", expiry.astimezone(ZoneInfo("America/New_York")).isoformat())
+PY
+~~~
+
+For the captured value `1792180800000`, this prints:
+
+~~~text
+UTC: 2026-10-16T20:00:00+00:00
+New York: 2026-10-16T16:00:00-04:00
+~~~
+
+Keep the original integer for API calls; do not round it to midnight,
+convert it to epoch seconds, or recover it from `DaysToExpiration`.
+That indicator measures time remaining relative to its input timestamps;
+fetch the exact catalogue value directly. See the
+[Indicators API](indicators-api.md#days-to-expiration) for `DaysToExpiration` inputs and
+timestamp semantics. To calculate milliseconds remaining from a fixed expiration you supply,
+use [`TimeToExpiration`](indicators-api.md#time-to-expiration).
+
+`expirationTime` is the stored contract-definition expiration timestamp;
+its source and interpretation vary by market. It is **not a guaranteed last-trading
+or exercise deadline**. It can differ from an exchange's contractual
+cutoff. Confirm trading deadlines against that product's current
+exchange specifications. It is also not a quote timestamp. The quotes
+stream does not carry security-definition expiration metadata.
+
+Continue with [Listing an option chain](#listing-an-option-chain) to
+request the product and expiration. The fields and examples of
+`GET /reference/securityDefinitions` are in the REST API reference
+(the **REST API** tab, under **Reference Data → Reference**).
+
+---
+
+## 3. Calendar (futures) spreads
+
+A calendar spread is a single tradable instrument made of two
+outright futures contracts in the same product, different expiries.
+The Ironbeam encoding is leg-symbol minus leg-symbol:
+
+~~~
+XCME:ES.Z25-ES.H26
+~~~
+
+Buying this spread sells ES Dec 2025 and buys ES Mar 2026 (its
+definition marks the near leg `SELL` and the far leg `BUY`); selling
+it does the reverse. The security-definition response makes the legs
+explicit. Each leg carries its `exchSym`, `ratio`, `side` and
+`legNumber` (1 = first leg). A leg's exchange and symbol are the parts
+of its `exchSym` before and after the first colon:
+
+~~~json
+{
+  "status": "OK",
+  "securityDefinitions": [ {
+    "exchSym":            "XCME:ES.Z25-ES.H26",
+    "exchangeSource":     "CME",
+    "marketComplex":      "Stock Indexes",
+    "marketGroup":        "ES",
+    "maturityMonth":      12,
+    "maturityYear":       2025,
+    "productDescription": "Es Intraspread",
+    "securityType":       "FUT",
+    "legs": [
+      { "exchSym":"XCME:ES.Z25", "ratio":1, "side":"SELL", "legNumber":1 },
+      { "exchSym":"XCME:ES.H26", "ratio":1, "side":"BUY",  "legNumber":2 }
+    ]
+  } ]
+}
+~~~
+
+You order a calendar spread by passing the spread symbol as a single
+`symbol`. You do not place legs separately.
+
+---
+
+## 4. Option spreads (verticals, butterflies, condors, etc.)
+
+Multi-leg option spreads use a leading-ratio encoding, optionally
+exchange-qualified. Each leg is `{±RATIO}:{LEG_SYMBOL}`, joined with
+no separator other than the leading sign of the next ratio:
+
+~~~
++1:ES.H26.C6700-1:ES.H26.C7000                                -> bull call spread (vertical)
++1:ES.H26.C6700+1:ES.H26.P6700                                -> long straddle
++1:ES.H26.P6750-2:ES.H26.P6700+1:ES.H26.P6650                 -> put butterfly
++1:ES.H26.C6800-1:ES.H26.P6300+1:ES.H26.P6000-1:ES.H26.C7100  -> call spread bought, put spread sold (four legs)
+~~~
+
+When exchange-qualified, the prefix goes once at the very front:
+
+~~~
+XCME:+1:ES.H26.C6700-1:ES.H26.C7000
+~~~
+
+In a URL query string, send each `+` as `%2B`
+(`?symbols=%2B1:ES.H26.C6700-1:ES.H26.C7000`). An unencoded `+` arrives
+as a space, so the value names no instrument. Endpoints that look up
+one symbol answer `400 Unknown symbol`, and
+`/reference/securityDefinitions` leaves the entry out of its list
+without an error.
+
+How to read this:
+
+* Each `+N:` or `-N:` is one leg's signed ratio in the spread
+  package. When you **buy** the spread you buy each `+` leg and sell
+  each `-` leg; when you **sell** the spread, every leg is reversed.
+* The number is the *quantity ratio* — `+2` means twice the package
+  quantity for that leg.
+* Legs are listed in exchange-canonical order. The exchange is
+  authoritative on what counts as canonical; do not reorder legs
+  yourself.
+
+You don't have to construct these strings by hand. Use
+`GET /search/optionSpreads?symbol=XCME:ES.Z26` to list option spreads
+on file for that underlying, as symbol-only strings. The underlying can
+be symbol-only (`symbol=ES.Z26`) or exchange-qualified; a symbol-only
+value listed on more than one exchange returns `409`:
+
+~~~json
+{
+  "status": "OK",
+  "symbolSpreads": [
+    "+1:ES.Z26.C6400+1:ES.Z26.P6400",
+    "+1:ES.Z26.C6400-1:ES.Z26.C6425",
+    "+1:ES.Z26.P6450-2:ES.Z26.P6400+1:ES.Z26.P6350"
+  ]
+}
+~~~
+
+Only spreads in the underlying's own product group whose symbol
+contains the underlying's symbol are returned, so spreads on option
+products with a different root (weekly or end-of-month products such
+as `E1A` or `EX3`) are not included. The list is not guaranteed to be
+complete and never holds more than 1000 entries, whatever `limit` you
+send: the search looks at no more than 1000 option spreads in the
+product group, so on a busy product some spreads may be missing.
+`limit` (default 500, maximum 5000) caps how many are returned, and
+there is no `count` or paging. To check a particular spread, look it
+up with `GET /reference/securityDefinitions?symbols=<spread symbol>`.
+
+---
+
+## 5. Looking symbols up at runtime
+
+The platform exposes these symbol-discovery endpoints; start with
+free-text search and narrow from there:
+
+* `/search/symbolFinder` — free-text search
+* `/reference/marketComplexes` — an exchange's product complexes and
+  groups, for browsing by hierarchy
+* `/search/symbolGroups` — the product groups in one complex, across
+  all exchanges
+* `/search/futures` — the chain of listed expiries for a product
+* `/reference/securityDefinitions` — the full record for a symbol you
+  already have
+* `/search/optionSeries` — option products and expirations for an underlying
+* `/search/options` and `/search/optionSpreads` — derivatives listed
+  on an underlying
+* `/reference/symbols` — the liquid symbols, and the symbols offered to
+  your account
+
+All examples assume a JWT in `$TOKEN` — see
+[Getting Started](getting-started.md) for the `POST /v3/auth/login`
+call that issues one.
+
+### 5.1 `/search/symbolFinder` — free-text search
+
+Best for "user typed something into a search box."
+
+~~~bash
+curl -s 'https://api.ironbeamapi.com/search/symbolFinder?text=GOLD' \
+  -H "Authorization: Bearer $TOKEN"
+~~~
+
+Returns up to 100 (`limit` param up to 500) deduplicated matches as
+fully-qualified `EXCH:SYMBOL` strings with descriptions:
+
+~~~json
+{
+  "status": "OK",
+  "symbols": [
+    { "symbol": "XCEC:GC.G27", "description": "Comex 100 Gold Futures",  "symbolType": "FUT", "hasQuotes": true },
+    { "symbol": "XCEC:GC.Z26", "description": "Comex 100 Gold Futures",  "symbolType": "FUT", "hasQuotes": true }
+  ]
+}
+~~~
+
+`text` must be 1–20 characters (longer is `400`), but a single
+character matches nothing: `text=G` returns an empty `symbols` list,
+so start searching from the second character. Each word must match one
+of these: a product code such as `GC` or `MES`; a whole two-letter
+word in a product description; or, with three or more letters, the
+start of a word in a product description (`GOL` finds gold). Several
+words narrow the results to products that match all of them. A month
+name (`DEC`), a month number (`1`–`12`), a year (`26` or `2026`) or a
+year and month (`202612`) is not matched as text: it limits the
+results to that expiry, so `GOLD DEC` returns December gold contracts.
+The words `FUTURES` and `OPTIONS` (or their first three or more
+letters) are ignored, and these word searches return outright futures
+only. A single word containing a `.` (such as `ES.Z26`) returns the
+contracts whose symbol starts with it, options and spreads included.
+Send it without an exchange prefix: `XCME:ES.Z26` matches nothing.
+
+For word searches, `preferActive=true` (the default) searches only
+the platform's most-traded products; `preferActive=false` searches
+every listed product. Either way you get every listed outright futures
+month of each matching product (up to `limit`), back months included.
+A symbol-prefix search such as `ES.Z` is not affected. Results are not
+ranked by activity: they are sorted by product code, then
+alphabetically by symbol, which is not expiry order (`GC.G27` sorts
+before `GC.Z26`). `hasQuotes` is currently always `true` — reserved
+for future use; do not filter on it yet.
+
+### 5.2 `/search/futures` — futures by exchange + product group
+
+Use this when you already know the product and want the chain of
+listed expiries.
+
+~~~bash
+curl -s 'https://api.ironbeamapi.com/search/futures?exchange=XCME&marketGroup=ES' \
+  -H "Authorization: Bearer $TOKEN"
+~~~
+
+Valid `marketGroup` codes come from
+`GET /reference/marketComplexes?exchange=XCME`, which returns the
+complexes and product groups the exchange lists — the browse path is
+`marketComplexes` → `search/futures`. Both take an exchange code such
+as `XCME` ([§1.3](#13-exchange-codes)), not a market-data source from
+`GET /reference/exchangeSources`.
+
+~~~json
+{
+  "status": "OK",
+  "symbols": [
+    { "symbol": "XCME:ES.Z26", "maturityMonth": "DEC", "maturityYear": 2026, "description": "E-Mini S&P 500 Futures" },
+    { "symbol": "XCME:ES.Z27", "maturityMonth": "DEC", "maturityYear": 2027, "description": "E-Mini S&P 500 Futures" },
+    { "symbol": "XCME:ES.M27", "maturityMonth": "JUN", "maturityYear": 2027, "description": "E-Mini S&P 500 Futures" }
+  ]
+}
+~~~
+
+Results are sorted by `maturityYear`, then *alphabetically* by the
+3-letter `maturityMonth` label — NOT chronologically within a year
+(`DEC` sorts before `JUN` sorts before `MAR`). Sort client-side to
+find the front month; see the worked example in
+[§6](#6-worked-examples).
+
+`limit` (default 500, maximum 5000; outside that range is `400`) is
+applied after that sort, so a small `limit` keeps the first entries in
+that order, which are not necessarily the nearest contracts. Leave
+`limit` at its default when you look for the front month.
+
+### 5.3 `/reference/securityDefinitions` — full record for known symbols
+
+Use this when you have a symbol and want full metadata. Up to ten
+symbols per request, comma-separated:
+
+~~~bash
+curl -s 'https://api.ironbeamapi.com/reference/securityDefinitions?symbols=ES.Z26,XCME:NQ.Z26' \
+  -H "Authorization: Bearer $TOKEN"
+~~~
+
+Returns the full security record, including all legs for spread
+products. This is the canonical place to look up `optionType`,
+`strikePrice`, `marketGroup`, `marketComplex`, `productDescription`,
+and so on. If you need to know "is this a put or a call" or "what's
+the underlying of this option," this is the endpoint.
+
+### 5.4 `/search/optionSeries` and `/search/options` — products, expirations and contracts
+
+#### Listing an option chain
+
+Use `/search/optionSeries` to populate a product/expiration picker, then
+`/search/options` to retrieve contracts. Both endpoints return bounded
+batches with `count` and `nextOffset`; follow `nextOffset` until it is
+absent. A count of exactly 1000 or 5000 is not a completion signal.
+
+Each endpoint allows **5 requests per second per user, with a burst of
+20 requests**. The two endpoint limits are separate. A `429` response
+includes `Retry-After`; wait for that delay before retrying the same
+request. Large chains take longer to read. A `group` filter narrows the
+catalogue read; `expiration` filters the loaded results and does not
+reduce that read. `limit` and `offset` control the response page, not
+the amount of catalogue data read.
+
+Set `BASE` to your environment's HTTPS origin, without `/v3`, and use
+the token from [Authentication](getting-started.md).
+
+~~~bash
+: "${BASE:?Set BASE to your API HTTPS origin}"
+: "${TOKEN:?Set TOKEN to your login token}"
+export BASE TOKEN
+
+curl -sS --fail-with-body --get "$BASE/v3/search/optionSeries" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'symbol=XCME:ES.Z26' \
+  --data-urlencode 'limit=3'
+~~~
+
+Response captured on 2026-10-12:
+
+~~~json
+{
+  "status": "OK",
+  "symbol": "XCME:ES.Z26",
+  "count": 33,
+  "nextOffset": 3,
+  "optionSeries": [
+    {
+      "group": "E1A",
+      "expirationTime": 1791230400000,
+      "description": "E-Mini Sp Mon Wkly",
+      "callCount": 33,
+      "putCount": 33
+    },
+    {
+      "group": "E1A",
+      "expirationTime": 1793653200000,
+      "description": "E-Mini Sp Mon Wkly",
+      "callCount": 95,
+      "putCount": 95
+    },
+    {
+      "group": "E1B",
+      "expirationTime": 1791316800000,
+      "description": "E-Mini Sp Tue Wkly",
+      "callCount": 28,
+      "putCount": 28
+    }
+  ]
+}
+~~~
+
+Each `optionSeries` row contains `group`, `expirationTime` when known,
+`callCount`, `putCount`, and an optional catalogue `description`. `count`
+counts series before paging, not contracts. Rows are sorted by group,
+then increasing expiration, with unavailable groups last and unavailable
+expirations last within each group.
+
+The past-expiration E1A and E1B rows in this capture remain because
+user-defined contracts are exempt from the expiration filter: their
+expiration can be extended. A row's presence does not confirm trading
+availability. See the expiration-filter rules below.
+
+Copy `group` into the contract search. For CME options this is usually
+the symbol root, such as `E3A`; it can differ from the descriptive
+`marketGroup` returned by securityDefinitions. Other markets may use
+the catalogue's group when no separate product code is available.
+Discovery supplies the accepted value so you do not need to infer it.
+
+An unavailable `group` or `expirationTime` is omitted, not fabricated.
+The corresponding row still contributes its call/put counts. Omitting
+that search filter broadens the request to all groups or expirations;
+it **does not** isolate contracts with missing metadata. Enumerate
+contracts and inspect their definitions when you need that distinction.
+
+Retrieve calls and puts in separate requests:
+
+~~~bash
+for SIDE in CALL PUT; do
+  curl -sS --fail-with-body --get "$BASE/v3/search/options" \
+    -H "Authorization: Bearer $TOKEN" \
+    --data-urlencode 'symbol=XCME:ES.Z26' \
+    --data-urlencode "optionType=$SIDE" \
+    --data-urlencode 'nearMoney=false' \
+    --data-urlencode 'limit=3'
+  printf '\n'
+done
+~~~
+
+The CALL request above returned this first page on 2026-10-12:
+
+~~~json
+{
+  "status": "OK",
+  "count": 4105,
+  "nextOffset": 3,
+  "symbolOptions": [
+    "XCME:E1A.V26.W1.C6460",
+    "XCME:E1A.V26.W1.C6470",
+    "XCME:E1A.V26.W1.C6480"
+  ]
+}
+~~~
+
+Continue with `offset=3` and the same filters. The PUT request also
+reported `count: 4105`; counts and memberships may change.
+
+`symbolOptions` contains fully qualified symbols. Its `count` is the
+number of contracts after the expired-contract, side, product,
+exact-expiration and near-money filters, before `offset` and `limit`.
+Contracts without a strike or usable symbol are omitted by both
+endpoints. `/search/options` returns contracts ordered by product
+(contracts with no product first), then symbol root, then expiration
+time, earliest first (no stored expiration first), then calls before
+puts, then strike price, lowest first, with the full symbol breaking
+ties. Within a product and expiration the contracts already form a
+numeric strike ladder. Note that `/search/optionSeries` puts unknown
+products and expirations last.
+
+Use `nearMoney=false` for enumeration. The default `true` selects a
+price window around the closest ATM strike when the underlying has a
+last or settlement price. The window contains that strike and up to
+five **distinct strike values** on either side, among contracts matching
+the other filters. A strike shared by several series occupies one
+position in the window; every matching contract at those strikes is
+included. The result can therefore contain more than 11 contracts,
+while covering at most 11 distinct strikes. Without an underlying
+price, all strikes are considered. Paging applies afterward.
+
+The 2026-10-12 default CALL capture returned 145 contracts across 11
+distinct strikes. The current underlying price and catalogue determine
+the window, so those counts are observations rather than fixed totals.
+
+**Read every batch.** On either endpoint, `limit` defaults to 500 and
+must be 1–5000. `offset` defaults to 0 and must be an integer from 0 to
+2147483647. Keep the symbol and all filters unchanged, pass the returned
+`nextOffset` into the next request, and stop when it is absent. An offset
+at or past `count` returns an empty page with no continuation.
+
+This Python example uses only the standard library. It collects every
+series and both sides of the ES chain, checks continuity and duplicate
+keys, and saves the results as JSON. It uses `BASE` and `TOKEN` from the
+environment and verifies the server's TLS certificate.
+
+~~~python
+import json
+import os
+import ssl
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+base = os.environ["BASE"].rstrip("/")
+token = os.environ["TOKEN"]
+context = ssl.create_default_context()
+
+def collect(path, array_name, filters, key):
+    offset, total = 0, None
+    rows, seen = [], set()
+    while True:
+        query = urlencode({**filters, "limit": 2000, "offset": offset})
+        request = Request(base + "/v3" + path + "?" + query,
+                          headers={"Authorization": "Bearer " + token})
+        with urlopen(request, context=context, timeout=45) as response:
+            page = json.load(response)
+        if page.get("status") != "OK":
+            raise RuntimeError(page)
+        if total is not None and page["count"] != total:
+            raise RuntimeError("Catalogue changed; restart enumeration")
+        total = page["count"]
+        batch = page[array_name]
+        for row in batch:
+            identity = key(row)
+            if identity in seen:
+                raise RuntimeError("Duplicate row; restart enumeration")
+            seen.add(identity)
+            rows.append(row)
+        next_offset = page.get("nextOffset")
+        if next_offset is None:
+            if len(rows) != total:
+                raise RuntimeError("Incomplete enumeration; restart")
+            return rows
+        if not batch or next_offset != offset + len(batch):
+            raise RuntimeError("Invalid continuation")
+        offset = next_offset
+
+underlying = {"symbol": "XCME:ES.Z26"}
+series = collect("/search/optionSeries", "optionSeries", underlying,
+                 lambda row: (row.get("group"), row.get("expirationTime")))
+results = {"series": series}
+for side in ("CALL", "PUT"):
+    results[side.lower()] = collect(
+        "/search/options", "symbolOptions",
+        {**underlying, "optionType": side, "nearMoney": "false"},
+        lambda symbol: symbol)
+for name, rows in results.items():
+    with open(name + ".json", "w", encoding="utf-8") as output:
+        json.dump(rows, output, indent=2)
+    print(name, len(rows))
+~~~
+
+The executed example on 2026-10-12 printed:
+
+~~~text
+series 33
+call 4105
+put 4105
+~~~
+
+Each side arrived in three pages of 2000, 2000 and 105 symbols. All 4105
+symbols on each side were unique, and their totals matched the
+corresponding series counts.
+
+Each request reads the current catalogue; pages are not a pinned
+snapshot. Listings may change or reach their stored expiration while
+you page, even if the count stays the same. Restart on a changed count
+or duplicate and deduplicate by symbol, or by `(group, expirationTime)`
+for series. For a changing
+catalogue, refresh the completed list before using it. A `503` with
+`Retry-After` means the catalogue lookup failed or did not complete;
+retry the request after that delay. Detected timeouts, truncation, and
+missing completion return an error rather than an empty successful page.
+
+**Select a product and exact expiration.** For the example option
+`XCME:EX3.V26.W3.P7850`, the underlying definition is `XCME:MES.Z26`.
+First run [Option expiration](#option-expiration) to set `EXPIRATION`
+from that option's `expirationTime`, then pass it unchanged:
+
+~~~bash
+curl -sS --fail-with-body --get "$BASE/v3/search/options" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'symbol=XCME:MES.Z26' \
+  --data-urlencode 'optionType=PUT' \
+  --data-urlencode 'nearMoney=false' \
+  --data-urlencode 'group=EX3' \
+  --data-urlencode "expiration=${EXPIRATION:?Run the expiration lookup first}" \
+  --data-urlencode 'limit=5000'
+~~~
+
+You can instead copy both fields from the corresponding MES
+`/search/optionSeries` row. When both fields are present, a CALL or PUT
+search with that product/expiration and `nearMoney=false` has the row's
+`callCount` or `putCount` while the catalogue is unchanged and no stored
+expiration passes between requests. Follow
+`nextOffset` even for a single product/expiration. Expiration matching
+uses the full epoch-millisecond value; an off-by-one timestamp returns
+no matches. Do not reconstruct it from maturity month/year or
+DaysToExpiration. A stored expiration is not a guarantee of the
+exchange's last-trading or exercise deadline.
+
+Both endpoints exclude a contract before counting or paging when its
+stored expiration is strictly before the server's current time and it
+is not user-defined. Same-day contracts remain listed until that stored
+time passes; there is no midnight cutoff. A missing (`null`) stored
+expiration does not cause exclusion; a nonpositive stored timestamp
+counts as already passed. User-defined contracts are exempt from this
+expiration filter because their expiration can be extended; other
+filters still apply to them.
+
+The results describe catalogue records, not a generated daily, weekly,
+monthly or quarterly calendar. A retained record does not guarantee
+trading availability or every exchange-listed instrument. The stored
+expiration can be later than the exchange's actual trading cutoff.
+ES and MES can have different products. Discover each underlying
+independently.
+
+See the REST API reference (the **REST API** tab, under
+**Market → Search**) for parameters, errors and examples,
+[Option expiration](#option-expiration) for timestamp meaning, and
+[Streaming Overview](streaming-overview.md) for quote subscriptions to
+the returned symbols. Quote subscriptions have their own per-user
+symbol limits; paging a chain does not automatically subscribe to it.
+
+
+### 5.5 `/search/optionSpreads` — exchange-listed multi-leg spreads
+
+~~~bash
+curl -s 'https://api.ironbeamapi.com/search/optionSpreads?symbol=XCME:ES.Z26' \
+  -H "Authorization: Bearer $TOKEN"
+~~~
+
+Returns the option spreads on file for the underlying, as symbol-only
+strings (no exchange prefix), up to `limit` (default 500, maximum
+5000; outside that range is `400`). There is no `count` or paging: if
+you receive exactly `limit` symbols, more may exist, so repeat with a
+larger `limit`. See [§4](#4-option-spreads-verticals-butterflies-condors-etc)
+for which spreads are included and why the list can be incomplete.
+
+### 5.6 `/reference/symbols` — symbol lists for a picker
+
+Worth knowing: `GET /reference/symbols?type=tradeable` returns the
+`EXCH:SYMBOL`s offered to an account: the logged-in account, or the
+one you name with `accountId` (a login that is not itself an account
+should always pass it; `ALL` is not accepted here). For an account
+limited to a fixed product list it is exactly
+that list, and orders that would open or add to a position in other
+symbols are refused. For any other account it is the broker's
+standard list, and the account may be able to trade symbols that are
+not on it. `type=liquid` returns the platform-wide liquid set.
+`type=both` intersects them. Use these lists to populate a UI, not to
+decide whether an order will be accepted. The default is
+`type=liquid` (account-independent).
+
+Neither `tradeable` nor `both` has pagination. `tradeable` is capped
+at 2000 symbols server-side; if you get exactly 2000, you are at the
+cap. `both` is the liquid symbols found within that capped `tradeable`
+list, so it can be shorter than 2000 even when the cap was hit; check
+`type=tradeable` to see whether you are at the cap. The `tradeable`
+list is best-effort: an empty list can also mean the lookup failed, so
+do not refuse an order only because a symbol is missing from it.
+
+---
+
+## 6. Worked examples
+
+Contract months in these examples expire. Before running one,
+substitute a currently listed contract from `/search/futures`,
+`/search/options` or `/search/optionSpreads`.
+
+### Finding the ES front month
+
+You don't know which contract is the front month on the day you run
+this, so don't hardcode it.
+
+~~~python
+import requests
+TOKEN = "..."
+H     = {"Authorization": f"Bearer {TOKEN}"}
+
+resp = requests.get(
+    "https://api.ironbeamapi.com/search/futures",
+    params={"exchange": "XCME", "marketGroup": "ES"},
+    headers=H, timeout=10,
+).json()
+
+# The server sorts alphabetically by month label within a year
+# ("DEC" < "JUN" < "MAR"), so index 0 is NOT reliably the front
+# month. Sort chronologically client-side instead.
+MONTH = {"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4,  "MAY": 5,  "JUN": 6,
+         "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12}
+front = min(
+    resp["symbols"],
+    key=lambda s: (s["maturityYear"], MONTH[s["maturityMonth"]]),
+)["symbol"]
+print(f"Front-month ES is {front}")
+~~~
+
+Pass `front` to `GET /market/quotes?symbols=…` for a snapshot, or
+subscribe to it on the `quotes` stream
+([Streaming Overview](streaming-overview.md#channel-quotes)).
+
+### Buying an ES Dec 2026 call at strike 6400
+
+~~~bash
+# 1. Discover the option symbol
+curl -s "https://api.ironbeamapi.com/reference/securityDefinitions?symbols=XCME:ES.Z26.C6400" \
+  -H "Authorization: Bearer $TOKEN"
+
+# 2. Place the order (see order-types-and-tif.md for full details)
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+        "orderType": "FAST_ORDER",
+        "legs": [{
+          "role":      "MAIN",
+          "symbol":    "XCME:ES.Z26.C6400",
+          "side":      "BUY",
+          "quantity":  1,
+          "kind": "LIMIT",
+          "limitPrice": 12.50,
+          "duration":  "DAY"
+        }]
+      }'
+~~~
+
+### Trading a calendar spread
+
+~~~bash
+# Look up the spread to confirm legs
+curl -s "https://api.ironbeamapi.com/reference/securityDefinitions?symbols=XCME:ES.Z26-ES.H27" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Place as a single-symbol order — the platform handles the legs
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+        "orderType":"FAST_ORDER",
+        "legs":[{ "role":"MAIN", "symbol":"XCME:ES.Z26-ES.H27",
+                    "side":"BUY", "quantity":1, "kind":"LIMIT",
+                    "limitPrice": -5.25, "duration":"DAY" }]
+      }'
+~~~
+
+Note the *negative* limit price. A calendar spread's price is the
+signed sum of its leg prices, using the sides and ratios in its
+security definition: plus each leg marked `BUY`, minus each leg marked
+`SELL`, each times that leg's `ratio`. `XCME:ES.Z26-ES.H27` sells
+`ES.Z26` and buys `ES.H27`, so its price is the ES.H27 price minus the
+ES.Z26 price (back month minus front month), and buying it buys the
+back month and sells the front. The exchange sets the direction per
+product: buying a CME equity-index or FX calendar sells the front
+month, while other calendars can buy it. Always read each leg's `side`
+from `/reference/securityDefinitions` rather than assuming.
+Calendar-spread prices can be zero or negative, and the API does not
+refuse a limit price for being negative, so do not assume positive
+prices when building UI.
+
+### Trading an option spread
+
+~~~bash
+curl -sX POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+        "orderType":"FAST_ORDER",
+        "legs":[{
+          "role":"MAIN",
+          "symbol":"XCME:+1:ES.Z26.C6400-1:ES.Z26.C6425",
+          "side":"BUY", "quantity":1, "kind":"LIMIT",
+          "limitPrice": 3.75, "duration":"DAY"
+        }]
+      }'
+~~~
+
+This is a call vertical: buying it buys the 6400 call and sells the
+6425 call. A butterfly or condor is placed the same way, with a symbol
+returned by `/search/optionSpreads`.
+
+---
+
+## 7. Pitfalls and tips
+
+* **Never hardcode expiries in client code.** Use `/search/futures`
+  to discover the front month and roll calendar logic forward
+  yourself, OR use `/reference/symbols?type=tradeable` to drive a UI.
+* **Bare symbols are the common case.** The exchange prefix is only
+  needed when a cross-listing exists, which is rare. If a symbol-only
+  value is listed on more than one exchange, the request is refused
+  with a message that asks you to resubmit exchange-qualified but does
+  not list the candidates: `409` with `Conflicting symbols: …` from GET
+  endpoints that look up one instrument, `409` with
+  `Ambiguous symbol: …` from `POST /order/place`,
+  and an `Ambiguous symbol` error frame on the streams. Call
+  `/reference/securityDefinitions` with the bare symbol to see all
+  matching exchanges and pick the right prefix.
+* **Casing.** Symbols are normalised to upper-case server-side, but
+  send them upper-case to keep your logs readable and your tests
+  deterministic. The streams and endpoints listed under
+  [Symbol formats](streaming-overview.md#symbol-formats) carry the
+  canonical form (for example `XCME:ES.Z25`) whatever spelling you
+  sent.
+* **`CME` and `ICE` are not exchange codes.** They are market-data
+  sources, so `CME:ES.Z25` names no instrument: it is refused as
+  `Unknown symbol` (and left out of a `/reference/securityDefinitions`
+  answer). Use the exchange code the instrument's `exchSym` carries
+  (`XCME:ES.Z25`).
+* **Whitespace.** Don't send leading or trailing whitespace; it'll
+  generally work but produces confusing diff output and occasional
+  edge-case mismatches.
+* **Spread leg order is not yours to choose.** The exchange decides
+  what's canonical. Always use a symbol returned by the platform; do
+  not synthesise spreads by stringing legs together yourself unless
+  you've verified the format with `/reference/securityDefinitions`.
+* **Option strikes are integers most of the time but not always.**
+  Check the returned `strikePrice` on the security definition, don't
+  parse the symbol.
+* **Using your symbol.** Once you have one:
+  [Order Types and Time-In-Force](order-types-and-tif.md) covers the
+  fields you need to place an order;
+  `GET /market/quotes?symbols=XCME:ES.Z26` returns a quote snapshot
+  and [Streaming Overview](streaming-overview.md) covers live
+  WebSocket subscriptions; the [Indicators API](indicators-api.md)
+  computes any of 166 indicators for the symbol
+  (`GET /market/indicator?indicator=SMA&symbol=XCME:ES.Z26&period=20`)
+  or streams them over the `indicator` feed.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

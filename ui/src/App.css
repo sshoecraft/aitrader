@@ -607,6 +607,7 @@ body::before {
   box-shadow: 0 0 6px var(--up-deep);
 }
 .market-flag.closed { color: var(--paper-mute); }
+.market-flag.unknown { color: var(--paper-mute); font-style: italic; }
 
 /* ============================================================
    ERROR BANNER
@@ -799,6 +800,18 @@ body::before {
 }
 .ledger td.col-action { text-align: right; }
 .ledger td.col-qty { color: var(--paper-dim); }
+
+/* Trade ledger: the time is a small mono stamp like the numbers, and the
+   reason takes whatever width the other columns leave. */
+.ledger thead th.col-time,
+.ledger td.col-time { text-align: left; color: var(--paper-dim); }
+.ledger thead th.col-reason { text-align: left; width: 100%; }
+.ledger td.col-reason {
+  text-align: left;
+  font-family: var(--sans);
+  font-size: 13px;
+  white-space: normal;
+}
 
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 

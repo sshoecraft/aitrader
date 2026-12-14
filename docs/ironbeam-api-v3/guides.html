@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>API Guides - Ironbeam API v3</title>
+  <style>
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #f8fafc; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 18px; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 36px auto 80px; padding: 0 26px; }
+    .container h1 { margin-top: 0; }
+    .container p.intro { color:#475569; margin-bottom: 26px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+    .card { display:block; padding: 18px 18px; background:#ffffff; border:1px solid #e2e8f0; border-radius: 10px; text-decoration:none; color: inherit; transition: border-color 100ms, transform 100ms; }
+    .card:hover { border-color: #6BA539; transform: translateY(-1px); }
+    .cardTitle { font-weight: 600; color:#0f172a; font-size: 16px; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Ironbeam API v3 - Guides</div>
+    <a href="/v3/docs?view=rest">&larr; Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <div class="container">
+    <h1>Developer Guides</h1>
+    <p class="intro">Narrative documentation for the REST and WebSocket APIs. Start with <a href="/v3/guides?name=getting-started">Getting Started</a> if this is your first time integrating.</p>
+    <div class="grid"><a class="card" href="/v3/guides?name=getting-started"><div class="cardTitle">Getting Started</div></a><a class="card" href="/v3/guides?name=environments"><div class="cardTitle">Environments &amp; Base URLs</div></a><a class="card" href="/v3/guides?name=symbol-format-guide"><div class="cardTitle">Symbol Format Guide</div></a><a class="card" href="/v3/guides?name=order-lifecycle"><div class="cardTitle">Order Lifecycle</div></a><a class="card" href="/v3/guides?name=order-types-and-tif"><div class="cardTitle">Order Types &amp; Time-In-Force</div></a><a class="card" href="/v3/guides?name=reconciliation-guide"><div class="cardTitle">Reconciliation Guide</div></a><a class="card" href="/v3/guides?name=error-handling-reference"><div class="cardTitle">Error Handling Reference</div></a><a class="card" href="/v3/guides?name=indicators-api"><div class="cardTitle">Indicators — Compute &amp; Stream 166 Built-in Indicators</div></a><a class="card" href="/v3/guides?name=option-analytics-api"><div class="cardTitle">Option Analytics — Greeks, Implied Vol &amp; Volatility Surface</div></a><a class="card" href="/v3/guides?name=streaming-overview"><div class="cardTitle">Streaming Overview</div></a><a class="card" href="/v3/guides?name=changelog"><div class="cardTitle">Changelog &amp; Compatibility</div></a></div>
+  </div>
+  <script>try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}</script>
+</body>
+</html>

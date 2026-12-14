@@ -1,0 +1,22 @@
+#!/bin/bash
+# Type-check and build the dashboard UI (ui/) exactly as the image build does
+# (`npm ci`, then `tsc -b && vite build`), in a throwaway node container, and
+# keep nothing: the tree has no node_modules, and the real build happens in
+# the Dockerfile's first stage.
+#
+#   bash scripts/ui-typecheck
+#
+# The UI's sources go in on stdin as a tar, because the Docker VM on the Mac
+# does not see /src (see scripts/run-in-image).
+#
+#   AITRADER_DOCKER_CONTEXT   the docker context   (colima-ib)
+
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+CONTEXT="${AITRADER_DOCKER_CONTEXT:-colima-ib}"
+
+COPYFILE_DISABLE=1 tar -C "$REPO" --exclude '._*' --exclude 'node_modules' --exclude 'dist' -cf - ui \
+    | docker --context "$CONTEXT" run --rm -i --network host node:22-slim \
+        sh -c 'mkdir -p /w && tar -xf - -C /w 2>/dev/null && cd /w/ui \
+               && npm ci --no-fund --no-audit >/dev/null 2>&1 && npm run build && echo "UI BUILD OK"'

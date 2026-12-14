@@ -1,0 +1,1030 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Error Handling Reference - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Error Handling Reference</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Error Handling Reference</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Error Handling Reference
+
+## What this guide covers
+
+Everything about errors: the canonical response shape, every HTTP
+status code the API can return, what each one means in this API
+specifically, retry guidance per status, and the most common error
+scenarios with example responses. Includes the critical "what to do
+on a 504 during order placement" section.
+
+---
+
+## 1. Canonical error envelope
+
+Request errors use the following envelope. The public `/v3/reference/health` endpoint uses its documented availability response (`UP`, `DEGRADED` or `DOWN`) instead:
+
+~~~json
+{
+  "status":  "ERROR",
+  "message": "Human-readable reason"
+}
+~~~
+
+Successful responses use `"status": "OK"` (and add endpoint-specific
+fields). The HTTP status code carries the *category* of error; the
+`message` field carries the *specifics*.
+
+Some endpoints (notably `/order/place`, `/order/modify`,
+`/order/cancel`) extend the envelope with a `result` field carrying
+a typed order-result code such as `ERROR_NONE`, `ERROR_UNKNOWN_ID`,
+`ERROR_DUPLICATE_ID`. Treat `result` as a hint — the HTTP status is
+the classification, except on a `503` from an order change, where
+`result` says whether it may have been applied (see 503 below).
+
+Modify and cancel responses also echo `orderId` and carry `ok` (and
+modify carries `changed`). An error from a request that did not reach
+an endpoint, such as an unknown path or an unsupported HTTP method,
+adds `path` and sometimes `detail`. Ignore fields you do not use.
+
+Every response, success or error, carries an `X-Request-Id` header.
+Log it, and quote it when you contact support: it identifies your
+request in our logs. You may send your own `X-Request-Id` (1–64
+letters, digits, `-` or `_`). The server then uses and echoes yours;
+otherwise it generates one.
+
+When you send a JSON array to `/order/place`, `/order/modify` or
+`/order/cancel`, each order gets its own result in an `orders` array,
+in the order you sent them:
+
+~~~json
+{
+  "orders": [
+    { "status":"OK",    "result":"ERROR_NONE", "orderId":"987654321" },
+    { "status":"ERROR", "result":"ERROR_TRADING_SERVICE_NOT_READY",
+      "message":"The trading service was not ready and did not apply this request. Nothing was changed; retry after a short delay." }
+  ]
+}
+~~~
+
+The outer HTTP status sums up the batch:
+
+* `201` (place) or `200` (modify, cancel) when every element
+  succeeded.
+* `207` when some elements succeeded and some failed — inspect each.
+* When every element failed, the status of the **first** element
+  (for example `404`, `409` or `503`). The body is still the `orders`
+  array, not the single error object above.
+
+Always read every element. A batch that is refused as a whole, before
+any order in it is acted on, gets a single error object instead of
+the array, and nothing in it was sent. Examples: a malformed or
+oversized batch (`400`; for example one element is not an object, or
+an `orderId` is sent as a number), a placement batch in which one
+order fails validation (its `message` usually starts `batch[2]: `), or
+a `503` with `Retry-After` while the trading service is unavailable.
+A single-object `500` or `504` is different: orders in the batch may
+already have been sent, so handle it as described under 500 and 504.
+
+---
+
+## 2. Status codes — full list
+
+### 200 OK
+
+The request succeeded. For batch operations, this means *all*
+elements succeeded.
+
+### 201 Created
+
+`POST /order/place` returns 201 when **all** orders in the request
+are accepted by the engine. Single object in body or batch with
+all-success.
+
+### 207 Multi-Status
+
+Batch endpoints (`/order/place`, `/order/modify`, `/order/cancel`)
+return 207 when at least one element succeeded and at least one
+failed. The outer envelope is otherwise normal; you must inspect
+each element. Don't treat 207 as a generic error — your batch
+partially worked.
+
+`POST /order/flatten` also returns `207`, with a different meaning:
+something needs your attention. The account may not be confirmed
+flat, the flatten may still be running, a cancel or close may have
+failed, the counts may not have been readable, or `symbols` was an
+empty array. A `207` can also come with `"flat": true`. Read
+`message` first, then `flat`, `cancels.failed` and `closes.failed`.
+Do not send the flatten again while it may still be running. Re-read
+`GET /account/positions` instead.
+
+### 400 Bad Request
+
+The request was malformed: missing required field, wrong type,
+out-of-range value, unknown symbol, semantic violation (e.g. a
+`STOP` order without a `stopPrice`), or malformed `accountId`. The
+`message` field tells you what. (On `POST /order/place`, a malformed
+`accountId` on a leg, or one you may not trade, is a `401`
+`Unauthorized or invalid accountId` instead; see 401.)
+
+On `POST /order/place`, `PUT /order/modify`, `POST /order/cancel` and
+`POST /order/flatten`, a body that is not valid JSON, is sent with a
+`Content-Type` that is not JSON (leaving the header out is allowed),
+or is larger than 1 MiB is rejected with `400`
+`Invalid or missing JSON body`, and nothing is sent.
+`POST /auth/login` answers the same cases with `400`
+`Request body must be a JSON object`. An `orderId` sent as a JSON
+number instead of a string is also a `400`.
+
+On `POST /order/place` this also covers a missing account: if the
+order body's role leg carries no `accountId` and your login is not
+itself an account, there is no account to fall back to and the
+request is rejected as a missing field rather than as a permission
+failure. Name the account on the leg. (A leg `accountId` you are not
+permissioned to trade is a 401, not a 400 — see below.)
+
+If the server cannot load your user record to decide whether you are
+an account, you get a **503** with a `Retry-After` header rather than
+this 400 — nothing was sent, that condition is transient and
+retryable, and saying "you are not an account" on the strength of a
+lookup that did not answer would be a false diagnosis. Naming the
+account on the leg skips the lookup and avoids both.
+
+For batch placement, a `400`, `401`, `409` or `503` whose body is a
+single error object (a `message`, no `orders` array) means **the
+whole batch was refused before anything was sent**, for example
+because one order failed validation (its `message` usually starts
+`batch[2]: `). Correct it and send the batch again. This is a
+feature, not a bug — placement validation is atomic by design. A
+`400` whose body is an `orders` array is different: every order in
+it was sent to the trading service and none was accepted, so read
+each element (see the 207 scenario below).
+
+**Retry?** No. Fix the request and try again.
+
+Exception: a `POST /order/flatten` `400` whose `message` contains
+`do NOT re-send` means a liquidation was already running on the
+account. Nothing was flattened by your request, but positions are
+being closed. Do not send it again; re-read `GET /account/positions`.
+
+~~~json
+{ "status":"ERROR", "message":"orderType is required" }
+~~~
+
+### 401 Unauthorized
+
+Every 401 has a `message` that tells you which case you hit. These
+are token problems, fixed by logging in again:
+
+* `Missing bearer token`: no `Authorization: Bearer <token>` header.
+* `Invalid or expired token`: the token is malformed, its signature
+  does not verify, or it has expired.
+* `Token revoked`: the token was withdrawn. You (or another of your
+  applications) logged out, or your sessions were ended.
+* `Operator authorization changed or could not be verified; sign in
+  again`: broker and administrator logins only; the login's role was
+  reduced or could not be confirmed.
+* `Not logged in`: the server could not restore the trading session
+  behind your token.
+
+These are not fixed by logging in again:
+
+* `Unauthorized or invalid accountId` (order placement) or
+  `Unauthorized` (account reads and other endpoints): you named an
+  `accountId` your token has no rights to. On `POST /order/place`
+  this is also the answer when the leg's `accountId` is not a valid
+  account id at all. (On endpoints that take `accountId` as a query
+  parameter, a *malformed* value is a 400 `Invalid accountId`
+  instead.)
+* `Access disabled`: your user has been disabled. Logging in again
+  returns `403`. Contact support.
+* Login failures from `POST /auth/login`: `Invalid API key`,
+  `API key expired`, `Invalid API key for this user` (a `username`
+  the key does not cover), `Invalid credentials`. Fix the
+  credentials; the same request fails the same way again.
+
+**Retry?** Only for the token problems: log in, store the new token,
+and resend the original request once. Do not loop.
+
+~~~json
+{ "status":"ERROR", "message":"Invalid or expired token" }
+~~~
+
+### 403 Forbidden
+
+The token is valid, but the request is not allowed:
+
+* **Forbidden for this role.** Your role lacks the privilege for the
+  endpoint. E.g. an admin-only endpoint called with a CLIENT token:
+  `Forbidden` (or `Forbidden: ADMIN required`).
+* **Order permission.** The trading service refused to act on an
+  order for your login: `result`
+  `ERROR_TRADER_LACKS_PERMISSION_TO_ACCESS_ORDER` or
+  `ERROR_SUBMITTER_LACKS_PERMISSION_TO_ACCESS_ORDER`.
+* **Access blocked.** `Access disabled by admin`. Contact support.
+* **At login** (`POST /auth/login`): `Access disabled` (an
+  administrator has disabled the user), `Account expired`, or
+  `Password login requires HTTPS`.
+
+A disabled user's existing token gets **401** `Access disabled` on
+API calls, not 403 (see above). Logging in again will not help;
+contact support. An `accountId` that you name and your login may not
+act on is also a 401, not a 403 (see above).
+
+**Retry?** No. Fix the request, the user, or both, or contact
+support.
+
+### 404 Not Found
+
+* **Order not found.** A modify or cancel of an order the server does
+  not know comes back in one of two forms. `Unknown orderId: 987654322`
+  with no `result` means the server found no such order and sent
+  nothing. `The order ID was not found.` with `result`
+  `ERROR_UNKNOWN_ID` means the trading service reported it.
+  `GET /order/{orderId}` answers with a message starting
+  `Order not found`. Branch on the 404 status, not on the message or
+  `result`. A 404 does not tell you how an order ended (see section 4).
+* **Unknown indicator** on `GET /market/indicator` (list valid names
+  via `GET /market/indicators`).
+* **Endpoint not found.** Wrong path or wrong API version prefix. The
+  body adds a `path` field. A request with no token, or an invalid
+  one, gets `401` instead (`Missing bearer token`, or
+  `Invalid or expired token`), because the token is checked before
+  the path.
+
+**Retry?** No.
+
+~~~json
+{ "status":"ERROR", "message":"Unknown orderId: 987654322" }
+~~~
+
+### 405 Method Not Allowed
+
+The path exists, but not for this HTTP method (for example
+`GET /order/place`). The body has `status`, `message` and `path`.
+
+**Retry?** No. Use the documented method.
+
+### 409 Conflict
+
+* **Ambiguous symbol.** A bare symbol resolved to more than one
+  exchange's product. Resubmit with `EXCH:SYMBOL`. `POST /order/place`
+  words it as in the example below; a `GET` words it
+  `Conflicting symbols: ES.H27 (please specify exchange-qualified symbol EXCH:ES.H27)`.
+* **Duplicate orderId on placement** (`ERROR_DUPLICATE_ID`). The
+  server assigns order ids, so nothing in your request causes this
+  and changing the request cannot fix it. It should not happen. If it
+  does, check your recent orders (for example by `clOrdId`) before
+  placing the order again, and report it to support with the
+  response's `X-Request-Id`.
+* **Modify rejected.** `PUT /order/modify` returns 409 with
+  `ERROR_UPDATE_REJECTED` when the change violates an
+  order-management rule — e.g. reducing quantity below the amount
+  already filled. Don't resend the same modify; correct it or
+  cancel/replace.
+* **Run id already used.** `POST /order/flatten` and
+  `POST /risk/liquidateAccounts` answer 409 when the `run_id` you
+  sent has already been used by you today. Nothing was flattened or
+  liquidated. Send a new `run_id`.
+* **Liquidation still running for this key.**
+  `POST /risk/liquidateAccounts` answers 409 while an earlier request
+  with the same `Idempotency-Key` is still running. It was not
+  started a second time. Follow the run with
+  `GET /risk/liquidationRuns/{runId}`.
+
+**Retry?** No, fix and resubmit.
+
+~~~json
+{ "status":"ERROR", "message":"Ambiguous symbol: ES.H27 -- use an exchange-qualified symbol, e.g. XCME:ES.H27" }
+~~~
+
+### 422 Unprocessable Entity
+
+The API does not currently return 422. If you receive one, it
+originated from an intermediary (proxy/CDN), not the trading API —
+treat it like a 400: fix the request, don't retry blindly.
+
+**Retry?** No.
+
+### 429 Too Many Requests
+
+You've hit a limit. These limits apply:
+
+* **Login limiter** on `/auth/login`: per username (or per API key
+  when no username is sent), a burst of 5 attempts, refilling at 2
+  per second. A refusal is `429` `Too many login requests` with
+  `Retry-After: 2`. Logins with `"authMode": "password"` are limited
+  more tightly instead: 5 attempts per username, refilling one every
+  12 seconds, and 20 attempts per IP address, refilling one per
+  second. A refusal is `429` `Too many login requests` with
+  `Retry-After: 12`.
+* **Unauthenticated limiter** on every request made without a token
+  (login, health, the documentation pages): per IP address, a burst
+  of 60, refilling at 5 per second. A refusal is `429`
+  `Too Many Requests` with a `Retry-After` header. A login counts
+  against both limiters.
+* **Per-endpoint limiter** on every authenticated endpoint, counted
+  per user and per endpoint and shared by all of that user's tokens.
+  By default it allows a burst of 10, refilling at 5 requests per
+  second. Exceptions: `GET /market/optionAnalytics` allows a burst of
+  5 at 2 per second, and `GET /market/optionVolSurface` a burst of 3
+  at 1 per second. `GET /search/options`, `GET /search/optionSeries`
+  and `GET /market/indicators` allow a burst of 20 at 5 per second.
+  A refusal is `429` `Too many requests` with `Retry-After: 1`.
+* **Market-data symbol cap** on `GET /market/quotes`,
+  `/market/depth` and `/market/trades`: a per-user cap on active
+  symbols (1000 quote, 20 depth and 1000 trade symbols). Symbols you
+  are subscribed to on the WebSocket count toward the same caps. A
+  symbol holds its slot while a WebSocket subscription to it is open,
+  and until about 2 minutes after you last requested it or subscribed
+  to it. The message gives the cap, for example
+  `Max active quote symbols exceeded (1000)`, and there is **no**
+  `Retry-After`. Retrying does not help: request fewer symbols, or
+  wait for symbols you no longer use to free their slots.
+
+**Retry?** Yes, but **with backoff** (except for the market-data
+symbol cap, above). Recommended pattern:
+
+* Honour the `Retry-After` response header (seconds) — every
+  rate-limit 429 carries it; it's the one header you can rely on. The
+  per-endpoint 429 may additionally carry `X-RateLimit-Limit` (only
+  when the endpoint has a finite configured burst), but don't count
+  on it. Requests made without a token (login included) carry
+  `X-RateLimit-Limit` and `X-RateLimit-Remaining` for the per-IP
+  limit; authenticated endpoints never send `X-RateLimit-Remaining`.
+* Branch on the 429 status, not the message: the limits word it
+  differently (`Too many requests`, `Too many login requests`,
+  `Too Many Requests`, `Max active ... symbols exceeded`).
+* If your HTTP library hides headers, fall back to exponential
+  backoff with jitter: 250 ms, 500 ms, 1 s, 2 s, 4 s, cap at 30 s.
+* Do **not** hammer the endpoint; the limiter will keep returning
+  429 until you back off enough to refill the bucket.
+* If you're hitting login 429s, the right answer is almost always
+  "log in once and reuse the token" — not a faster retry.
+
+~~~json
+{ "status":"ERROR", "message":"Too many requests" }
+~~~
+
+### 500 Internal Server Error
+
+Something went wrong server-side that wasn't anticipated. Treat as
+transient.
+
+**Retry?** Yes, with backoff. If you see a sustained run of 500s,
+something is broken on the server side: alert and escalate, quoting
+the `X-Request-Id` header of a failing response (see section 1). For order
+*placement* specifically, see the §504 caveat — the same
+"don't retry blindly" logic applies. Inspect `/order/updates` (or
+the `orderUpdates` stream) — look for your `clOrdId` — before
+resending.
+
+This does not apply to `POST /order/flatten` or
+`POST /risk/liquidateAccounts`: a `500` there means the flatten or
+liquidation may be running. Do not resend it (see 504).
+
+### 501 Not Implemented
+
+`GET /market/optionAnalytics` with `exerciseStyle`, when this
+deployment cannot apply that override. Omit `exerciseStyle` to use
+the detected exercise style.
+
+**Retry?** No.
+
+### 502 Bad Gateway
+
+The platform's gateway couldn't reach a backend. Less specific than
+504 — usually a routing or backend-process problem.
+
+**Retry?** Yes, with backoff. For order endpoints, follow the same
+"check before retrying" rule as 504.
+
+### 503 Service Unavailable
+
+The platform or a backend is temporarily unable to serve. Common
+during maintenance windows and restarts (including a request that
+reached the trading service only after waiting through a restart:
+`ERROR_TRADING_SERVICE_NOT_READY`), or during a trading-service warm-up
+(`ERROR_INITIALIZING_CLIENT_FOR_TRADER`, placement only: the order was
+not placed).
+
+When the trading service - or, for `POST /order/place`, the order
+service for the order's market - is known to be unavailable, the
+order endpoints answer `503` at once, **with a `Retry-After` header**,
+instead of waiting for it. The trading service also counts as
+unavailable while the API's own connection to the trading platform
+is interrupted:
+
+* `POST /order/place`, `POST /order/cancel`, `PUT /order/modify`: the request
+  was **not sent** and nothing was changed. It is safe to send it
+  again after the delay; there is nothing to reconcile.
+* `GET /order/{orderId}`, and `GET /order/updates` when it cannot
+  answer without the trading service: the `503` says nothing about
+  the state of any order.
+* `GET /account/balances` and `GET /account/positions`, when they
+  cannot answer without the **account** service and it is known to be
+  unavailable, and `GET /account/fills` (always read from it) then too:
+  retry after the delay.
+* `POST /order/flatten` and `POST /risk/liquidateAccounts`, when the
+  risk service cannot be reached right now: nothing was flattened or
+  liquidated. It is safe to send it again after the delay.
+
+The same `503`, with the same `Retry-After`, also comes back when the
+trading service does not answer in full:
+
+* `GET /order/updates` and `GET /order/{orderId}`: a read the trading
+  service does not answer in full gets this `503`, never a shorter
+  list or a `404`. It says nothing about the state of any order.
+* `PUT /order/modify`: the trading service did not answer the lookup
+  of the order, so the modification was **not sent** and nothing was
+  changed. It is safe to send it again after the delay. A batch gets
+  `Retry-After` only when none of its modifications was sent.
+
+`POST /order/flatten` also answers `503` without a `Retry-After` when
+it could not confirm which accounts you may trade.
+`POST /risk/liquidateAccounts` does the same when the risk service is
+not ready to start a liquidation, for example while it is loading
+after a restart. In both cases nothing was flattened or liquidated,
+so send the request again shortly.
+
+A request still waiting for the trading service when it times out
+gets a `504` instead (below).
+
+**Not every `503` from an order change means "not sent".** A `503`
+with `result` `ERROR_SERVER_NOT_READY` means the trading service did
+not confirm the request: it **may or may not** have been applied.
+Reconcile it exactly as a `504` (below) before sending it again.
+When `POST /order/place` sent an order but did not get it confirmed
+(this `503`, or a `500`), the message names the order as
+`(orderId N)`, so you can check it with `GET /order/{orderId}`.
+A `503` with `result` `ERROR_TRADING_SERVICE_NOT_READY` means the trading
+service was not ready and did not act on the placement or
+modification - for example, it reached the service only after waiting
+through a restart. Nothing was placed or changed, and nothing will be
+later; send it again after a short delay.
+
+A symbol given without an exchange (`ES.H27` rather than
+`XCME:ES.H27`) is looked up in the instrument definitions. When that
+look-up fails because the service that holds them is not responding:
+
+* `GET /market/quotes`, `/market/depth`, `/market/trades`,
+  `/market/optionAnalytics`, `/market/optionVolSurface`,
+  `/reference/securityMargin`, `/reference/securityStatus`,
+  `/search/options`, `/search/optionSeries` and `/search/optionSpreads` answer `503` with a
+  `Retry-After` header: `Symbol ES.H27 cannot be looked up right now
+  because the security definition service is not responding. Retry
+  shortly.` So do `GET /reference/securityDefinitions` and
+  `GET /market/indicator` in the name form (when the indicator is fed
+  the symbol's bars).
+* `POST /order/place` answers `503` with a `Retry-After` header: `Nothing
+  was sent: symbol ES.H27 cannot be looked up right now because the
+  security definition service is not responding. It is safe to retry
+  shortly.` (in a batch, prefixed with the order's `batch[i]: `). No
+  order in the request was sent, so there is nothing to reconcile.
+
+`GET /search/options` and `GET /search/optionSeries` also answer
+`503` with a `Retry-After` header when the option list cannot be read
+in full: `The security definition service is not responding or its
+option catalogue reply was incomplete. Retry shortly.` On the
+WebSocket, the same symbol look-up failure arrives as an error frame
+with the `Symbol ... cannot be looked up right now ...` message. The
+connection and your other subscriptions stay up.
+
+Retry after a short delay. A look-up still waiting when the request
+times out gets a `504`.
+
+`GET /search/symbolGroups` answers `503` with a `Retry-After` header
+while it cannot read the exchange list for the same reason: `The
+exchange list cannot be read right now because the security definition
+service is not responding. Retry shortly.`
+
+`GET /v3/reference/health` requires no authentication. Call it with
+the `/v3` prefix: without a token the server cannot tell which
+version an unversioned path means, so `/reference/health` alone is
+refused with `401`. It reports the
+observed state of trading, accounts and risk: `503` / `DOWN` when
+trading or accounts is known unavailable, `200` / `DEGRADED` when
+only risk is unavailable, otherwise `200` / `UP`. `UNKNOWN` does not
+lower the status. It does not verify each market's order service,
+exchange connectivity, data freshness or completion of cache recovery.
+Handle each order response even when health reports `UP`.
+
+**Retry?** Yes. Honour `Retry-After`, then back off. Often resolves in
+seconds to minutes. For an order change without `Retry-After`,
+reconcile first, unless `result` is `ERROR_TRADING_SERVICE_NOT_READY` or
+`ERROR_INITIALIZING_CLIENT_FOR_TRADER`, or the message says
+`Nothing was sent`.
+
+### 504 Gateway Timeout
+
+The API answers `504` itself when a request has not finished in
+time: after 30 seconds for most endpoints, 60 seconds for
+`POST /order/flatten`, and 15 seconds for `POST /auth/login` (whose
+message is `Request timeout`). Set your HTTP client's timeout longer
+than that (for example 35 seconds, or 65 seconds for flatten). If
+your client gives up first, you get no answer at all and lose the
+`504`'s message, which for `/order/place` lists the orders that were
+accepted, not sent, or left with an unknown outcome. The outcome of
+an order request is then simply unknown, and you must reconcile it.
+**Critical for order placement.**
+
+* For read endpoints (balances, positions, updates) a 504 is just a
+  read timeout; retry with backoff is fine. Computation endpoints
+  such as `/market/indicator` and `/market/optionAnalytics` return
+  read 504s like `Indicator did not compute in time; please retry.`
+  — also safe to retry.
+* For **write endpoints** (`/order/place`, `/order/modify`,
+  `/order/cancel`), a 504 means the outcome is unknown — the order
+  may or may not have been accepted. **Do not retry blindly.** The
+  `/order/place` message reports submission progress observed at
+  timeout, with `orderId`s when available. An HTTP timeout does not
+  cancel work in progress. Reconcile unconfirmed orders before retrying.
+  Orders a `/order/place` 504 does not list as accepted or with an
+  unknown outcome were not placed and will not be placed later, so
+  they can be sent again; reconcile only the orders it lists as
+  accepted or with an unknown outcome.
+* For `POST /order/flatten` and `POST /risk/liquidateAccounts`, a
+  `504` or a `500` means the flatten or liquidation **may be
+  running**. Do not send it again: a second one sends a second set of
+  closing orders. Re-read `GET /account/positions`, and find the run
+  with `GET /risk/liquidationRuns`. (Exception: a flatten `504` whose
+  `message` begins `Nothing was flattened` timed out before anything
+  was sent, so you can send it again. A `POST /risk/liquidateAccounts`
+  sent with an `Idempotency-Key` replays its `504` to a retry with
+  the same key instead of starting again.)
+
+Attach a unique `clOrdId` (up to 128 characters) to every placement.
+Leading and trailing spaces are removed, and a longer value is cut to
+its first 128 characters without an error, so keep yours within 128
+characters or you will not find it again.
+On a 504, look for it in `GET /order/updates?orderState=ALL` (a login
+that is not itself an account adds `accountId=<account>`, or
+`accountId=ALL` for every account it may see) or the
+`orderUpdates` stream. If found, adopt its `orderId` and inspect its
+state; the order may already be filled, canceled or rejected. If it
+is missing, the outcome remains unknown: a delayed request or stale
+read can hide an order that exists or will still be created. No fixed
+number of polls proves non-execution. `clOrdId` is a correlation label,
+not a deduplication key. Keep the attempt unresolved and reconcile or
+escalate before deciding to place another trade. See the
+[Reconciliation Guide](reconciliation-guide.md).
+
+If a placement went out *without* a `clOrdId`, fall back to the
+heuristic: look for a freshly-placed order matching your account,
+symbol, side, and quantity within a tight time window. If you find
+one, investigate that `orderId`; matching fields alone cannot prove
+it is the same attempt. If none matches, the outcome is still unknown.
+Escalate instead of automatically placing the same trade again.
+
+The full recipe is in the
+[Reconciliation Guide](reconciliation-guide.md).
+
+~~~json
+{ "status":"ERROR", "message":"Gateway Timeout" }
+~~~
+
+---
+
+## 3. Per-status retry quick reference
+
+| Code | Retry? | Recommended action                                         |
+|------|:-----:|------------------------------------------------------------|
+| 200  | n/a   | Success                                                     |
+| 201  | n/a   | Created (placement success)                                 |
+| 207  | n/a   | Inspect each element                                        |
+| 400  | no    | Fix request                                                 |
+| 401  | yes\* | Token problem: log in again, then resend once. Account permission or login failure: fix the request |
+| 403  | no    | Fix permissions / contact support                           |
+| 404  | no    | Resource doesn't exist                                      |
+| 405  | no    | Use the documented HTTP method                              |
+| 409  | no    | Use an exchange-qualified symbol, correct a rejected modify, or use a new `run_id`; on `ERROR_DUPLICATE_ID` check your recent orders, then contact support |
+| 422  | no    | Not sent by the API; treat like a 400                       |
+| 429  | yes   | Honour `Retry-After`; backoff with jitter. Market-data symbol cap: request fewer symbols |
+| 500  | yes   | Backoff. Order placement, modify and cancel: check the orderUpdates stream / `/order/updates` first. Flatten and liquidation: do not resend; re-read positions |
+| 501  | no    | Omit the unsupported option                                 |
+| 502  | yes   | Same as 500                                                 |
+| 503  | yes\* | With `Retry-After`: not sent, retry after the delay. `ERROR_SERVER_NOT_READY`: reconcile as 504 first. `ERROR_TRADING_SERVICE_NOT_READY`, `ERROR_INITIALIZING_CLIENT_FOR_TRADER` or `Nothing was sent`: not applied, retry after a short delay |
+| 504  | yes\* | Read endpoints: backoff. Order changes: reconcile by `clOrdId` or `GET /order/{orderId}` first. Flatten and liquidation: do not resend; re-read positions |
+
+\* "yes" with mandatory recovery step.
+
+---
+
+## 4. Common error scenarios
+
+### Login throttled
+
+~~~bash
+$ curl -sX POST https://api.ironbeamapi.com/v3/auth/login \
+    -H 'Content-Type: application/json' \
+    -d '{"apikey":"YOUR_API_KEY"}'
+{"status":"ERROR","message":"Too many login requests"}
+# HTTP 429
+~~~
+
+Cause: more than 5 login attempts in a short window for that
+credential (keyed by username, or by the API key when no username is
+supplied). Fix: log in once, cache the token, reuse it.
+
+### Bad symbol
+
+~~~json
+{ "status":"ERROR", "message":"Unknown symbol: ZZZ.Q99" }
+# HTTP 400
+~~~
+
+Fix: use `/search/symbolFinder` or `/reference/securityDefinitions`
+to find a real symbol. An exchange prefix must be the instrument's own
+exchange (`XCME:ES.H27`, not `CME:ES.H27`): a market-data source (`CME`,
+`ICE`) or an exchange nickname (`NYMEX`, `CBOT`) names no instrument,
+and `POST /order/flatten` refuses it too. If you are sure the symbol
+exists, the definition lookup may have failed (this can follow a `504`
+during a security definition outage): retry later, and contact
+support if it persists. See [Symbol Format](symbol-format-guide.md).
+
+### Ambiguous symbol
+
+~~~json
+{ "status":"ERROR", "message":"Ambiguous symbol: ES.H27 -- use an exchange-qualified symbol, e.g. XCME:ES.H27" }
+# HTTP 409
+~~~
+
+Fix: send `XCME:ES.H27`.
+
+### Modify after fill
+
+~~~json
+{ "status":"OK", "result":"ERROR_NONE", "orderId":"987654322", "changed":false, "ok":true }
+# HTTP 200
+~~~
+
+A modify sent to an order that has already filled or been canceled
+changes nothing. For a short time after the order finished
+(typically 15 to 20 seconds) it is answered `200` with
+`"changed": false`, as above. After that the same request gets
+`404`: either `The order ID was not found.` with `result`
+`ERROR_UNKNOWN_ID`, or `Unknown orderId: 987654322` with no `result`.
+A `200` from modify therefore does not prove the order is still
+working, and `"changed": false` means nothing was changed. Check the
+order's state with `GET /order/{orderId}` or the `orderUpdates`
+stream. A finished order cannot be changed. If it filled, you already
+hold the resulting position: place a fresh order only if you want
+another trade.
+
+### Cancel a cancelled order
+
+~~~json
+{ "status":"ERROR", "message":"The order ID was not found.", "result":"ERROR_UNKNOWN_ID", "orderId":"987654321", "ok":false }
+# HTTP 404
+~~~
+
+Cancelling an order that has already been canceled or filled changes
+nothing. For a short time after the order finished (typically 15 to
+20 seconds) it is answered `200` with `result` `ERROR_NONE`; after
+that, with this `404`. Neither answer tells you how the order ended.
+Verify the account, order id and terminal state (`GET /order/{orderId}`
+or the `orderUpdates` stream) before treating the cancel as complete.
+A missing order alone does not prove cancellation.
+
+### JWT expired mid-session
+
+~~~json
+{ "status":"ERROR", "message":"Invalid or expired token" }
+# HTTP 401
+~~~
+
+Re-login (or, better, listen for the auto-refresh `Authorization`
+header that the server sends within the refresh window).
+
+### Access disabled
+
+~~~json
+{ "status":"ERROR", "message":"Access disabled" }
+# HTTP 401 or 403
+~~~
+
+Admin has disabled the user. Calls made with a token you already
+hold get `401`, and logging in again gets `403`, so a new login will
+not help. Contact support.
+
+### Account permission
+
+~~~json
+{ "status":"ERROR", "message":"Unauthorized or invalid accountId" }
+# HTTP 401
+~~~
+
+The `accountId` you passed isn't one your token has rights to act
+on. Check the `accounts` list returned by `GET /reference/userInfo`:
+it names the accounts you may act on.
+
+### Engine-rejected placement (HTTP 207)
+
+~~~json
+{
+  "orders": [
+    { "status":"OK",    "result":"ERROR_NONE", "orderId":"987654321" },
+    { "status":"ERROR", "result":"ERROR_SERVER_NOT_READY",
+      "message":"The trading service did not confirm this request. It may or may not have been applied: check the order (GET /order/{orderId} or /order/updates) before sending it again. (orderId 987654322)" }
+  ]
+}
+~~~
+
+Outer HTTP is 207: at least one order was placed and at least one
+failed. Don't resend the batch. Elements carry no HTTP status of
+their own, so decide what to do with each failed element from its
+`result`:
+
+* `ERROR_SERVER_NOT_READY`, `ERROR_SERVER_EXCEPTION` or
+  `ERROR_CLIENT_EXCEPTION`: the order was sent but not confirmed, so
+  it **may have been placed**. Its `message` ends with `(orderId N)`.
+  Check that order with `GET /order/{orderId}`, or look for your
+  `clOrdId`, before sending it again. Re-sending an order that did
+  get through places it twice.
+* Any other error `result`: that order was not placed. If its
+  `message` says the input was wrong, correct it, then send only
+  that order again.
+
+---
+
+## 5. Order-result code reference (extra detail)
+
+The order endpoints surface a typed `result` enum on top of the
+HTTP status. The mapping the server uses:
+
+| `result`                         | HTTP |
+|----------------------------------|:----:|
+| `ERROR_NONE`                     | 200/201 |
+| `ERROR_UNKNOWN_ID`               | 404 |
+| `ERROR_DUPLICATE_ID`             | 409 |
+| `ERROR_UPDATE_REJECTED`          | 409 |
+| `ERROR_TRADER_LACKS_PERMISSION_TO_ACCESS_ORDER` | 403 |
+| `ERROR_SUBMITTER_LACKS_PERMISSION_TO_ACCESS_ORDER` | 403 |
+| `ERROR_SERVER_NOT_READY`         | 503 — the trading service did not confirm the request; it may or may not have been applied (check before re-sending) |
+| `ERROR_TRADING_SERVICE_NOT_READY`       | 503 — the trading service did not act on the request; nothing was changed (safe to retry after a short delay) |
+| `ERROR_INITIALIZING_CLIENT_FOR_TRADER` | 503 — placement only: the trading service was not yet ready to place orders, and the order was not placed. Send it again after a short delay. Logging in again does not help. |
+| `ERROR_IN_PARAM`                 | 400 |
+| `ERROR_UPDATE_PARAM_INVALID`     | 400 |
+| `ERROR_ORDER_COMPONENT_NOT_ACTIVE`| 400 |
+| `ERROR_ORDER_COMPONENT_HAS_DIFFERENT_ORDER` | 400 |
+| `ERROR_BAD_ORDER_COMPONENT_LINK`       | 400 |
+| `ERROR_ACTIVE_ORDER_NOT_FOUND` | 400 |
+| `ERROR_MISSING_ORDER_INFO`    | 400 |
+| `ERROR_CLIENT_EXCEPTION`         | 500 |
+| `ERROR_SERVER_EXCEPTION`         | 500 |
+| `ERROR_ORDER_COMPONENT_ACTIVE_BEFORE_STARTUP` | 500 — the order was refused and not placed |
+
+On a `503` from an order change, use the table above: the `result`
+decides whether to reconcile or resend. Otherwise use the HTTP status
+to decide what to do, and use `result` to make your error logs more
+searchable. Batch elements carry no HTTP status of their own: decide
+on each element from its `result` (see the 207 scenario in section 4).
+
+---
+
+## 6. Errors on the WebSocket stream
+
+The `/stream` WebSocket has no HTTP status codes.
+
+Problems with the connection itself are not error frames: the server
+closes the socket with a WebSocket close code and a reason.
+
+* 1008 `Missing token`, `Invalid or expired token`, `Token revoked`,
+  or `Session revoked: ...` (on an open socket, after a logout or
+  revocation): log in again, then reconnect.
+* 1008 `Access disabled`: your user is disabled. Logging in again
+  will not help; contact support.
+* 1008 `Max concurrent sessions exceeded (3)`: close another of your
+  connections. Do not reconnect in a tight loop.
+* 1013 `Connection rate limit; retry after N ms`: wait at least N ms,
+  then reconnect with backoff.
+* 1011 `Error`, or 1006 with no reason (network loss, a missed
+  heartbeat, or a connection that could not keep up): reconnect with
+  backoff, wait for `hello`, re-subscribe and reconcile.
+
+See [Streaming Overview](streaming-overview.md#connection-lifecycle)
+for details.
+
+Errors on an open connection arrive as frames with the same
+`status`/`message` idea as the REST envelope:
+
+~~~json
+{ "operation":"error", "status":"ERROR", "message":"Unknown feed: quotez" }
+~~~
+
+The following errors additionally carry a machine-readable `code` field:
+
+* **`AUTH_EXPIRED`** — your token expired mid-session. The
+  connection stays up and **the feeds you already subscribed to keep
+  delivering**; expiry never interrupts a running stream. Only *new*
+  subscribes are refused (`Authentication expired; reconnect
+  required`); unsubscribes on existing feeds still work.
+  Re-authenticate and open a new socket when you need to add a
+  subscription — a live connection does not pick up a fresh token.
+* **`SUBSCRIPTION_LIMIT`** — you hit a per-user subscription cap.
+  The frame also carries `feed`, `symbol`, and `limit` so you can
+  see which budget is exhausted without parsing the message.
+  Unsubscribe something before retrying.
+* **`ACCESS_DENIED`** — your login may not subscribe to this feed
+  (`liquidations`, `adminrisk`). The frame also carries `feed`. Do
+  not retry.
+* **`UPSTREAM_UNAVAILABLE`** — the `liquidations` feed cannot be
+  started right now (`Liquidation run feed is unavailable`). The
+  frame also carries `feed`. Subscribe again after a short delay.
+
+Other errors (unknown feed, unknown or ambiguous symbol, missing
+permission, invalid accountId, a symbol that cannot be looked up
+right now) arrive as plain message-only error frames: log the
+`message` and fix the request. See
+[Streaming Overview](streaming-overview.md) for the full stream
+contract.
+
+The `orderUpdates` feed also sends `PRIORS_FAILED` in its `message`
+field when the account view cannot be verified, including mid-stream.
+Its envelope has `status: "OK"` and `orders: []`; this is a recovery
+marker, not an empty blotter. Preserve existing orders as unverified
+and follow the [stream recovery contract](streaming-overview.md#sendprior-semantics).
+
+---
+
+## 7. Implementing a robust client
+
+Minimal robust HTTP wrapper, in Python-flavoured pseudocode:
+
+~~~python
+def call(method, path, **kwargs):
+    for attempt in range(MAX_ATTEMPTS):
+        r = http(method, path, **kwargs)
+        if r.status_code == 401 and attempt == 0:
+            relogin()
+            continue
+        if r.status_code >= 500 and is_write(path):
+            # Preserve the response for endpoint-specific reconciliation.
+            # Never automatically retry a write with an unknown outcome.
+            return r
+        if r.status_code in (429, 500, 502, 503, 504):
+            # Prefer the server's Retry-After hint; fall back to backoff.
+            sleep(float(r.headers.get("Retry-After", 0)) or backoff(attempt))
+            continue
+        return r
+    raise RuntimeError("retries exhausted")
+~~~
+
+The same wrapper in JavaScript:
+
+~~~javascript
+async function call(method, path, body) {
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const r = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (r.status === 401 && attempt === 0) {
+      await relogin();          // refreshes `token`
+      continue;
+    }
+    if (r.status >= 500 && isWrite(path)) {
+      // Preserve the response for endpoint-specific reconciliation.
+      // Never automatically retry a write with an unknown outcome.
+      return r;
+    }
+    if ([429, 500, 502, 503, 504].includes(r.status)) {
+      // Prefer the server's Retry-After hint; fall back to backoff.
+      const retryAfter = Number(r.headers.get('Retry-After'));
+      await sleep(retryAfter > 0 ? retryAfter * 1000 : backoff(attempt));
+      continue;
+    }
+    return r;
+  }
+  throw new Error(`retries exhausted: ${method} ${path}`);
+}
+~~~
+
+Key takeaways:
+
+* Re-login on 401 — but only once per call to avoid loops.
+* Back off on 429 and read 5xx responses; honor `Retry-After` when
+  present, use jitter otherwise.
+* Handle write 5xx responses using that endpoint's outcome rules. A
+  pre-send refusal is retryable; an unknown outcome needs reconciliation.
+  A network error during a write also leaves the outcome unknown.
+* Do not swallow 207 — it has per-element details you must inspect.
+
+---
+
+## 8. Cross-references
+
+* [Reconciliation Guide](reconciliation-guide.md) — the 504-on-write
+  recovery pattern in detail, including `clOrdId` best practice.
+* [Order Lifecycle](order-lifecycle.md) — terminal states and what
+  they imply about retry.
+* [Streaming Overview](streaming-overview.md) — the WebSocket
+  contract behind the error frames in §6.
+* [Indicators API](indicators-api.md) — indicator names, parameters,
+  and the compute-timeout 504.
+* [Getting Started](getting-started.md) — the basic happy path
+  these guides protect.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

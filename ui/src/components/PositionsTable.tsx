@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import type { Position, AvailableTypes } from '../types';
-import { getReview } from '../api';
-import type { ReviewData } from '../api';
+import { formatPrice } from '../format';
 
 const ASSET_CLASS_TO_TYPE: Record<string, keyof AvailableTypes> = {
   us_equity: 'stock',
@@ -17,7 +16,7 @@ export interface SellResult {
 
 interface PositionsTableProps {
   positions: Position[];
-  onSell: (symbol: string) => Promise<SellResult | null>;
+  onSell: (position: Position) => Promise<SellResult | null>;
   availableTypes: AvailableTypes;
   totalHeat: number;
 }
@@ -34,7 +33,7 @@ const COLUMNS: { key: SortKey; label: string; cls: string }[] = [
   { key: 'limit_price',      label: 'Limit',   cls: 'col-number' },
   { key: 'market_value',     label: 'Mkt Val', cls: 'col-number' },
   { key: 'unrealized_pl',    label: 'P&L',     cls: 'col-number' },
-  { key: 'unrealized_plpc',  label: 'P&L %',   cls: 'col-number' },
+  { key: 'pl_of_equity',     label: 'P&L % Eq', cls: 'col-number' },
   { key: 'heat',             label: 'Heat',    cls: 'col-number' },
   { key: 'to_stp',           label: '% Stop',  cls: 'col-number' },
   { key: 'to_lim',           label: '% Lim',   cls: 'col-number' },
@@ -45,7 +44,6 @@ function formatCurrency(value: number): string {
     minimumFractionDigits: 2, maximumFractionDigits: 2,
   }).format(value);
 }
-function formatPrice(value: number): string { return value.toFixed(2); }
 function formatPercent(value: number): string { return (value * 100).toFixed(2) + '%'; }
 function formatSignedPct(value: number): string {
   return `${value >= 0 ? '+' : ''}${(value * 100).toFixed(2)}%`;
@@ -72,89 +70,12 @@ function sortPositions(positions: Position[], key: SortKey, dir: SortDir): Posit
   });
 }
 
-function FormattedReview({ data }: { data: ReviewData }) {
-  const content = data.content ?? '';
-  let promptText = '';
-  let jsonObj: Record<string, unknown> | null = null;
-
-  if (data.record) {
-    jsonObj = data.record;
-    if (typeof jsonObj.response === 'object' && jsonObj.response !== null) {
-      jsonObj = jsonObj.response as Record<string, unknown>;
-    }
-  } else {
-    const promptMatch = content.match(/---\s*PROMPT\s*---\s*\n([\s\S]*?)(?=\n---\s*RESPONSE\s*---)/);
-    const respMatch = content.match(/---\s*RESPONSE\s*---\s*\n([\s\S]*?)(?=\n---\s*PARSED\s*---|$)/);
-
-    if (promptMatch) {
-      promptText = promptMatch[1].replace(/\nStep \d:[\s\S]*$/, '').trim();
-    }
-    if (respMatch) {
-      const text = respMatch[1].trim();
-      const jsonMatch = text.match(/\{[\s\S]*\}\s*$/);
-      if (jsonMatch) {
-        try { jsonObj = JSON.parse(jsonMatch[0]); } catch { /* skip */ }
-      }
-    }
-    if (!jsonObj) {
-      const parsedMatch = content.match(/---\s*PARSED\s*---\s*\n([\s\S]*?)$/);
-      if (parsedMatch) {
-        try { jsonObj = JSON.parse(parsedMatch[1].trim()); } catch { /* skip */ }
-      }
-    }
-  }
-
-  if (!jsonObj) {
-    return <pre className="review-content">{content || 'No review content available'}</pre>;
-  }
-
-  return (
-    <div className="review-formatted">
-      {promptText && <div className="review-prompt">{promptText}</div>}
-      <div className="review-response">
-        {Object.entries(jsonObj).map(([key, val]) => (
-          <div key={key} className="review-field">
-            <span className="review-field-key">{key}</span> {String(val)}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export default function PositionsTable({ positions, onSell, availableTypes, totalHeat }: PositionsTableProps) {
-  const [confirmSymbol, setConfirmSymbol] = useState<string | null>(null);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const [selling, setSelling] = useState<string | null>(null);
-  const [closingSymbols, setClosingSymbols] = useState<Set<string>>(new Set());
+  const [closingKeys, setClosingKeys] = useState<Set<string>>(new Set());
   const [sortKey, setSortKey] = useState<SortKey>('unrealized_pl');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
-  const [reviewData, setReviewData] = useState<ReviewData | null>(null);
-  const [reviewError, setReviewError] = useState<string | null>(null);
-  const [reviewLoading, setReviewLoading] = useState(false);
-  const [reviewSymbol, setReviewSymbol] = useState<string>('');
-
-  async function handleSymbolClick(symbol: string) {
-    setReviewData(null);
-    setReviewError(null);
-    setReviewLoading(true);
-    setReviewSymbol(symbol);
-    try {
-      const data = await getReview(symbol);
-      if (data) setReviewData(data);
-      else setReviewError(`No review found for ${symbol}.`);
-    } catch (err) {
-      setReviewError(err instanceof Error ? err.message : 'Failed to load review.');
-    } finally {
-      setReviewLoading(false);
-    }
-  }
-
-  function closeReview() {
-    setReviewData(null);
-    setReviewError(null);
-    setReviewSymbol('');
-  }
-
   function handleSort(key: SortKey) {
     if (key === sortKey) {
       setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
@@ -166,27 +87,35 @@ export default function PositionsTable({ positions, onSell, availableTypes, tota
 
   const sorted = sortPositions(positions, sortKey, sortDir);
 
-  const totalValue = positions.reduce((s, p) => s + p.market_value, 0);
-  const totalPL    = positions.reduce((s, p) => s + p.unrealized_pl, 0);
-  const totalCost  = totalValue - totalPL;
-  const totalPLPct = totalCost !== 0 ? totalPL / totalCost : 0;
+  // A row is one instrument (two contract months of one root are two rows).
+  function rowKey(pos: Position) {
+    return `${pos.symbol}|${pos.expiry}|${pos.side}`;
+  }
 
-  async function handleSell(symbol: string) {
-    if (confirmSymbol !== symbol) {
-      setConfirmSymbol(symbol);
+  async function handleSell(pos: Position) {
+    const key = rowKey(pos);
+    if (confirmKey !== key) {
+      setConfirmKey(key);
       return;
     }
-    setSelling(symbol);
-    setConfirmSymbol(null);
+    setSelling(key);
+    setConfirmKey(null);
     try {
-      const result = await onSell(symbol);
+      const result = await onSell(pos);
       if (result?.order_id) {
-        setClosingSymbols(prev => new Set(prev).add(symbol));
+        setClosingKeys(prev => new Set(prev).add(key));
       }
     } finally {
       setSelling(null);
     }
   }
+
+  const totalValue = positions.reduce((s, p) => s + p.market_value, 0);
+  const totalPL    = positions.reduce((s, p) => s + p.unrealized_pl, 0);
+  // Same basis as the rows (fraction of account equity), so the column sums
+  // to this. Over cost it read −7.45%: P&L over $52.8k of contract notional
+  // and share cost, in a $38.5k account.
+  const totalPLPct = positions.reduce((s, p) => s + p.pl_of_equity, 0);
 
   return (
     <>
@@ -229,25 +158,26 @@ export default function PositionsTable({ positions, onSell, availableTypes, tota
             <tbody>
               {sorted.map(pos => {
                 const plClass = pos.unrealized_pl >= 0 ? 'positive' : 'negative';
-                const isConfirming = confirmSymbol === pos.symbol;
-                const isSelling = selling === pos.symbol;
-                const isClosing = closingSymbols.has(pos.symbol);
+                const key = rowKey(pos);
+                const isConfirming = confirmKey === key;
+                const isSelling = selling === key;
+                const isClosing = closingKeys.has(key);
                 const typeKey = ASSET_CLASS_TO_TYPE[pos.asset_class] ?? 'stock';
-                const tradable = availableTypes[typeKey];
+                // A futures root's own session first: ES (the class flag) can
+                // be open while a grain or livestock contract is shut.
+                const tradable = pos.open_now ?? availableTypes[typeKey];
                 const stopStr  = pos.has_broker_stop ? formatPrice(pos.stop) : `~${formatPrice(pos.stop)}`;
                 const limitStr = pos.has_broker_limit ? formatPrice(pos.limit_price) : `~${formatPrice(pos.limit_price)}`;
 
                 return (
-                  <tr key={`${pos.symbol}|${pos.expiry}|${pos.side}`}>
+                  <tr key={key}>
                     <td className="col-symbol">
-                      <button className="symbol-link" onClick={() => handleSymbolClick(pos.symbol)}>
-                        {pos.symbol}
-                        {pos.expiry && <span className="text-muted"> {pos.expiry.slice(0, 6)}</span>}
-                      </button>
+                      {pos.symbol}
+                      {pos.expiry && <span className="text-muted"> {pos.expiry.slice(0, 6)}</span>}
                       {/* FX: the broker's quote is often the reciprocal of the
                           pair as traded — a short USD/JPY arrives as a long
                           JPY/USD. Show both so the row reconciles with the
-                          journal without contradicting get_positions. */}
+                          trader's own orders without contradicting the broker. */}
                       {pos.inverse && (
                         <div className="text-muted position-inverse">
                           ≡ {pos.inverse.side} {formatQty(pos.inverse.qty)} {pos.inverse.symbol} @ {formatPrice(pos.inverse.price)}
@@ -261,7 +191,7 @@ export default function PositionsTable({ positions, onSell, availableTypes, tota
                     <td className={`mono ${pos.has_broker_limit ? '' : 'text-muted'}`}>{limitStr}</td>
                     <td className="mono">{formatCurrency(pos.market_value)}</td>
                     <td className={`mono ${plClass}`}>{formatSignedCurrency(pos.unrealized_pl)}</td>
-                    <td className={`mono ${plClass}`}>{formatSignedPct(pos.unrealized_plpc)}</td>
+                    <td className={`mono ${plClass}`}>{formatSignedPct(pos.pl_of_equity)}</td>
                     <td className="mono">{formatPercent(pos.heat)}</td>
                     <td className="mono">{formatPercent(pos.unrealized_pl < 0 ? pos.to_stp : 0)}</td>
                     <td className="mono">{formatPercent(pos.unrealized_pl >= 0 ? pos.to_lim : 0)}</td>
@@ -272,17 +202,18 @@ export default function PositionsTable({ positions, onSell, availableTypes, tota
                         <span className="selling-text">Closing…</span>
                       ) : isConfirming ? (
                         <span className="confirm-group">
-                          <button className="btn-confirm" onClick={() => handleSell(pos.symbol)}>Yes</button>
-                          <button className="btn-cancel"  onClick={() => setConfirmSymbol(null)}>No</button>
+                          <button className="btn-confirm" onClick={() => handleSell(pos)}>Yes</button>
+                          <button className="btn-cancel"  onClick={() => setConfirmKey(null)}>No</button>
                         </span>
                       ) : (
                         <button
                           className="btn-sell"
-                          onClick={() => handleSell(pos.symbol)}
+                          onClick={() => handleSell(pos)}
                           disabled={!tradable}
-                          title={tradable ? 'Sell position' : 'Market closed'}
+                          title={tradable ? 'Close the position (its working orders are cancelled first)'
+                            : tradable === null ? 'Market state unknown' : 'Market closed'}
                         >
-                          {tradable ? 'Sell' : 'Closed'}
+                          {tradable ? 'Sell' : tradable === null ? 'Unknown' : 'Closed'}
                         </button>
                       )}
                     </td>
@@ -311,27 +242,6 @@ export default function PositionsTable({ positions, onSell, availableTypes, tota
         </div>
       )}
 
-      {(reviewData || reviewLoading || reviewError) && (
-        <div className="review-backdrop" onClick={closeReview}>
-          <div className="review-modal" onClick={e => e.stopPropagation()}>
-            <div className="review-header">
-              <span className="review-title">
-                {reviewSymbol || reviewData?.symbol || ''} — Review
-              </span>
-              <button className="review-close" onClick={closeReview}>×</button>
-            </div>
-            <div className="review-body">
-              {reviewLoading ? (
-                <div className="review-loading">Loading review…</div>
-              ) : reviewError ? (
-                <div className="review-loading">{reviewError}</div>
-              ) : reviewData ? (
-                <FormattedReview data={reviewData} />
-              ) : null}
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }

@@ -1,0 +1,1253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Order Lifecycle - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Order Lifecycle</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Order Lifecycle</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Order Lifecycle
+
+## What this guide covers
+
+The complete state machine an order moves through from the moment you
+call `POST /order/place` to the moment it is in a terminal state.
+Every status the server actually emits is documented, every transition
+is explained, and the rules around partial fills, cancellations,
+modifications, and queueing across exchange-session boundaries are
+spelled out.
+
+---
+
+## 1. Mental model
+
+An Ironbeam order is a logical entity that lives on the server. You
+create one by `POST /order/place`. You observe its state by:
+
+* polling `GET /order/updates`, or
+* subscribing to the `orderUpdates` streaming channel (recommended for
+  anything real-time — see the
+  [Streaming Overview](streaming-overview.md)).
+
+Both surfaces return the same conceptual data: a list of orders, each
+of which contains its `MAIN` leg (the entry), any attached bracket
+exits, and for each leg its cumulative fill information and its status.
+
+A single API order may contain one or several legs: a `FAST_ORDER`
+is one leg, while an `ORDER` with bracket exits has a parent and two
+children. They share one `orderId`.
+
+This guide picks up *after* placement. The fields you place with —
+order types, `duration`, `priceOffset`, `isTrail`, and friends — are
+defined in [Order Types & Time-In-Force](order-types-and-tif.md).
+
+---
+
+## 2. State transitions
+
+| From | To | When |
+|---|---|---|
+| (new order) | `NEW` | The exchange acknowledges the order. This is normally the first status a new order reports. |
+| (new order) | `REJECTED` | Pre-trade checks or the exchange refuse the order. |
+| (new order) | `QUEUED_NEW` | The market is closed, halted, or in a phase that does not accept this order. |
+| (new leg) | `WAITING` | The server has accepted a leg but not yet sent it to the exchange. |
+| `QUEUED_NEW` | `PENDING_NEW` | The market accepts the order; the server releases it to the exchange. |
+| `QUEUED_NEW` | `CANCELED` | You cancel the order while the server is holding it. |
+| `WAITING` | `NEW`, `QUEUED_NEW` or `REJECTED` | The server releases the leg, then as for a new order. |
+| `WAITING` | `CANCELED` | The order ends before the leg is sent. |
+| `PENDING_NEW` | `NEW` | The exchange acknowledges the order. |
+| `PENDING_NEW` | `REJECTED` | The exchange refuses the order. |
+| `SUBMITTED` | `NEW` | The next exchange report arrives (rare; see the status reference below). |
+| `NEW` | `PARTIALLY_FILLED` | First partial fill. |
+| `NEW` | `FILLED` | The whole quantity fills at once. |
+| `PARTIALLY_FILLED` | `PARTIALLY_FILLED` | More partial fills. |
+| `PARTIALLY_FILLED` | `FILLED` | The rest of the quantity fills. |
+| `NEW`, `PARTIALLY_FILLED`, `REPLACED` | `PENDING_REPLACE` | You send a modify. |
+| `PENDING_REPLACE` | `REPLACED` | The exchange confirms the modify. The order keeps working at the new values. |
+| `REPLACED` | `PARTIALLY_FILLED`, `FILLED`, `PENDING_REPLACE`, `PENDING_CANCEL`, `CANCELED` | The order's next event: a fill, another modify, or a cancel. |
+| `NEW`, `PARTIALLY_FILLED`, `REPLACED` | `QUEUED_CANCEL` | You cancel while the market is closed, halted or not accepting cancels. |
+| `QUEUED_CANCEL` | `PENDING_CANCEL` | The market accepts cancels again; the server sends the held cancel. |
+| `NEW`, `PARTIALLY_FILLED`, `REPLACED` | `PENDING_CANCEL` | You send a cancel. |
+| `PENDING_CANCEL` | `CANCELED` | The exchange confirms the cancel. |
+| `PENDING_CANCEL` | previous status, or `FILLED` | The cancel is refused: the leg returns to its previous status (for example `NEW`), or shows `FILLED` if a fill won the race. |
+| `NEW`, `PARTIALLY_FILLED` | `EXPIRED` | The time in force ends (on the unfilled remainder). |
+
+`FILLED`, `CANCELED`, `REJECTED` and `EXPIRED` are terminal: no
+further transitions.
+
+A modification keeps the same `orderId`: it doesn't create a new
+order. The order keeps working at the new price/quantity, and its leg
+usually shows `REPLACED` until its next event.
+
+---
+
+## 3. Status reference
+
+These are the values the API actually emits via the `OrderStatus` enum.
+Every status here can appear on an `/order/updates` record (and the
+`orderUpdates` stream). `GET /account/fills` has its own status list:
+a fill record normally shows `FILLED` or `PARTIALLY_FILLED`, the list
+spells the canceled state `CANCELLED`, has no `WAITING`, and includes
+`COMPLETE`, `UNKNOWN` and `INVALID`. They're grouped roughly in the
+order you'll encounter them in the lifecycle.
+
+The enum carries seven additional values that this server does not
+currently emit (`DONE_FOR_DAY`, `STOPPED`, `SUSPENDED`, `CALCULATED`,
+`ACCEPTED_FOR_BIDDING`, `CANCEL_REJECTED`, `ORDER_NOT_FOUND`).
+They're listed at the end so client code can treat them defensively
+if a future upstream surfaces them.
+
+### Pre-engine
+
+| Status         | What it means                                              |
+|----------------|------------------------------------------------------------|
+| `QUEUED_NEW`   | The server accepted the order but the market cannot take it yet: the market is closed or halted, or it is in an opening or closing phase that does not accept this kind of order (for example, on CME a market order waits through the pre-open, and a GTC order of any other kind waits through the post-close). The server holds the order and releases it as `PENDING_NEW` as soon as the market accepts it. The most common case is an order placed outside trading hours: the server queues it and submits it at the open. |
+| `WAITING`      | A leg the server has accepted but not yet sent to the exchange. Bracket exits do not appear on the order before the entry fills. |
+| `PENDING_NEW`  | Sent to the exchange and waiting for its acknowledgement. You see it when an order held as `QUEUED_NEW` is released to the exchange, or when the server refuses a cancel or modify sent before the exchange has acknowledged the order. Next: `NEW` or `REJECTED`. |
+| `SUBMITTED`    | Sent to the exchange, but the exchange's report did not carry a status we could use (for example, the exchange refused a cancel or modify sent before it acknowledged the order). Rarely seen; the next exchange report moves it on, normally to `NEW`. |
+
+### Working at the exchange
+
+| Status              | What it means                                       |
+|---------------------|-----------------------------------------------------|
+| `NEW`               | Live at the exchange; can fill, modify, cancel.     |
+| `PARTIALLY_FILLED`  | Some quantity has filled; the rest is still working. `filledQuantity > 0 && < quantity`. |
+
+### Modify / cancel in flight
+
+| Status            | What it means                                       |
+|-------------------|-----------------------------------------------------|
+| `QUEUED_CANCEL`   | A cancel was accepted while the market is closed or halted, or in a period that does not accept cancels (such as the no-cancel period just before an open). The server holds the cancel and sends it when the market accepts cancels again (the leg then shows `PENDING_CANCEL`); until then the order is still working. Modifies are not held: a modify of an order that is at the exchange, or waiting for the open (`QUEUED_NEW`), sent while the market is closed, halted or in a no-cancel period, is refused, even after a `200` response. The order keeps its previous price and quantity, and its `statusMsg` says it cannot be modified while the market is closed. Cancel and re-place instead. |
+| `PENDING_REPLACE` | Modify request sent, awaiting exchange ack.         |
+| `REPLACED`        | The exchange confirmed a modify. The order is working at its new price/quantity and keeps showing `REPLACED` until its next event (a fill, a cancel, another modify). Treat it as working, like `NEW` or `PARTIALLY_FILLED`; `filledQuantity` shows any fills from before the modify. A modify of a partly filled order may be confirmed as `PARTIALLY_FILLED` instead. |
+| `PENDING_CANCEL`  | Cancel request sent, awaiting exchange ack.         |
+
+### Terminal
+
+Once an order is in a terminal state, it will not move again. Your
+local view can stop tracking it.
+
+| Status            | What it means                                                  |
+|-------------------|----------------------------------------------------------------|
+| `FILLED`          | Cumulative fill quantity equals the order quantity.            |
+| `CANCELED`        | Cancellation acknowledged.                                     |
+| `REJECTED`        | Pre-trade or exchange rejection; never worked.                 |
+| `EXPIRED`         | The order's time in force ran out before it filled: a DAY order at the end of its trading session, or a GTC order when the exchange's maximum lifetime for it is reached. Any fills already received stand. |
+
+### Reserved / not currently emitted
+
+These values exist in the `OrderStatus` enum (mostly inherited from FIX
+4.x) but the server does not currently assign them. Code defensively if
+you see one — they may surface in a future release.
+
+| Status                  | Reserved meaning |
+|-------------------------|------------------|
+| `DONE_FOR_DAY`          | Session ended with the order still working. |
+| `STOPPED`               | Stop level reached but no execution. |
+| `SUSPENDED`             | Exchange paused the order. |
+| `CALCULATED`            | End-of-day calculation step. |
+| `ACCEPTED_FOR_BIDDING`  | Auction/bidding match acknowledgement. |
+| `CANCEL_REJECTED`       | Not currently emitted. When a cancel or modify is refused, the leg keeps the status it already had (for example `NEW`, `PARTIALLY_FILLED`, or `FILLED` if a fill won the race), and `statusMsg` may carry the reason. |
+| `ORDER_NOT_FOUND`       | Not currently emitted. A modify or cancel that names an `orderId` the server does not recognize gets a `404` response; no order record carries this status. |
+
+> **Note on spelling.** Order statuses use the single-L spelling
+> `CANCELED`. Records from `GET /account/fills` may also carry the
+> legacy double-L spelling `CANCELLED`. Treat both as identical.
+
+---
+
+## 4. Order ID and leg ID
+
+Two identifiers are surfaced to clients:
+
+* **`orderId`** — the server-assigned identifier returned when you
+  successfully `POST /order/place`. This is your handle for every
+  follow-up call: modify, cancel, and `/order/updates` queries.
+  Capture it from the place response. Since 2026-07-21 it is emitted
+  as a JSON **string**. Treat it as opaque: store it and send it back
+  exactly as you received it, and do not convert it to a number (some
+  ids exceed JavaScript's safe-integer range 2^53 - 1).
+* **`legId`** — present on each leg inside the order. Useful when you
+  need to refer to a specific bracket leg (e.g. the stop-loss leg vs
+  the entry leg) rather than the whole order. For most clients this
+  is informational.
+
+> **Legacy names removed.** Prior to 2026-07-21 the leg-list field was
+> named `orders` (inner) and the leg identifier was named `subOrderId`.
+> Both were emitted alongside the new names during a migration window
+> that ended 2026-08-18; they are no longer emitted. Read `legs` and
+> `legId`.
+
+Fills from `/account/fills` are *not* correlated to the parent order
+by matching the place-response `orderId`. The endpoint reports each
+fill's `orderId` as a composite string in the form
+`accountId-orderRecordId` (e.g. `ABC1234567-1-10767241765064014598-4532`)
+— this is **not** the `orderId` returned by
+`POST /order/place`. To tie a fill back to its order, match by
+`exchSym` + `side` + time, or remove your account id and the dash
+after it from the start of the fill's `orderId`; what remains is the
+`legId` of the leg it filled on `/order/updates`. For example, fill
+`orderId` `ABC1234567-1-10767241765064014598-4532` on account
+`ABC1234567-1` belongs to the leg with `legId`
+`10767241765064014598-4532`. Do not split on the first `-`: account
+ids and leg ids can both contain dashes.
+
+> **Client-supplied correlation id (clOrdId).** You may attach your own
+> `clOrdId` to `/order/place` (the legacy alias `client_tag` is also
+> accepted). It is echoed back on each `/order/updates` record so you can
+> re-associate orders with your own identifiers across a reconnect. The
+> server-issued `orderId` remains the handle for modify/cancel. See the
+> [Reconciliation Guide](reconciliation-guide.md) for recovering from
+> network failures during placement.
+
+---
+
+## 5. Partial fills
+
+A working order quantity Q can fill in any number of partial chunks
+whose sizes add up to Q. Each partial fill produces:
+
+1. A status transition from `NEW` (or `PARTIALLY_FILLED`) to
+   `PARTIALLY_FILLED`.
+2. An incremental update to `filledQuantity` and `avgFillPrice` on
+   the leg (`legs[j]`), not on the order record.
+3. A new entry appended to that leg's `fills` array, each with its
+   own `fillQuantity`, `fillPrice`, `fillTime` (RFC 3339 string, UTC,
+   with a 9-digit fraction; it is when our trading service recorded
+   the fill, at millisecond resolution, so the last six fraction
+   digits are zero), and `sessionDate` (the trading session the fill
+   was booked to, ISO `yyyy-MM-dd`). `fillQuantity` is signed by the
+   side of the fill: positive for a buy and **negative for a sell**
+   (a 2-lot sell fill is `-2`). The leg's `quantity` and
+   `filledQuantity` are always positive, so on a `SELL` leg the
+   `fillQuantity` values add up to minus `filledQuantity`. Do not
+   apply the side to `fillQuantity` a second time.
+4. A separate fill record observable via `/account/fills`.
+
+When `filledQuantity == quantity`, the status transitions to `FILLED`
+and the order is terminal. (`exchSym` values use the exchange-qualified
+symbol format — see the [Symbol Format Guide](symbol-format-guide.md).)
+
+~~~json
+{
+  "orderId":  "234234",
+  "orderType":"ORDER",
+  "legs": [{
+    "role":            "MAIN",
+    "isTrail":         false,
+    "legId":           "10767241765064014598-4532",
+    "accountId":       "ABC1234567-1",
+    "exchSym":         "XCME:ES.U26",
+    "side":            "BUY",
+    "quantity":        3.0,
+    "kind":       "LIMIT",
+    "limitPrice":      2000.0,
+    "duration":        "DAY",
+    "filledQuantity":  3,
+    "avgFillPrice":    1999.75,
+    "status":     "FILLED",
+    "updateTime":      "2026-07-19T23:32:02.553000000Z",
+    "fills": [
+      { "exchSym":"XCME:ES.U26", "fillQuantity":1, "fillPrice":1999.50, "fillTime":"2026-07-19T23:32:02.353000000Z", "sessionDate":"2026-07-19" },
+      { "exchSym":"XCME:ES.U26", "fillQuantity":1, "fillPrice":1999.75, "fillTime":"2026-07-19T23:32:02.453000000Z", "sessionDate":"2026-07-19" },
+      { "exchSym":"XCME:ES.U26", "fillQuantity":1, "fillPrice":2000.00, "fillTime":"2026-07-19T23:32:02.553000000Z", "sessionDate":"2026-07-19" }
+    ]
+  }]
+}
+~~~
+
+### 5.1 Wire changes landed 2026-07-21
+
+The `/order/updates` payload and `/order/place` response received a
+compatibility-preserving cleanup pass on 2026-07-21:
+
+* **`orderId` in every RESPONSE → JSON string.** Some server-
+  assigned ids exceed JavaScript's `Number.MAX_SAFE_INTEGER`
+  (2^53 - 1) and were silently truncated by JS clients when emitted
+  as a raw number. This covers the place response and the echoes on
+  cancel, modify, and flatten responses. Treat every id as an opaque
+  string and do not parse it as a number (the ids in a
+  `POST /order/flatten` response are not always numeric). REQUESTS
+  must send the id as a JSON string too: since 2026-08-24 an unquoted
+  number (`{ "orderId": 987654321 }`) in `PUT /order/modify` or
+  `POST /order/cancel` is refused with `400`
+  (`orderId must be a JSON string`). Send back exactly the string you
+  received.
+* **Timestamp fields → RFC 3339 strings.** The four order-update
+  timestamps `updateTime` (order), leg `updateTime`, `fillTime`, and
+  position `updateTime` are now UTC strings in one uniform format
+  with a fixed 9-digit fraction (e.g.
+  `"2026-07-19T23:32:02.353000000Z"`). The pre-cleanup wire emitted
+  raw epoch integers on MIXED units (nanoseconds for the order,
+  fill, and position timestamps; milliseconds for the leg), which
+  both truncated in JavaScript (nanos exceed 2^53 − 1) and invited
+  unit confusion. The leg `updateTime` and `fillTime` sources have
+  millisecond resolution, so their sub-millisecond digits are always
+  zero.
+* **New `sessionDate` on fills.** Each fill carries a trading session
+  date (ISO `yyyy-MM-dd`), taken from the order leg's most recent
+  update. For DAY orders this is the session the fill occurred in —
+  removing the fillTime-vs-session ambiguity around session close.
+  For orders that work across multiple sessions (e.g. GTC), fills
+  from earlier sessions carry the LATEST session's date.
+* **New `statusMsg` on rejected/canceled legs.** When the exchange or
+  engine supplies a reason (e.g. band violation, risk block), the
+  text is now surfaced on the leg's `statusMsg` field instead of
+  being buried in server logs. Usually a human-readable sentence;
+  occasionally a short code-like token when no descriptive text was
+  supplied. Absent on happy-path legs.
+* **Inner leg-list renamed `orders` → `legs`; leg identifier
+  renamed `subOrderId` → `legId`.** Removes the ambiguity between
+  the outer `orders` (one record per order) and the inner `orders`
+  (that order's legs).
+  The legacy names were emitted alongside the new ones until
+  2026-08-18 and have since been removed. The rename applies to
+  REQUESTS as well: `/order/place`, `/order/modify` and
+  `/order/cancel` all take the leg array under `legs`. The outer
+  `/order/updates` envelope is unaffected — that array is still
+  `orders`, because it is a list of order records, not legs.
+* **`positionsAccount` emit policy tightened.** The account-position
+  array is now emitted **only** for the POSITION_ORDER /
+  POSITION_STOP_LOSS / POSITION_TAKE_PROFIT order types, where it
+  carries meaning. Previously it could appear (populated — the key
+  was always omitted when empty) on any order type that had received
+  account-position data, which read misleadingly as "current account
+  positions". Other order types no longer emit it at all. Clients
+  that used the stray field as a proxy for account positions should
+  read `GET /account/positions` (or the positions stream) instead.
+
+### 5.2 Multileg / spread orders — current limitations
+
+For spread (multileg) orders, the leg's own fields (`exchSym`,
+`side`, `quantity`, `filledQuantity`, `avgFillPrice`, `status`)
+describe the spread itself: the combination you traded. Its
+`fills[]` can hold fills on the spread symbol and also fills on the
+individual outright legs, each with its own `exchSym`. Both views
+describe the same execution, so do not add their quantities
+together. Account positions are reported for the outright legs
+only; reconcile spread positions through `GET /account/positions`
+and `GET /account/fills`.
+
+---
+
+## 6. Modifications
+
+`PUT /order/modify` lets you change price and/or quantity on a
+working order without cancelling it; the order keeps its `orderId`.
+The exchange handles the change as a cancel/replace and applies its
+own queue-priority rules, so do not count on keeping your place in
+the queue: a price change normally loses it. Conceptually:
+
+~~~
+NEW (or PARTIALLY_FILLED) → PENDING_REPLACE → REPLACED (still working, at the new values)
+~~~
+
+The same `orderId` is preserved. A modify of an order that has
+already finished (filled, cancelled, rejected or expired) changes
+nothing. For a short time after the order finished it returns 200
+with `result` `ERROR_NONE` and `changed: false`; after that it
+returns 404. Check `changed` and read the order back rather than
+relying on the HTTP status. Modifying a leg of a bracket order takes a
+`STOP_LOSS` or `TAKE_PROFIT` role inside `legs[]` rather than
+`MAIN`. Modifying a standalone position-attached order takes the
+matching `POSITION_STOP_LOSS` or `POSITION_TAKE_PROFIT` role — use
+the same role name you used at place-time.
+
+### Field applicability per role
+
+Each role accepts a specific set of fields. Sending a field the role
+does not accept returns 400 with a message naming the field and role
+(for example `field "isTrail" is not valid for role "STOP_LOSS"`).
+A field the table marks as ignored is accepted and has no effect. A
+modify whose only fields are ignored ones returns 400 "No supported
+fields provided to modify".
+
+| Role                                            | Editable fields |
+|-------------------------------------------------|-----------------|
+| `MAIN`                                          | `quantity`, `limitPrice`, `stopPrice` |
+| `STOP_LOSS` / `TAKE_PROFIT` (exit of an `ORDER` or `POSITION_ORDER`) | `priceOffset` only. `enabled` is ignored. |
+| `POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT` (exit of an `ORDER` or `POSITION_ORDER`) | `priceOffset` only. `enabled`, `isTrail`, `stopPrice` and `limitPrice` are ignored. |
+| `POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT` (standalone order of that type) | `priceOffset`, `isTrail`, and the absolute price (`stopPrice` for a stop-loss, `limitPrice` for a take-profit; not both in one request). `enabled: true` is ignored; `enabled: false` is refused (see below). |
+
+Additional rules:
+
+- `enabled`:false on a standalone `POSITION_STOP_LOSS` or
+  `POSITION_TAKE_PROFIT` is rejected with its own 400 message —
+  cancel the order instead.
+- A modify cannot turn a stop-loss or take-profit exit of an `ORDER`
+  or `POSITION_ORDER` on or off, and an exit left out at placement
+  cannot be added later. To remove one, cancel that leg with
+  `POST /order/cancel` and `"legs": [{"role": "STOP_LOSS"}]` (or
+  `TAKE_PROFIT`). A removed exit cannot be switched back on.
+- An absolute price (`limitPrice` or `stopPrice`) sent with role
+  `STOP_LOSS` or `TAKE_PROFIT` is refused with 400
+  (`field "stopPrice" is not valid for role "STOP_LOSS"`). The
+  stop-loss and take-profit legs of an `ORDER` or `POSITION_ORDER`
+  change only through `priceOffset`. Sent with role
+  `POSITION_STOP_LOSS` or `POSITION_TAKE_PROFIT` on such a leg, an
+  absolute price (and `isTrail`) is ignored; if nothing else is sent,
+  the modify returns 400 "No supported fields provided to modify".
+- `isTrail: false` sent on its own is ignored. To turn trailing off,
+  also send `priceOffset` (its current value if it should not
+  change), then read the exit back.
+
+A new `stopPrice` or `limitPrice` on a standalone `POSITION_STOP_LOSS`
+or `POSITION_TAKE_PROFIT` placed at an absolute price that has never
+trailed is accepted whether it moves the exit toward or away from the
+market. It is not checked against the market: a take-profit moved
+through the market can fill at once, and the exchange can refuse a stop
+moved through the market. When the exchange refuses the new price, the
+working order keeps its previous price and size, and the exit goes back
+to that price: a later position-size change is sent there. Read the
+exit back after moving a stop; an accepted modify response does not
+guarantee exchange acceptance.
+
+A price equal to the one the exchange last confirmed is taken as
+unchanged. So a modify back to that price, sent while an earlier modify
+of the same exit is still waiting for the exchange, is ignored (send it
+again once the earlier one is confirmed). If one modify carries both
+`priceOffset` and an absolute price, the exit goes to the absolute
+price, unless that price is the last confirmed one: then the new
+`priceOffset` applies.
+
+Every other exit has a limit: one placed with `priceOffset` (it follows
+your average entry price), a trailing exit (`isTrail` true), and one
+that has trailed before. The limit is the price it was placed at (for an
+exit placed with `priceOffset`, your average entry price) moved by how
+far it has trailed. Its new price cannot be past that limit toward the
+market, and `isTrail` cannot be turned on while an exit is past it. Such
+a modify is refused with `409 ERROR_UPDATE_REJECTED`, and `message`
+gives the limit, for example `stopPrice must be at or below 7871.25
+while this exit is trailing`, `... since this exit has trailed`,
+`... since this exit follows the average entry price` or `... to turn
+trailing on`. If one modify carries both a new price and
+`isTrail: true`, the limit applies to that price. When the exchange
+refuses a price such an exit sent, the exit keeps that price as its
+target: a trailing exit keeps trailing from it (its next new high, or
+low for a buy stop or a sell take-profit, moves it on), and a
+position-size change before its price changes again is sent at the
+refused price. Read the exit back, and modify it again if it has not
+moved.
+
+A modify can be acknowledged successfully (`REPLACED`) or rejected
+mid-flight by the exchange. A reject leaves the order at its
+*pre-modify* state — your old price/quantity is still working.
+
+A modify that waited too long for the trading service is not applied:
+it is refused (`503`, `ERROR_TRADING_SERVICE_NOT_READY`). What counts
+as too long is not a fixed time: it is a platform setting
+(`api.orderTimeout`), kept below how long the API waits for an answer,
+so that you hear the refusal rather than a timeout. The time counts
+from when your request reached the platform's message queue, and the
+time it then waits inside the trading service counts too. A new order
+and a cancel are refused the same way (see
+[Cancellations](#7-cancellations)).
+
+Once the trading service has accepted a request, what it sends to the
+order service for your market is not refused for being late. If that
+order service is down, a modify, a cancel or a new order it has
+accepted waits, and is sent when the service returns, however long
+that takes, and long after your `200`. While the platform knows an
+order service is down, `POST /order/place` refuses a new order at once
+(`503`), so what waits is what was accepted just before the outage,
+and changes to orders already working.
+
+The stop-loss and take-profit of a bracket order (`ORDER` or
+`POSITION_ORDER`) go the same way, so the position keeps its
+protection. This covers placing them once the entry fills, every later
+change to them, including trailing moves, and cancelling them, for
+example the other exit when one fills. It also covers your own modify
+of such a leg's `priceOffset`, and your cancel of such a leg, once the
+trading service has accepted it; one that waited too long for the
+trading service itself is refused like any other change (`503`,
+`ERROR_TRADING_SERVICE_NOT_READY`: not applied). A stand-alone
+`POSITION_STOP_LOSS` or `POSITION_TAKE_PROFIT` goes the same way: when
+a fill makes the position smaller or larger, the order's matching size
+change is sent however long it waited, and so are its trailing moves
+and its cancel. After such an outage, check your orders. If the
+position was closed another way during the outage, a stop-loss or
+take-profit sent afterwards can still fill and open a position in the
+other direction: check your positions too.
+
+### Modify outcome codes
+
+The response to `PUT /order/modify` carries a `result` field for
+outcomes decided by the order engine. When the request is rejected
+*before* it reaches the engine — a malformed body, a field that is
+not valid for the role, an id the gateway cannot resolve — `result`
+is absent and the reason is in `message`. Distinguishing "accepted"
+from "rejected" at the response level lets you avoid a follow-up
+read to confirm the change stuck.
+
+Accepted and refused responses can also carry `changed`. It is `true`
+when the modify changed at least one stored setting of the order, and
+`false` when it changed none (for example, every value you sent was
+already current, or the order had already finished); `false` does not
+confirm that the values you sent are in place. It is absent when
+the effect could not be determined, including when the request was
+refused before it reached the order engine. `changed: true` does not
+mean every field you sent was applied, or that the exchange accepted
+the new value; read the order back.
+`changed` is independent of `status` and `result`: a refused modify can
+carry `changed: true` when another field in it was applied.
+
+| HTTP | `result`                    | Meaning                                                     |
+|------|-----------------------------|-------------------------------------------------------------|
+| 200  | `ERROR_NONE`                | The modify was accepted. Unless the exchange refuses it afterwards (see above), read-back reflects the requested value. This also covers a redundant modify — every requested field already equalled its current value, or the order was already in the requested terminal state — which is reported as success, not as a separate code. |
+| 400  | *absent*                    | Request-shape or role validation failed before reaching the engine: the `legs` array was missing (`legs array is required`), a field was invalid for the role, or "No supported fields provided to modify". Read `message` for the reason. |
+| 400  | `ERROR_UPDATE_PARAM_INVALID` (or `ERROR_IN_PARAM`) | The requested value could not be resolved on this order, for example a position exit whose current price is not known. The `message` field says why. Read the order back; if the condition persists, cancel and re-place the order. |
+| 401  | *absent*                    | Not authenticated. Nothing was changed. |
+| 403  | `ERROR_TRADER_LACKS_PERMISSION_TO_ACCESS_ORDER`, `ERROR_SUBMITTER_LACKS_PERMISSION_TO_ACCESS_ORDER`, or *absent* | You are not permitted to change this order, or your access has been disabled. Nothing was changed. |
+| 404  | `ERROR_UNKNOWN_ID` (or *absent*) | The `orderId` is not recognized: it never existed, belongs to an account you cannot see, or the order finished more than a short time ago. An order that finished moments ago gets 200 with `changed: false` instead. `result` is absent when the gateway could not find the order at all. |
+| 409  | `ERROR_UPDATE_REJECTED`     | The modify violates an order-management rule, for example: `quantity` cannot be less than the already-filled quantity, the field is not permitted to change on this order, or a position exit would move past its limit (see [Modifications](#6-modifications)). The `message` field names which rule fired. |
+| 500  | `ERROR_SERVER_EXCEPTION` (or *absent*) | Unexpected error. The modify may or may not have been applied: read the order back (`GET /order/{orderId}`) before sending it again. |
+| 503  | *absent*                    | The modify was **not sent** and nothing was changed: the trading service is unavailable, or did not answer the lookup of the order. Send it again after the `Retry-After` delay (a batch carries that header only when none of its modifications was sent). |
+| 503  | `ERROR_TRADING_SERVICE_NOT_READY` | The trading service was not ready: the modify reached the service only after waiting through a restart. The modify was not applied and will not be later; retry after a short delay. |
+| 503  | `ERROR_SERVER_NOT_READY`    | The trading service did not confirm the modify. It **may or may not** have been applied: read the order back (`GET /order/{orderId}`) before sending it again. |
+| 504  | *absent*                    | The trading service did not confirm in time. Each modify in the request may or may not have been applied: read the order back before sending it again. |
+
+A 409 or 400 leaves the order at its *pre-modify* state, with one
+exception: on a standalone `POSITION_STOP_LOSS` or
+`POSITION_TAKE_PROFIT`, the other fields of a refused modify
+(`priceOffset`, `isTrail`) can already have been applied. Read the exit
+back after a refused modify that carried more than one field. A
+redundant modify (nothing to change) is
+accepted as a 200 `ERROR_NONE`, normally with `changed: false`, and
+likewise leaves the order unchanged. (An earlier build reported the redundant case with a
+distinct `ERROR_UPDATE_NO_CHANGE` code; that code is deprecated and
+is no longer returned.)
+
+The curl examples below assume `$TOKEN` holds a session token — see
+[Getting Started](getting-started.md) for the login flow.
+
+~~~bash
+curl -sX PUT https://api.ironbeamapi.com/order/modify \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+        "orderId": "987654322",
+        "legs":  [{ "role": "MAIN", "limitPrice": 4801.00 }]
+      }'
+~~~
+
+Modifying a standalone position-attached order uses the same role
+name you placed it with — `POSITION_STOP_LOSS` or
+`POSITION_TAKE_PROFIT`. Example: moving a stop-loss to a new
+absolute price:
+
+~~~bash
+curl -sX PUT https://api.ironbeamapi.com/order/modify \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+        "orderId": "823270881069656",
+        "legs":  [{ "role": "POSITION_STOP_LOSS", "stopPrice": 29409.75 }]
+      }'
+~~~
+
+### Batching
+
+Both `PUT /order/modify` and `POST /order/cancel` also accept a JSON
+**array** of up to 20 objects in place of a single object. The whole
+request is checked first. If any element is malformed (for example an
+`orderId` sent as a number, an unknown role, or a field not valid for
+its role), the request is refused with a single 400 error (not an
+`orders` array) and nothing in it is sent. Otherwise each element is
+processed independently — one failure does not stop the others. HTTP
+200 means every element succeeded; HTTP 207 means at least one
+succeeded and at least one failed. When every element fails, the
+response carries the HTTP status of the first element's failure (for
+example 400, 404 or 503), with the same per-element `orders[]` body. A
+single error object means nothing was sent; an `orders[]` body gives
+each element its own outcome. For a batch, inspect each element of the response
+`orders[]` array for its own `status`, `result`, and `message` — the
+outcome table above applies per element, not to the envelope.
+
+---
+
+## 7. Cancellations
+
+`POST /order/cancel` cancels a working order. Conceptually:
+
+~~~
+NEW (or PARTIALLY_FILLED) → PENDING_CANCEL → CANCELED
+~~~
+
+A `200` means the cancel was accepted, not that the order is canceled:
+the order can still fill until its legs show `CANCELED`. While the
+market is closed, halted or not accepting cancels, the cancel waits as
+`QUEUED_CANCEL`. A `503` with `Retry-After` means the cancel was not
+sent; send it again after the delay. A `503` whose `result` is
+`ERROR_TRADING_SERVICE_NOT_READY` means the cancel reached the trading
+service only after waiting out an outage (longer than its configured
+limit; see [Modifications](#6-modifications)) and was not applied: the
+order was **not** cancelled and can
+still fill, so send the cancel again if you still want it. A `504`, or
+a `503` whose `result` is `ERROR_SERVER_NOT_READY`, means it may or may
+not have been applied: read the order (`GET /order/{orderId}`) before
+sending it again.
+
+A `200` cancel is not yet a cancelled order: the trading service has
+stopped the order and asked the order service for your market to
+cancel it. If that service is down, the cancel waits and is sent when
+it returns, however long that takes, and the order can still fill at
+the exchange until then. After such an outage, read your orders back.
+
+> **Quote the `orderId`.** It is an opaque string, and requests must send
+> it as a JSON string. An unquoted `{ "orderId": 987654321 }` is rejected
+> with **400** — ids exceed JavaScript's `Number.MAX_SAFE_INTEGER`, so a
+> client that lets `JSON.parse` see a bare number can silently corrupt it
+> and act on the wrong order. The same rule applies to `PUT /order/modify`.
+
+Two flavors:
+
+* **Whole-order cancel.** Send `{ "orderId": "<id>" }` with no `legs[]`.
+  The entire order, including bracket exits, is cancelled.
+* **Leg-disable.** Send `{ "orderId": "<id>", "legs":[{ "role":"STOP_LOSS" }] }`
+  to disable just the stop-loss leg (or `TAKE_PROFIT`). Only valid
+  on bracket-style entry orders. Sent for any other order, it is not
+  refused: it returns 200 and cancels nothing.
+
+Already-filled quantity is not unwound by a cancel; only the
+unfilled remainder is cancelled.
+
+Apart from an outage (above), a refused cancel is rare, but it can
+happen if the cancel races a fill: the order may already have
+filled by the time the exchange processes your cancel. The leg then shows `FILLED`, or keeps its
+previous status if it is still working. There is no separate
+cancel-rejected status. If the order had already finished before your
+cancel arrived (filled, canceled, rejected or expired), the cancel
+changes nothing: it still returns 200 with `result` `ERROR_NONE` for a
+short time afterwards, and 404 later. A 200 is therefore not proof of
+cancellation: confirm that the order shows `CANCELED`.
+
+`/order/cancel` also accepts a batch of up to 20 cancels — see
+[Batching](#batching) in §6.
+
+`POST /order/flatten` covers every "get me out" case in one call —
+cancelling working orders, closing positions, or both, across your whole
+account or just one instrument. It requires `"confirm": true`; without
+it the server returns 400 and touches nothing.
+
+**`POST /order/cancelAll` has been removed.** Use `/order/flatten` with
+`"action": "CANCEL_ONLY"`, which does strictly more — see
+[the changelog](changelog.md#breaking-post-ordercancelall-is-removed).
+
+#### Choosing what it does
+
+```json
+{
+  "confirm": true,
+  "action": "CANCEL_AND_FLATTEN",
+  "symbols": ["XCME:ES.Z26"],
+  "accountId": "1234567890"
+}
+```
+
+`confirm` and `symbols` are **both required**. `action` and `accountId`
+are optional.
+
+* **`action`** — `CANCEL_AND_FLATTEN` (default) cancels the working
+  orders in scope and then closes the positions in scope. `CANCEL_ONLY`
+  cancels and leaves your positions alone. `FLATTEN_ONLY` closes
+  positions and leaves your order book alone.
+* **`symbols`** — **required.** The instruments this request covers, in
+  either form and any case. A bare symbol (`ES.Z26`) matches on any
+  exchange; an exchange-qualified one (`XCME:ES.Z26`) pins it. At most
+  200 entries.
+  * `["ALL"]` covers every instrument the account holds. Legal, but it
+    has to be *said*.
+  * An **empty array does nothing** — it names no instruments, so the
+    request covers none and you get a 207 saying so. It never widens.
+  * **Omitting it is a 400.** It used to mean every instrument, which
+    made a whole-account market-order flatten the thing you got by
+    forgetting a field.
+  * `"ALL"` alongside named symbols is a 400 — it asks for the whole
+    account and for particular instruments at the same time.
+  * A **spread** symbol is a 400. See *Multi-leg orders* below.
+  * A market-data source or exchange nickname as the prefix (`CME:`,
+    `ICE:`, `NYMEX:`, `CBOT:`) is a 400 `Unknown symbol`, and nothing is
+    cancelled or closed; send the exchange code (`XCME:ES.Z26`) or the
+    symbol alone. An exchange-qualified symbol that names nothing you
+    hold covers nothing.
+* **`accountId`** — omit it and you flatten **your own** account. A
+  specific id flattens that one, and you must be permissioned to trade
+  it. `"ALL"` is a 400: this endpoint flattens one account. A broker
+  flattening many uses `POST /risk/liquidateAccounts`.
+
+Any array field sent as something other than an array is a **400**. A
+value we cannot read is never treated as though you had omitted it,
+because omitting it changes *what the request covers*.
+
+**Removed fields are refused by name, not ignored**, because each one
+changed what the request covered and a client still sending one would
+otherwise be told its scoped request succeeded while a differently-scoped
+flatten ran:
+
+* **`cancelSide`** — removed. A flatten now always cancels both sides of
+  the instruments in scope, which is what getting out of a position
+  requires.
+* **`accounts` / `groups` / `except_accounts`** — removed. This endpoint
+  takes one account. A broker acting across a book wants
+  `POST /risk/liquidateAccounts`, which still takes the full selector.
+* **`cancelWorkingOrders`** — removed; it is now `action`
+  `FLATTEN_ONLY`, named for what it does.
+
+#### Identifying the orders in the response
+
+`cancels.orders[].orderId` and `cancels.skippedOrders[].orderId` are the ids
+`POST /order/place` returned to you, so a failed or skipped cancel can be
+matched against the order you placed and dealt with by hand. Each row
+also carries `referenceId` — our own reference for the same order, worth
+quoting in a support ticket. Both ids are opaque strings; do not parse
+either as a number.
+
+`closes.orders[].orderId` is **not** one of your ids. A closing order is one we
+created to offset your position, so there is no id of yours to report;
+read `exchSym`, `side` and `quantity` to see what was closed.
+
+`flat` in the response means **flat within the scope**. A flatten scoped
+to one symbol reports `flat: true` when that symbol is closed, whatever
+else you hold, and `CANCEL_ONLY` does not report `flat` at all — it
+closes no position, so your positions are not the question it answers.
+
+#### Why cancelling first is the default
+
+Closing a position does **not** cancel the protective orders attached to
+it. Flatten a long 10 with a working sell-stop still resting and the
+market order takes you flat — then the stop elects and puts you **short
+10**. "Flatten" would have opened a position.
+
+That is why `CANCEL_AND_FLATTEN` is the default and why `FLATTEN_ONLY`
+has to be asked for by name. If you use it, read
+`cancels.skippedOrders[]` in the response: it lists every order the
+request deliberately left working, with the reason.
+
+#### Multi-leg orders under a symbol scope
+
+**You cannot name a spread.** A request whose `symbols` contains a
+combination — `ES.Z26-ES.H27` — is refused with a `400`, and nothing is
+cancelled. A spread holds no position of its own: its fills book as
+positions in the individual legs, so there is nothing at that symbol to
+close. Name the legs instead: `["ES.Z26", "ES.H27"]`.
+
+**Naming a leg leaves the spread order working.** If you name `ES.Z26`
+and a working `ES.Z26-ES.H27` order exists, the leg position is closed
+and that order is **left alone**, then reported in
+`cancels.skippedOrders[]`. Cancelling it would also remove your working
+exposure in `ES.H27`, which you did not name and may be holding
+deliberately.
+
+Read that row. The position in the instrument you named *is* closed, so
+you will see flat and can reasonably conclude you are done — while an
+order that can re-open that exact position is still resting. If you no
+longer want the combination, cancel that order directly by its order id
+with `POST /order/cancel`. Naming the combination in a flatten is
+refused, and naming one of its legs leaves it working, unless it was
+placed together with an order that request does cancel. A
+`CANCEL_AND_FLATTEN` or `CANCEL_ONLY` request that covers every
+instrument (`"symbols": ["ALL"]`) does cancel it, along with every other
+working order on the account.
+
+### You cannot trade what is being flattened, while it is being flattened
+
+While a whole-account flatten (`"symbols": ["ALL"]`) is closing positions,
+orders submitted by the account's own login are refused for the whole
+account, cancels included, and they are refused deliberately. A flatten reads your positions and sends
+orders to offset exactly those positions. An order of yours filling in
+between would either re-open what was just closed, or add to the offset
+and leave you positioned the **other way** — the one outcome a flatten
+must never produce.
+
+A flatten scoped to named symbols restrains only those symbols: new
+orders in them are refused from every login on the account, cancels are
+always allowed, and your orders in every other instrument keep working
+normally. `CANCEL_ONLY` sends no closing order and restrains nothing,
+because cancelling only ever removes exposure.
+
+**One limit worth knowing.** A whole-account flatten's restraint is
+applied to the account's own login. A separate authorised login that can trade the account - a broker,
+or a multi-account trader at a prop firm - is not restricted by it, because
+the order gate tests the privilege of whoever submits the order rather than
+the account's. Where more than one person can trade an account, coordinate
+before flattening.
+
+Your account is released as soon as the flatten finishes, and it is
+released to **exactly the state it was in beforehand**. Apart from the
+exception below, this endpoint never changes your trading permissions
+and never changes your buying power. If your account was restricted
+before you called it, it is still restricted afterwards.
+
+**The exception.** When the flatten ends, we may be unable to confirm
+that a closing order it sent has finished, which means that order may
+still fill. We may also be unable to confirm that your trading
+permissions were put back. In either case the account is left unable
+to trade, cancels included, until that is resolved. Contact your
+broker. When a closing order is the cause, the account reads `FAILED`
+on the flatten's run (`GET /risk/liquidationRuns/{runId}`, described
+below) and is handed to the trading desk.
+
+### A flatten can outlast the HTTP request
+
+Cancelling orders and waiting for offsetting fills takes seconds, and
+on a busy or illiquid market it can take longer than the endpoint will
+hold the connection open. When that happens you get a `207` whose
+`message` says the flatten is still running.
+
+**Do not re-send the request.** That starts a second, independent
+flatten — which is exactly how an account ends up positioned the other
+way. Re-read `GET /account/positions`, or follow the run:
+
+| Endpoint | What it gives you |
+|---|---|
+| `GET /risk/liquidationRuns` | Every flatten and liquidation you started today. |
+| `GET /risk/liquidationRuns/{runId}` | One run, with the per-account outcome. |
+
+You can only ever see runs you started yourself.
+
+Each account entry on the run carries what the flatten actually did —
+`cancels {canceled, failed}`, `closes {submitted, failed}`, and for a
+flatten an `orders[]` array naming each order individually. That is how
+you find out *which* order is still live, which a status alone cannot
+tell you.
+
+### Name your run if you retry programmatically
+
+Send `run_id` on the request and the flatten is named by you. Two things
+follow. You can poll `GET /risk/liquidationRuns/{runId}` immediately,
+without waiting for the response. And re-sending the same `run_id`
+today is refused with `409` rather than starting a second flatten —
+which turns an unsafe retry into a safe one.
+
+Omit it and the server mints one, returned on the run.
+
+### Accounts that cannot be flattened
+
+An account with no start-of-day balance on file is not tracked by the
+risk engine, so there is nothing for a flatten to run against and
+nothing is done for it. This is reported rather than hidden: a flatten
+of such an account gives a `400` saying so. New,
+dormant and never-funded accounts are the usual cause. If such an
+account is holding a position, contact your broker.
+
+### Accounts that were already being flattened
+
+If a liquidation is already running on an account in scope — the risk
+engine tripped, your broker flattened your desk, or you sent the
+request twice — your request is refused with a `400` whose message
+says so and contains "do NOT re-send". It **is** being flattened, just
+not by you and not under your run.
+
+Do not retry it. A second liquidation reads the same position as the
+first and sends its own full-size offsetting order, so the account ends
+up positioned the **other way**. Re-read `GET /account/positions` in a
+few seconds instead.
+
+### Reading a flatten response
+
+Check `flat`, not `closes.submitted`.
+
+`closes.submitted` counts closing orders that were accepted for
+processing. That is not the same as the position being closed — a
+closing order can still be rejected afterwards (an expired contract, a
+symbol that is currently suspended, or trading disabled on the
+account), or it can simply still be working.
+
+`flat` answers the question you actually asked:
+
+| `flat` | Meaning | What to do |
+|---|---|---|
+| `true` | Verified flat. | Nothing. Safe to stop watching. |
+| `false` | Verified **not** flat — positions remain. | Read `message` first. If it says the flatten is still running, says its outcome is unknown, or tells you not to re-send, do **not** re-send: re-read `GET /account/positions` in a few seconds, or follow the run on `GET /risk/liquidationRuns/{runId}`. Otherwise re-check `GET /account/positions`, then close what is left by hand or send the request again. |
+| absent | Not verified. **Two different reasons** — `message` says which. | **Do not assume you are flat.** Re-check `GET /account/positions`. |
+
+When `flat` is absent, read `message` to find out which happened:
+
+* **The position read failed.** Something is wrong upstream; the flatten itself was still accepted
+  and may well have worked. Worth escalating if it persists.
+* **The check was not attempted.** The request ran out of time before it could look — this
+  happens when the scope is large enough that starting the flatten uses the whole request budget.
+  Nothing failed; the flatten is simply still going. Re-read positions in a few seconds, or follow
+  the run.
+
+These are deliberately not merged. Telling you a read failed when no read was made would send you
+hunting a broken server that is working perfectly.
+
+(`flat` is *omitted* from the JSON rather than sent as `null` — the API
+omits null fields throughout. Treat "key missing" and "null" the same
+way: unverified.)
+
+**A cancel the market is holding.** If a market is closed or halted, the
+cancel for an order in it is held until that market reopens, and the order
+can still fill when it does. The flatten still closes your positions in
+every other product. The held order is counted in `cancels.failed`. Its row
+in `cancels.orders[]` has `status` `"ERROR"`, and its `message` says when
+the cancel is released — at the pre-open for most orders, or only at the
+open for a market order. An order whose cancel was already held before you
+sent the flatten is not cancelled again: it is listed in
+`cancels.skippedOrders[]` with a `reason` beginning
+`"Already queued to cancel"`, and is not counted in `cancels.failed`.
+Positions in a held order's product are **not** closed: each is reported in
+`closes.orders[]` with `status` `"ERROR"`, no `orderId`, and a `message`
+beginning `"NOT closed"` that names the held orders by their `referenceId`,
+and each is counted in `closes.failed`. Such a position is still open, so
+`flat` is false. On `GET /risk/liquidationRuns/{runId}` the same rows appear
+in the account's `orders[]`, with `ok: false` on the cancel and close rows.
+Previously a single held cancel stopped every closing order on the account,
+so nothing was closed at all.
+
+HTTP status follows the same rule: `200` means everything attempted
+succeeded **and** the scope is confirmed flat (`flat: true`). A
+`CANCEL_ONLY` whose cancels all went through also gets `200`, with no
+`flat`. `207` means something needs attention: the scope is not
+confirmed flat, the flatten is still running, something failed, the
+risk engine handed the account to the trading desk (possible even with
+`flat: true`), no run could be recorded, the counts could not be read,
+or `symbols` was an empty array — read `message` first, then `flat`.
+
+**Which statuses mean nothing happened.** `400`, `401`, `409`, `429` and
+`503` all mean the request was refused before anything was attempted —
+nothing was cancelled, nothing was closed, and it is safe to correct
+the problem and send again.
+
+**With one exception, and it is on the `400`.** Read the `message`: a `400`
+whose message contains **"do NOT re-send"** means a liquidation was already
+running on that account when your request arrived. Nothing was flattened *by
+you*, but something is being flattened — re-sending starts a second flatten
+of an account that is already being closed, and two liquidations each send a
+full-size offsetting order. Re-read `GET /account/positions` instead.
+
+That substring is the contract, and it is deliberately the `message` rather
+than a field. A `400` body carries only `status` and `message`; the
+per-account lists (`skippedAccounts`, `disabledAccounts`,
+`untrackedAccounts`, `notStartedAccounts`) exist only on the `200`/`207`
+envelope, so a client branching on them would find them absent on every
+`400` and classify this one as safe.
+
+A `400` about a disabled account says so in its message too, and retrying
+that one cannot help until the desk acts — but it is not dangerous.
+
+`500` and `504` are different: the outcome is usually **unknown**, and
+the flatten may be running. Re-sending is the one thing not to do — re-read
+`GET /account/positions` and check `GET /risk/liquidationRuns` instead.
+The exception is a `504` whose `message` begins "Nothing was flattened":
+time ran out before the flatten was sent, no order was touched and no run
+was created, so send the request again.
+
+Note that `503` in particular is safe to retry and does **not** mean
+re-authenticate: it is returned when we could not confirm which
+accounts you may trade, or the risk service cannot be reached right
+now; nothing was flattened.
+
+---
+
+## 8. How to track an order from place to terminal
+
+The robust pattern:
+
+1. **Place.** Capture the `orderId` from the place response. That id
+   is your only handle for follow-up calls — store it before doing
+   anything else.
+2. **Subscribe** to the `orderUpdates` stream (see the
+   [Streaming Overview](streaming-overview.md)) for the account before
+   placing, OR poll `/order/updates` every few seconds. For a
+   point-in-time read of one order, `GET /order/{orderId}` returns
+   the same record shape.
+3. **Apply each update** to your local order state:
+   - update status
+   - update `filledQuantity` and `avgFillPrice`
+   - append any new fills to your local fill list
+4. **When the order is finished**, stop tracking. Status is reported
+   per leg (`legs[].status`); there is no order-level status. A
+   bracket order is not finished when its `MAIN` leg fills: its
+   stop-loss and take-profit are placed after that, and may not be
+   listed yet. An order is finished when `GET /order/updates` with
+   `orderState=COMPLETE` returns it: it will take no further action,
+   and every leg is `FILLED`, `CANCELED`, `REJECTED` or `EXPIRED`.
+
+If you lose connectivity, on reconnect call `GET /order/updates`
+once with `orderState=ALL` to resync your view, then resume the
+stream. See [Reconciliation Guide](reconciliation-guide.md) for the
+full procedure.
+
+### Polling example
+
+`GET /order/updates` accepts an `accountId` parameter that takes either a specific
+account id (every order with a leg on that account, each listing only its legs
+on that account) or the literal `ALL` to span every account the caller can see.
+If omitted, the logged-in user is used as the account. A login that is not
+itself an account has no account to default to: send `accountId=<account>` or
+`accountId=ALL`. Optional `limit` (max 1000) and `offset` parameters page the
+result; when `limit` is set the response adds `total` and `nextOffset` (pass
+`nextOffset` back as `offset` until the response no longer contains it). Omit
+`limit` to get everything in one response.
+
+~~~bash
+# Get only active orders for your own account (accountId omitted: the
+# logged-in user is the account)
+curl -s 'https://api.ironbeamapi.com/order/updates?orderState=ACTIVE' \
+  -H "Authorization: Bearer $TOKEN"
+
+# Get all orders (active + completed) across every permissioned account
+curl -s 'https://api.ironbeamapi.com/order/updates?accountId=ALL&orderState=ALL' \
+  -H "Authorization: Bearer $TOKEN"
+
+# Get only orders that are finished and no longer working, for one account.
+# NOTE: COMPLETE means the order is finished and will take no further action:
+# every leg is FILLED, CANCELED, REJECTED or EXPIRED. It does not mean "filled":
+# canceled and rejected orders are complete too, and a bracket order whose entry
+# filled is still active while its stop-loss or take-profit is working.
+# To see fills, use orderState=ALL and read fills[] inside each order leg.
+curl -s 'https://api.ironbeamapi.com/order/updates?accountId=1234567890&orderState=COMPLETE' \
+  -H "Authorization: Bearer $TOKEN"
+~~~
+
+When `accountId=ALL` is used, each returned order's envelope still carries its
+own `accountsToTrade` and per-leg `accountId`, so a client app can group the
+merged list by account for display.
+
+---
+
+## 9. Position-related orders
+
+`POSITION_ORDER`, `POSITION_STOP_LOSS`, and `POSITION_TAKE_PROFIT` order types
+behave identically to `ORDER`/`STOP_LOSS`/`TAKE_PROFIT` from a
+state-machine perspective. The only difference is the price the exit
+offset is measured from: it is measured from the average entry price
+of your account's current net position in the symbol (not the market
+price when the order is submitted). The armed stop/limit price is
+recomputed automatically — typically within 15 seconds — if that
+average entry price changes because the position grows or shrinks;
+when the position goes flat the exit is canceled — whether it was
+placed with an offset or with an absolute price. If `isTrail`
+is true, the server also moves the exit as the market moves. A
+trailing stop-loss only moves in your favor; a trailing take-profit
+moves the other way, so it can fill at a loss. An absolute
+`stopPrice`/`limitPrice` does not follow your average price; with
+`isTrail:true` it still trails the market (see
+[Order Types and TIF §6](order-types-and-tif.md#6-bracket-exit-fields)).
+The `OrderStatus` values are identical.
+
+### 9.1 Standalone POSITION_STOP_LOSS / POSITION_TAKE_PROFIT — frame anatomy
+
+A standalone `POSITION_STOP_LOSS` or `POSITION_TAKE_PROFIT` is the API
+mechanism for attaching an exit to an *already-open* position. The order
+arms against the account's net position in the symbol and triggers when
+the price crosses your stop or limit.
+
+**Read it from the right field.** Three different numbers in the same
+order-record frame look superficially like "qty" + "fill price" but
+mean very different things — picking the wrong one is the most common
+integration bug we see.
+
+For a freshly-armed standalone POSITION_STOP_LOSS or POSITION_TAKE_PROFIT,
+the frame looks like:
+
+~~~json
+{
+  "orderId": "...",
+  "orderType": "POSITION_STOP_LOSS",
+  "legs": [{
+    "role": "POSITION_STOP_LOSS",
+    "side": "SELL",
+    "quantity": 1.0,                // size of the exit order itself
+    "stopPrice": 4475.50,           // where the exit triggers
+    "filledQuantity": 0,            // ← this exit hasn't filled yet
+    "status": "NEW",           // ← this exit is armed, not triggered
+    "kind": "STOP"
+  }],
+  "positions": [{...}],             // order-level position (this exit's tracked exposure)
+  "positionsAccount": [{
+    "accountId": "1234567890",
+    "exchSym": "XCME:ES.U26",
+    "quantity": 1,                  // ← held position you're protecting (different number!)
+    "avgFillPrice": 4500.25         // ← entry price of held position (different number!)
+  }]
+}
+~~~
+
+The fields read carefully:
+
+| Field | What it means |
+|---|---|
+| `legs[0].filledQuantity` | How much of *this exit order* has filled. **0 until the stop triggers.** |
+| `legs[0].avgFillPrice` | Fill price of *this exit*, if it has filled. **null/absent until the stop triggers.** |
+| `legs[0].status` | Lifecycle state of *this exit*. **NEW while armed**, then transitions through SUBMITTED/PARTIALLY_FILLED/FILLED on trigger. |
+| `positionsAccount[0].quantity` | The **held position** you placed this exit against, signed: positive for long, negative for short. NOT a fill on the exit. |
+| `positionsAccount[0].avgFillPrice` | The **entry price of the held position**. NOT a fill price on the exit. |
+
+> **Common mistake:** treating `positionsAccount[0].quantity` and
+> `.avgFillPrice` as if they belong to the leg above and concluding the
+> exit is FILLED at the held position's entry price. They don't and
+> it isn't. The leg's own `filledQuantity` and `avgFillPrice` are the
+> authoritative source for "has this exit triggered yet."
+
+### 9.2 Lifecycle after the position closes
+
+How a standalone `POSITION_STOP_LOSS` / `POSITION_TAKE_PROFIT` ends
+depends on how it was priced and on what closed the position:
+
+* **The exit itself triggers and fills.** It ends `FILLED`, like any
+  other order — its fill is what closed the position.
+* **Offset-based exit (`priceOffset`), position closed some other
+  way.** The exit tracks the account position, so when the position
+  goes flat through an independent close (an opposite-side order, a
+  different exit, a manual flatten), the exit transitions to a
+  terminal `CANCELED`: there is no longer a position for it to
+  protect. It does not linger as an orphaned working order, and it
+  will not appear as a working prior on reconnect.
+
+This applies to standalone exits placed with an absolute
+`stopPrice`/`limitPrice` exactly as it does to offset-priced ones: the
+exit tracks the position it protects, and reaches a terminal state when
+that position closes, however it was closed. You do not need to cancel
+it yourself. One caution: if the position closes while the order
+service for its market is unavailable, the exit's cancel waits for
+that service, and until it returns the exit keeps working at the
+exchange with no position to protect. If it triggers then, it opens a
+position in the other direction. Check your positions after such an
+outage.
+
+---
+
+## 10. Cheat sheet
+
+* Always plan around terminal vs non-terminal status, not specific
+  intermediate values.
+* `PARTIALLY_FILLED` is **not** terminal — more fills can arrive.
+* A refused cancel leaves the leg at its previous status (still
+  working) or at `FILLED`; do not retry the cancel without re-checking
+  state.
+* `REJECTED` means the order was refused, either by our pre-trade
+  checks (for example margin or trading permissions) or by the
+  exchange. It never worked. Read the `statusMsg` field on the rejected
+  leg for specifics (on the synchronous `/order/place` response, the
+  reason is in `message`).
+* `QUEUED_NEW` / `QUEUED_CANCEL` are not errors — they just mean the
+  venue is in a session phase that won't take the request right now
+  (typically the exchange is closed). The server will release the
+  request when the phase reopens; you don't need to retry.
+* For partial fills, `filledQuantity` is monotonic non-decreasing.
+  Drop any update that would lower it (it's a stale message).
+* Since 2026-07-21, time fields on fills (`fillTime`) are RFC 3339
+  strings with a 9-digit fraction (millisecond resolution). Account-level fills
+  still use the pre-cleanup shape (`fillDate` as epoch milliseconds
+  int) — the cleanup pass targeted /order/updates only. Pick the
+  shape that matches the endpoint you're reading.
+
+---
+
+## Related guides
+
+* [Order Types & Time-In-Force](order-types-and-tif.md) — the
+  placement-side fields: order types, durations, offsets, trailing.
+* [Streaming Overview](streaming-overview.md) — the `orderUpdates`
+  channel and every other real-time feed.
+* [Reconciliation Guide](reconciliation-guide.md) — recovering your
+  order state after disconnects and placement-time failures.
+* [Getting Started](getting-started.md) — authentication and your
+  first order.
+* [Symbol Format Guide](symbol-format-guide.md) — how `exchSym`
+  values are constructed.
+* [Error Handling Reference](error-handling-reference.md) — HTTP
+  codes and error envelopes across the API.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

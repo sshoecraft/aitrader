@@ -79,8 +79,8 @@ export default function LogViewer({ open, onClose }: LogViewerProps) {
       <div className="log-modal" onClick={(e) => e.stopPropagation()}>
         <div className="log-modal-header">
           <div className="log-modal-title">
-            <span>Engine Log</span>
-            <span className="log-modal-path">{path || '/home/trader/log/trader-engine.log'}</span>
+            <span>Broker Log</span>
+            <span className="log-modal-path">{path || 'broker.db actions'}</span>
           </div>
           <div className="log-modal-controls">
             <span className="log-modal-meta">

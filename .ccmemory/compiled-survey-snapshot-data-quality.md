@@ -1,6 +1,6 @@
 ---
 name: compiled-survey-snapshot-data-quality
-description: History of the get_all_snapshots/survey CSV pipeline: screener removal, delayed_sip feed choice, and the recurring live-price-vs-stale-bar bug family.
+description: get_all_snapshots/survey CSV pipeline: screener removal, delayed_sip feed split, live-price-vs-stale-bar bug family, derived columns, rel_vol denomin…
 metadata:
   type: project
 tags: [compiled, snapshots, survey, get_all_snapshots, data-quality, alpaca, delayed_sip, rel_vol]
@@ -8,120 +8,38 @@ tags: [compiled, snapshots, survey, get_all_snapshots, data-quality, alpaca, del
 
 # Survey/snapshot CSV pipeline: from canned screeners to self-ranked whole-tape data, and its recurring staleness bugs
 
-Central artifact: `get_all_snapshots`/`snapshot_type_to_csv` in `aitrader/mcp/broker_server.py`, which
-dumps the whole tradeable universe to `snapshots_{asset}.csv` for the agent to rank itself
-(`rank_instruments`). Every bug below is a variant of one failure mode: a "live" field (price/trade
-timestamp) gets paired with a "bar" field (day_open/high/low/volume/prev_close) from the wrong session,
-producing arithmetically-impossible or misleading rows that the agent (correctly) trusts at face value.
+Central artifact: `get_all_snapshots`/`snapshot_type_to_csv` in `aitrader/mcp/broker_server.py`, dumping the whole tradeable universe to `snapshots_{asset}.csv` for the agent to rank itself (`rank_instruments`). Every bug below is one failure mode: a "live" field (price/trade timestamp) paired with a "bar" field (day_open/high/low/volume/prev_close) from the wrong session, yielding impossible or misleading rows the agent trusts at face value.
 
-## Origin: screeners were the strategy in disguise (1.34.0, 2026-07-09)
+## Origin: screeners were the strategy in disguise (1.34.0, 2026-07-09) (`discovery-feed-get-all-snapshots`)
+atrader churned NVDA/AMD (buy, stop, rebuy, stop; NVDA 4 buys/2 sells, AMD 3/2 in 7d). BOTH models churned identically - local vLLM (atrader) and opus (itrader) - so never the model; they share the Alpaca feed (`aitrader-deployment-topology`). Feeds were junk: `get_top_movers` = penny/warrant pumps (a $0.01 to $0.02 warrant is +100%; vendor ranks by % then truncates, so liquid leaders never appear to be filtered); `get_most_actives` = near-static leveraged ETFs (SOXS/BITO/TZA) by raw volume. Neither feed ever surfaced NVDA/AMD; they came from thesis + positions + self-seeded websearch (searxng queries literally named held tickers, "AI infrastructure ... NVDA AMD ORCL").
 
-atrader churned NVDA/AMD (buy→stop→rebuy→stop) on both the local vLLM model and opus — never a model
-problem. Root cause: `get_top_movers` surfaced only penny/warrant pumps (vendor ranks by raw % without a
-liquidity floor) and `get_most_actives` was near-static leveraged ETFs. Key fact: an LLM agent treats
-whatever a list tool returns as the candidate universe and nothing else — a list tool's shape IS the
-strategy, which violates the Hard Boundary (ranking by *quality* is forbidden as infra). Starved of real
-candidates, the agent fell back to its own positions + web search and re-bought what it held.
+Key fact: an LLM agent does whatever a tool returns and nothing else - a list tool silently becomes the screener and its shape IS the strategy (Hard Boundary: ranking by quality is forbidden as infra).
 
-Fix: removed `get_top_movers`/`get_most_actives` entirely, added `get_all_snapshots(asset_type)` — pulls
-a raw snapshot for every tradeable name, writes it to CSV, returns only path/count/columns (not ~12k
-rows). Ranks/filters nothing; the agent ranks the CSV itself in the sandbox. This is the ancestor of
-every bug that follows, because a whole-universe CSV pull now has to get every row's session-provenance
-right, at every wake, not just for a hand-picked list. See [[discovery-feed-get-all-snapshots]].
+Fix: removed `get_top_movers` + `get_most_actives` (broker MCP wrappers, `AlpacaBroker` methods, dead `ScreenerClient` import). Added `get_all_snapshots(asset_type)` (`broker_server.py` 0.8.0, `alpaca.py` 0.6.0): raw snapshot for EVERY tradeable name, written to `{state_dir}/snapshots_{asset}.csv`, returns `{path,count,asset_type,as_of,columns}` not rows (~12k). Initial columns: symbol, price, pct_1d, day_volume, rel_vol, day_open/high/low, prev_close. Ranks nothing; orchestration over ROUTED `get_tradeable_assets` + `get_snapshots`, cross-asset (stock/crypto Alpaca, forex/futures IBKR). Constitution step 4 rewired "get_all_snapshots -> rank the CSV yourself" plus anti-tunnel clause and IEX-volume note. Verified live as atrader: `get_all_snapshots("stock")` 12,731 names in ~7s; sandbox filter `price>5 & day_volume>1M` gave 82 liquid movers (OPEN +10%, HPE, MARA, RIVN, NOK, SOFI) the old feeds buried; NVDA RED, one row among 82; crypto 73 names in 1.3s. Gotchas: `day_volume` is IEX share count on an IEX-only node (calibrate floors to the data's distribution, `alpaca-data-feed-iex-default`); full stock pull ~7s + ~55 Alpaca batch calls = survey-time tool, not every-wake. Deploy: `make build && make install` + `make const` + restart per node. Related `constitution-stripped-to-mechanics`, `data-execution-broker-split`.
 
-## Feed choice: real-time IEX (keyhole) vs delayed_sip (consolidated, free) (1.37.3)
+## Feed choice: real-time IEX vs delayed_sip (1.37.3)
+Free Alpaca = real-time IEX only (~2-4% of consolidated; NVDA 2.9M IEX vs 70.9M consolidated), causing false "liquid" floors, false "already traded today", stale opening prints, mega-cap bias feeding the NVDA monoculture. Free plan also has consolidated tape 15-min delayed (`feed=delayed_sip`). Split: whole-tape SURVEY CSVs use `delayed_sip`; single-symbol live actions (`get_snapshot`, entries, stops) stay on real-time `iex`. `resolve_feed` silently falls back to the configured feed on 403/subscription errors. Crypto unaffected. See `survey-feed-delayed-sip`.
 
-Free Alpaca = real-time IEX only (~2-4% of consolidated volume; NVDA 2.9M IEX vs 70.9M consolidated).
-This alone caused false "liquid" floors, false "already traded today," stale opening prints, and
-mega-cap bias feeding the NVDA monoculture in [[discovery-feed-get-all-snapshots]]. Same free plan
-includes full consolidated tape 15-min delayed (`feed=delayed_sip`). Split adopted: whole-tape SURVEY
-CSVs use `delayed_sip` (breadth, can be stale by design); single-symbol live actions (`get_snapshot`,
-entries, stops) stay on real-time `iex` (freshness before acting) — matches agent practice of "survey the
-file, verify live before acting." `resolve_feed` silently falls back to the configured feed on
-403/subscription errors. Crypto is unaffected (Alpaca is the only venue for it). See
-[[survey-feed-delayed-sip]]. A related pre-existing quirk, predating the delayed_sip switch: in
-pre-market, a position's own `current_price` (from the broker) is FRESHER than `get_snapshot.latestTrade`
-(which sticks at the prior regular close, since IEX has thin/no extended-hours prints) — never re-mark a
-position from the snapshot in pre/post-market. Also: simple stop orders only arm during the regular
-session; a pre-market gap through a stop is not a bug, it's arming semantics. See
-[[premarket-mark-vs-snapshot-and-stop-arming]].
+Pre-market quirk (`premarket-mark-vs-snapshot-and-stop-arming`, 1.20.3): WMT showed current 110.95, stop 112 (long), Heat 0.00%, To Stp ~1% - looked doubly broken. First diagnosis was backwards (assumed 110.95 stale, "real" 113.23). Ground truth (MarketWatch + Google card, 2026-07-01 08:25 ET): 110.90 = LIVE pre-market price, Alpaca `Position.current_price` (`alpaca.py:169`) tracks it; 113.23/113.26 = yesterday's regular close, which `get_snapshot.latestTrade` (and Yahoo v8 `regularMarketPrice`) stick at because IEX has thin/no extended-hours prints. Pre/post-market the position mark LEADS the snapshot; NEVER re-mark positions from the snapshot (a re-mark step was designed and rejected). Stop not firing is arming semantics: simple stops arm only in the regular session (9:30-16:00 ET); Alpaca allows `extended_hours=true` only on DAY limit orders, never stop/stop-limit/trailing/market. WMT gapped below 112 pre-market; GTC stop rests, triggers as market at the 9:30 open and fills at the gapped open (~110.9). Pre-market protection needs a marketable limit in extended hours. The ACTUAL bug (fixed 1.20.3, `api.py`): display formulas assumed a long's stop is below price. `to_stp` was `abs(cur-sp)/cur` (sign lost), now progress-to-stop `stop/current` (long) / `current/stop` (short), 100% = at stop, >100% breached; heat was `|mv|*max(0,dist)/cur` (crossed stop floored to 0), now `dist>0 ? |mv|*dist/cur : |mv|`. Display-only per `heat-observability`; agent never reads /status. Deploy = make build+install+restart aitrader-api (`api-service-deploy-path`). Version drift: package `__init__.__version__` (1.7.4) != CHANGELOG (1.20.x), see [[api-multibroker-and-version-drift]].
 
 ## Failure family: live price paired with the wrong session's bar
+1. Stale `latestTrade` on thin pairs (1.36.1): rarely-traded crypto pairs carry a months-old `latestTrade` while `dailyBar`/`prevDailyBar` are current (trade OLDER than bar). Produced LTC/BTC "+1175% pct_1d" that atrader's gemma read at face value (opus likely would have flagged it - infra owes the agent true facts). Fix: if `latestTrade.t` date-prefix < `dailyBar.t` date-prefix, price falls back to `dailyBar.c`. See `snapshots-stale-latesttrade-guard`.
 
-Four independent instances of the same defect shape, found and fixed in sequence:
+2. `dailyBar` not yet rolled to today (1.48.1, `broker_server.py` 0.9.0 to 0.9.1) (`snapshot-csv-stale-dailybar-rollover-fix`): itrader nearly sized/ordered a fabricated "tanker breakout" 2 min after open; it agreed with a real fundamental (VLCC rates ~doubled) so read as confirmation; caught only because `prev_close` didn't match Friday's close from a separate `get_bars`. Alpaca's `dailyBar` rolls on a symbol's FIRST consolidated print of the session, not the bell, so a CSV written ~2 min post-open pairs live `latestTrade` (incl. extended-hours) with the PRIOR session's `dailyBar`/`prevDailyBar`: `prev_close` (`prevDailyBar.c`) one session too far back (FRO CSV 36.56 = Thursday; correct Friday 38.11); `day_open/high/low/volume` carry prior full-day range mislabeled. On 12,914 rows: `price > day_high` 6.2%, `price < day_low` 9.6%, `range_pos` outside [0,1] 14.3% (INSW live pre-market 89.9999 vs Friday high 88.54 gives 1.28). `rank_instruments(fresh_only=True)` didn't catch it: `last_trade_ts` is the trade's date, not the bar's. The 1.36.1 guard (`lt_t[:10] < db_t[:10]`) doesn't fire (trade newer). Fix: `today_str = utcnow_iso()[:10]` once per call; per row `bar_is_today = bool(db_t) and db_t[:10] == today_str`; if True `day_o,day_h,day_l,dvol = db o/h/l/v`, `prev_c = pdb.get("c")`; else all None and `prev_c = db.get("c")`. Derived fields (`day_notional`, `rel_vol`, `pct_intraday`, `gap_pct`, `range_pos`) already blank on None, so one branch fixes all; `price > day_high` / out-of-range `range_pos` become structurally impossible. `last_trade_ts` and `fresh_only` needed no change (fixing the source made the downstream check unnecessary). Docstring: not-yet-rolled names read `pct_1d` flat 0% with blank range columns. Cross-broker (reasoning only): MYSE same shape, same latent bug, covered by shared row-builder; IBKR `dailyBar.t` is `ticker.time` not a bar date and `prevDailyBar.c == dailyBar.c` (same `close` var), so `prev_c` identical both branches; only change is no-tick-yet rows blank instead of a confident `0.0`. Verified: stubbed repro (`broker()`/`settings()` monkeypatched) reproduced FRO/INSW numbers, fixed prev_close lands on Friday, already-rolled control untouched; live run (itrader's paper creds via `build_data_broker()`, data-only, scratch dir not the real `state_dir`) FRO/INSW/NVDA/MU/AAPL/SPY all `day_low <= price <= day_high` - but 33 min post-open, all already rolled, so the race window itself was not caught live. Creds are under `~/.config/aitrader/secrets.toml` per account (not /src); owner directed `sudo -n -u itrader python3 ...` so credentials were loaded in-process by that user's loader, never displayed. Source-only; deploy owner-run (`deploys-are-owner-run`, `api-service-deploy-path`).
 
-1. **Stale `latestTrade` on thin pairs (1.36.1).** Alpaca crypto pairs that rarely trade carry a
-   `latestTrade` that's months old while `dailyBar`/`prevDailyBar` are current — inverted from every case
-   below (trade OLDER than bar, not newer). Produced LTC/BTC "+1175% pct_1d" that atrader's gemma model
-   read at face value without questioning plausibility (opus likely would have flagged it — infra owes
-   the agent true facts). Fix: if `latestTrade.t` date-prefix < `dailyBar.t` date-prefix, price falls
-   back to `dailyBar.c`. See [[snapshots-stale-latesttrade-guard]].
+3. Vendor same-session aggregation lag (1.48.2) (`snapshot-csv-bounds-widen-aggregation-lag`): itrader's acceptance test (journal 378/379) post-1.48.1 found 14.3% to 3.83% (496/12,939 rows), short of PASS (~0%). Its detector (`csv_accept.py`) flags only POPULATED inconsistent rows, so the 496 were real: ~230 `price` outside a populated `[day_low, day_high]`, ~477 `range_pos` violations (overlapping). Live re-pull of IYK/AVD/BRKU/OPTH: IYK CSV row `day_high=74.87` vs `price=75.01`; fresh pull minutes later `dailyBar.h` = 75.03. Not a session mismatch (`bar_is_today` True): vendor aggregate lags the latest tick by seconds, worst on thin/leveraged/preferred (OPTH, BFH.PRA, AIFF, EWV, BBLG, IYK, BRKU, AVD). Fix in `snapshot_type_to_csv` after `price` finalized, only in `bar_is_today`: `if day_h is not None and price_f > day_h: day_h = price_f`; likewise `day_l` (a print that happened today proves the true range includes it). Verified: stubbed IYK fixture `range_pos == 1.0`; full 12,939-row universe with itrader's exact Check-1 script: 0.00% corrupt, all 8 named symbols clean. Not-yet-rolled branch stays blank. itrader's permanent `get_snapshot`-before-order gate and Check-1 stay as designed. Source-only, owner-run deploy.
 
-2. **`dailyBar` not yet rolled to today (1.48.1).** Alpaca's `dailyBar` rolls on a symbol's first
-   *consolidated* print of the new session, not at the bell — so a CSV written ~2 min post-open pairs a
-   live `latestTrade` against the PRIOR session's `dailyBar`/`prevDailyBar`. Near-missed a fabricated
-   "tanker breakout" order (a real fundamental made the fabrication read as confirmation). Measured on
-   12,914 rows: `price > day_high` 6.2%, `range_pos` outside [0,1] 14.3%. `rank_instruments(fresh_only=True)`
-   did not catch it because `last_trade_ts` tracks the trade's own date correctly — it's the OTHER
-   columns (day_open/high/low/volume, prev_close) that lacked that discipline. Fix: compare the bar's own
-   timestamp to today's date once per row; if not rolled, blank `day_o/h/l/dvol` and use `dailyBar.c` (not
-   `prevDailyBar.c`) as `prev_close`. Every derived column (`day_notional`, `rel_vol`, `pct_intraday`,
-   `gap_pct`, `range_pos`) already blanks itself once the inputs are `None`. Confirmed same latent bug
-   applies to MYSE (same row-builder); IBKR unaffected differently (its `dailyBar.t` isn't a bar date and
-   already reuses the same `close` for both bar fields). See [[snapshot-csv-stale-dailybar-rollover-fix]].
+4. `delayed_sip` bar rolls ~15 min late (1.50.0) (`survey-prev-session-liquidity-columns`): re-derived twice before, don't a third time. `dailyBar` only rolls ~15 min INTO the session, so `bar_is_today` is False for the whole universe through every pre-market survey; the 1.48.1 guard correctly blanks `day_volume`, `day_notional`, `rel_vol`, `day_open/high/low` and derived ranges. Measured 2026-07-16: 12,968/12,968 stock rows blank `day_volume`; 47.5% of a 400-name sample rolled 17 min after open. Feed proof 13:44 UTC: NVDA `delayed_sip` dailyBar = 2026-07-15 (v=125,734,825, full prior day) vs `iex` = 2026-07-16 (v=239,012); rolled 13:46. With liquidity columns blank, `pct_1d` is the only lens when the agent forms its morning watchlist; it invented "sub-penny = uninvestable" (journal id 464 GATE-rejected EOSER +86.6%). Price is not liquidity, backwards both ways: EOSER $0.0425 traded $2.2M prior session; XOCT $39.71 traded $36.8k; EVLVW (+438%) $0.007 traded $3.9k. Lesson: when the agent invents a crude proxy, find the missing FACT before "fixing" its reasoning. Fix: `prev_volume`/`prev_notional` = completed prior session's units + dollars (`prev_close x prev_volume`; stock/crypto only - futures need the multiplier, forex has no venue volume), read off whichever bar IS the previous session's (`prevDailyBar` once rolled, else `dailyBar`), never blank pre-market; valid `by`/`lenses` automatically; ride in every mover. Don't: buy a feed (no today-bar exists pre-market on ANY feed; `delayed_sip` NVDA 4.8M vs IEX 283k = ~6% keyhole; keep 1.37.3; `sip` SILENTLY returns IEX data on this account - verify); make `min_volume` fall back to prev_volume (it floors on TODAY's volume so pre-market `excluded.min_volume == universe` is the floor not a dead tape; agent journals its floors and a clock-shifting basis makes that ambiguous); use IEX for liquidity (EOSER on iex: "$235 traded today / 139-share last trade" vs consolidated $1.84M and a 50,000-share print - made live in-session; always `feed='delayed_sip'` for volume). Testing without production: shim `bs.settings` to a temp `state_dir`, patch `b.get_tradeable_assets` to a few symbols, set `bs.broker = lambda: bs.build_data_broker()` (Alpaca-only); `broker()` builds the IBKR EXECUTION broker, burning a clientid lease and risking the live trader ([[broker-clientid-lease]]).
 
-3. **Vendor same-session aggregation lag (1.48.2).** After (2)'s fix, residual `day_high`/`day_low`
-   violations dropped 14.3%→3.83% but didn't reach zero. Not a session mismatch — `bar_is_today` was
-   already correctly True; the vendor's own `dailyBar` aggregate lags the very latest tick by seconds,
-   worst on thin/leveraged/preferred names. Fix: once `bar_is_today`, widen `day_high`/`day_low` to
-   include the current `price` if the print is outside the bar's stated range (a print that happened
-   today IS proof of today's true range). Verified 0.00% corrupt on the full 12,939-row universe
-   afterward. See [[snapshot-csv-bounds-widen-aggregation-lag]].
+## Derived columns added for the agent (infra = arithmetic on facts, §2)
+- `day_range_pct` = (day_high - day_low)/price x 100 (1.49.5, `broker_server.py` 0.10.3 to 0.10.4) (`snapshot-day-range-pct-column`). Origin 2026-07-13: the owner's wife (Julie) asked itrader live why candidate lists never include small/mid-caps; itrader self-diagnosed that ranking 12,941 names by raw `pct_1d` is won by low-priced names (a $4 stock posts a bigger % than a $300 one on the same dollar move) - the blindness that hid MPC (its best trade that day) for five cycles; it wanted "a screen filtered by tradeable geometry (volatility under ~5% of price, real dollar volume) rather than raw % move". Infra because ranking by a raw FACT is infra; same category as `pct_intraday`/`gap_pct`/`range_pos` (CHANGELOG 1.40.0); sets no threshold, picks no shortlist. Nuance: itrader's "I'd like to build that" misleads - it cannot edit aitrader code; most of it was already available via `rank_instruments(by=<any snapshot column>)` plus its sandbox (it had written scratch scripts, e.g. ATR and tanker/pipeline); the narrow gap was a zero-cost always-on column. Blank under the not-yet-rolled rule. `get_all_snapshots`/`rank_instruments` docstrings updated; `by` validates dynamically against row columns. Verified via throwaway `/tmp` script with synthetic $4 and $300 dicts (plumbing, not market data). Prepared in /src/aitrader, not deployed at writing. After deploy: confirm the column in live `snapshots_stock.csv` and `rank_instruments(by="day_range_pct")` works; whether itrader uses it is its own judgment - not to be forced or checked.
+- `prev_volume`/`prev_notional` - item 4.
 
-4. **`delayed_sip`'s bar rolls ~15 min late (1.50.0).** Because the survey feed is intentionally 15-min
-   delayed, `bar_is_today` (from fix 2) is False for the ENTIRE universe through every pre-market survey
-   and for the first ~15 min of the session — measured 12,968/12,968 stock rows blank on `day_volume` at
-   one point, only 47.5% rolled 17 min after the open. This is correct behavior per (2), not a bug — but
-   it left the agent with only `pct_1d` to judge tradeability by pre-market, and it invented a proxy:
-   "sub-penny = uninvestable" (GATE-rejected EOSER +86.6% as such). The proxy was backwards: EOSER
-   ($0.0425) had traded $2.2M the prior session; XOCT ($39.71) had traded only $36.8k. Lesson: when the
-   agent invents a crude proxy rule, look for the missing FACT before "fixing" its reasoning — heuristics
-   are downstream of data. Fix: new `prev_volume`/`prev_notional` columns = the completed prior session's
-   volume/dollars traded, read off whichever bar IS the previous session's (mirrors how `prev_close`
-   already resolves) — never blank pre-market, because that session is genuinely over. Explicitly
-   rejected fixes: buying a paid feed (no today-bar exists pre-market on ANY feed, at any price — the
-   session hasn't started); falling back `min_volume` to `prev_volume` (would make the floor's basis
-   drift with the clock, making the agent's journaled floor ambiguous); reading IEX for liquidity
-   questions (a ~1-6% keyhole — always pass `feed='delayed_sip'` for volume). See
-   [[survey-prev-session-liquidity-columns]].
+## Unresolved: `rel_vol` denominator mismatch (2026-07-20, ~12:10 ET) (`volume-ratio-partial-vs-full-session-denominator`)
+trader (/src/trader) and atrader both flagged "extremely low volumes" 1.5-2.5h into the session; looked like a shared outage but both compute an apples-to-oranges ratio. Volume data is CORRECT. atrader survey CSV `prev_volume` (Fri 7/17) vs Yahoo: SPY 63,539,939 vs 62,569,200 (101.6%); NVDA 145,165,814 vs 144,033,900 (100.8%); AAPL 63,926,090 vs 63,365,300 (100.9%); TSLA 31,700,697 vs 31,317,100 (101.2%). `delayed_sip` working; silent 403-fallback at `alpaca.py:840-851` did NOT fire. trader's numbers match Yahoo (AAL 41.1M vs 46.5M slightly later; WBD 4.1M/4.24M; ULCC 941K/1.00M); its bars default `feed = DataFeed.SIP` (alpaca.py:875-876).
 
-## Derived columns added for the agent, not fixes (infra = arithmetic on facts, per Hard Boundary §2)
+Mechanism: atrader `broker_server.py:756` `rel_vol = dvol / prev_v` (today-so-far / prior FULL day); trader's LLM reviewer gate = today-so-far / 20-day full-day average, hard reject under 0.3x. At 21-24% of the 390-min session a normal stock reads 0.16-0.34x: SPY 0.162, NVDA 0.176, AAPL 0.213, TSLA 0.336; Yahoo-verified normal-pace AAL 0.29x, WBD 0.20x, ULCC 0.24x. trader's 0.3x gate rejects nearly the whole universe every morning until ~midday - a clock artifact. Aggravator: Fri 2026-07-17 was July monthly OPEX (third Friday), highest-volume day of the month: SPY 62.6M vs Thu 7/16's 46.4M (+35%), so the denominator was inflated ~35%; any Monday after monthly OPEX reproduces it. Today was genuinely light (SPY 15.5M by 12:09 ET = 33% of a normal 46.4M day at 41% elapsed, ~75-80% of normal pace), nowhere near "extreme".
 
-- **`day_range_pct`** = (day_high − day_low)/price × 100 (1.49.5). Origin: itrader self-diagnosed, in a
-  live Q&A, that ranking the universe by raw `pct_1d` structurally favors low-priced names (a $4 stock
-  physically posts bigger % moves than a $300 one on the same dollar move) — this blinded it to MPC for
-  five cycles. The fix is a cheap always-on column, not a cognition change: `rank_instruments(by=...)`
-  already accepted any snapshot column dynamically, so this only removes the need to hand-derive it every
-  cycle. Blanks under the same not-yet-rolled rule as everything else. See
-  [[snapshot-day-range-pct-column]].
-- **`prev_volume`/`prev_notional`** — see item 4 above.
+Fix direction (not implemented; legitimate infra like `day_range_pct`): add `session_elapsed_pct` to the survey CSV, or a time-of-day-normalized `rel_vol_tod` = today-so-far / prior day's volume through the same clock time. Do NOT move trader's 0.3x threshold (relocates the artifact).
 
-## Unresolved: `rel_vol` denominator mismatch (2026-07-20)
-
-trader (/src/trader) and atrader both flagged "extremely low volume" ~1.5-2.5h into a session on the same
-day — looked like a shared data outage across two independent codebases but wasn't. Verified against
-Yahoo: survey volume numbers were correct (100-102% match) in both systems. The actual bug: both divide
-TODAY-SO-FAR volume by a FULL prior session's volume (atrader: `rel_vol = dvol / prev_v` at
-`broker_server.py:756`; trader: today-so-far ÷ 20-day full-day average with a hard 0.3x reject gate). At
-21-24% of the session elapsed, a normal stock reads 0.16-0.34x — trader's 0.3x gate therefore rejects
-nearly the whole universe every morning until midday, a clock artifact, not a liquidity fact. Aggravated
-that day by the denominator being the July monthly OPEX Friday (highest-volume day of the month, SPY
-+35% over a normal day). Proposed fix direction (not yet implemented): add `session_elapsed_pct` to the
-survey CSV, or a time-of-day-normalized `rel_vol_tod` (today-so-far ÷ prior day's volume through the same
-clock time) — explicitly do NOT fix by relocating trader's 0.3x threshold, since that just moves the
-artifact. Two bugs found en route, both separate: IBKR's `dailyBar.v` returns nonsense magnitudes (1.4e13
-for SPY) and `prevDailyBar.v` is always 0 — unfixed, IBKR-sourced volume is currently unusable; and the
-dashboard's `/snapshot/{symbol}` endpoint reads `alpaca_data_feed` (IEX, ~3% of tape) rather than the
-survey's `alpaca_survey_feed` (delayed_sip) — reading volume off the dashboard will always look
-catastrophically low and is not evidence of a feed problem. See
-[[volume-ratio-partial-vs-full-session-denominator]].
+Separate unfixed bugs: IBKR dailyBar volume is garbage - itrader (:5503) `/snapshot/{sym}` returns SPY `v`=14,161,412,402,938 (1.4e13), NVDA 3.5e12, AAPL 2.05e13, and `prevDailyBar.v` = 0.0 always (nobody flagged since absurdly high); IBKR-sourced volume currently unusable. Trap: dashboard `/snapshot/{symbol}` (`api.py:659` -> `b.get_snapshot()`) uses `alpaca_data_feed` (= "iex", ~3% of tape; SPY Fri 2.01M vs 62.6M = 3.2%); only the survey path (`broker_server.py:673`) passes `alpaca_survey_feed` = delayed_sip. Dashboard volume looks catastrophically low and is NOT evidence of a feed failure.

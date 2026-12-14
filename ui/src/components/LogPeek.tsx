@@ -61,7 +61,7 @@ export default function LogPeek({ onExpand, compact = false }: LogPeekProps) {
       <div className="section-head">
         <div className="section-head-title">
           <span className="section-marker">§</span>
-          <h2>Engine Log</h2>
+          <h2>Broker Log</h2>
         </div>
         <div className="section-meta">LIVE LOG</div>
       </div>

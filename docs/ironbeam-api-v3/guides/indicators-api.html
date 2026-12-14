@@ -1,0 +1,2947 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Indicators — Compute &amp; Stream 166 Built-in Indicators - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Indicators — Compute &amp; Stream 166 Built-in Indicators</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Indicators — Compute &amp; Stream 166 Built-in Indicators</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Indicators API
+
+The server offers a large library of **indicators** — moving averages, oscillators, volatility measures, bands, bar builders, quote data, the full option analytics, and more. This one API lets you use any of them for any symbol:
+
+1. **The indicators** — every one is documented in the [reference below](#indicator-reference), grouped by category, each with its parameters, defaults, and outputs (Option Analytics is one of the categories — the greeks are indicators like everything else; the dedicated greeks endpoints have [their own guide](option-analytics-api.md)).
+2. **Compute** a point-in-time value — `GET /market/indicator`.
+3. **Subscribe** to live updates over WebSocket — `/stream`, the `indicator` feed.
+
+All requests need your bearer token (`Authorization: Bearer <jwt>`); the WebSocket accepts the same header, or `?token=<jwt>` from browsers — see [Streaming Overview — Connecting](streaming-overview.md#connecting) for connection, auth, and reconnect rules. Symbols are exchange-qualified (`XCME:ES.H27`) or symbol-only (`ES.H27`) — see the [Symbol Format Guide](symbol-format-guide.md). In the name form, when the indicator is fed the symbol's bars (for example `SMA`) or looks up its expiration (`DaysToExpiration`), the symbol is checked case-insensitively: one that names no instrument is `400 Unknown symbol`, a symbol-only value listed on more than one exchange is `409` (send it exchange-qualified), a symbol-only value that cannot be looked up right now because the security definition service is not responding is `503` with `Retry-After` (retry after the delay), and the answer carries the canonical form; on the stream these arrive as error frames. Otherwise, and in a raw `formula`, the symbol goes to the engine as written.
+
+---
+
+## 1. The indicators
+
+The [**indicator reference**](#indicator-reference) below documents every indicator the way the Option Analytics endpoints are documented: grouped by category, each with a description, a parameter table (type, default, and what each parameter means), and its named sub-values. It is generated from the indicators' own metadata, so it stays in sync with the server.
+
+The same catalog is *also* available live as JSON, for programmatic discovery or tooling:
+
+- `GET /market/indicators` — the full catalog (parameters, defaults, min/max, sub-values, category)
+- `GET /market/indicators?name=SMA` — just one indicator
+- `GET /market/indicators?category=Moving%20Averages` — one category (case-insensitive). URL-encode the whole value: a space is `%20` and `&` is `%26`, as in `category=Momentum%20%26%20Trend`.
+- `GET /market/indicators?includeParams=false` — a lightweight name + description index
+
+An unknown `name` returns `404`. `category` is a filter, so an unknown category returns an empty list with `count: 0`. Both match case-insensitively. If the catalog cannot be loaded you get `502` ("Could not load the indicator catalog"); retry shortly. `503` means the indicator service is unavailable for your session.
+
+```
+GET /market/indicators?name=SMA
+```
+```json
+{ "status": "OK", "count": 1,
+  "indicators": [
+    { "name": "SMA", "category": "Moving Averages",
+      "description": "Simple Moving Average — the unweighted mean of an input over the last N bars",
+      "doc": "SMA(Ind, N) returns the simple moving average of the input: ...",
+      "returns": "Indicator:Number",
+      "params": [ { "name": "IND", "prompt": "Dataset", "doc": "The indicator to calculate the SMA on.", "type": "Indicator:Number", "required": true },
+                  { "name": "PERIOD", "prompt": "Period", "doc": "The number of bars to include in the computation.", "type": "Number", "required": true, "default": "21", "min": 1.0, "max": 500.0, "suggestions": ["5", "10", "21"] } ] } ] }
+```
+
+`required` comes from the indicator's definition and is `true` for most parameters, including ones that have a `default`. A parameter with a `default` may be omitted. `suggestions` are common values, not a limit. `count` is the number of indicators returned (166 for the full catalog).
+
+---
+
+## 2. Compute a value: `GET /market/indicator`
+
+Two ways to ask — pick whichever is easier. Both return the same fields — except the formula form returns only the primary value (no `indicator` name, no `values` map), because a raw formula is a single expression.
+
+### By name (the easy way)
+
+Name the indicator, give a `symbol`, and pass any of the parameters the [reference](#indicator-reference) lists for it. Anything you omit uses its documented default. The name can ride in the **path** or as a query parameter — the two forms are identical:
+
+```bash
+curl -s "https://api.ironbeamapi.com/market/indicator/SMA?symbol=XCME:ES.H27&period=20" \
+  -H "Authorization: Bearer $TOKEN"
+# equivalent: /market/indicator?indicator=SMA&symbol=XCME:ES.H27&period=20
+```
+
+(`$TOKEN` is your JWT from login — see [Getting Started](getting-started.md).) The path form is what the REST API reference documents (the **REST API** tab, under **Indicators**): each indicator that can be fed from a symbol appears there as its own operation — `GET /market/indicator/SMA`, `GET /market/indicator/RSI`, … — grouped by category, with its parameters, so you can Try It directly from the reference. Indicators that cannot be fed from a symbol have no path-form operation: those that take no input (for example `StartTime`), those whose first input is a fixed value such as a number (for example `Clock`, `Range`, `RefLine`), and those whose first input is a text series (for example `RecentPrice`, `ChangesStr`). They are marked "Formula form only" in the [reference below](#indicator-reference) and are still listed in `GET /market/indicators`; compute them with the [formula form](#by-formula-the-power-way).
+
+```json
+{
+  "indicator": "SMA",
+  "symbol": "XCME:ES.H27",
+  "formula": "SMA(TradeBars('XCME:ES.H27', 1, 'MINUTE', 200), 20)",
+  "asOf": 1785249356344,
+  "dataAsOf": 1785249300000,
+  "live": true,
+  "value": 6816.11,
+  "status": "OK"
+}
+```
+
+The first parameter of every indicator is its **data input** — in the name form the server fills it from your `symbol` automatically, so you only supply the rest (e.g. `period`): bar-driven indicators get the symbol's bars, and quote-style indicators that take a symbol directly get the symbol itself. (Indicators that a symbol cannot drive, because they take no input, a plain number, or a text series as their first input, are marked "Formula form only" in the reference. In the name form they return `400`: the message says the indicator "takes no inputs" or "is not symbol-based" and points you to the formula form, or, for a text-series input, reads "Could not run indicator: … Argument type mismatch …". Use the formula form for them.) The formula it built is echoed back in `formula`, which is a handy way to learn the formula form. Tune the bars with `unit` / `interval` / `bars` — see [Bar input](#bar-input) below. `DaysToExpiration` is a clock-driven exception: the name form supplies `Clock(1000,1)` and the resolved contract symbol, so it measures time remaining at clock ticks. Use its formula form to choose bar timestamps or another source.
+
+Indicators with named outputs return them under `values`:
+
+```
+GET /market/indicator?indicator=MACD&symbol=XCME:ES.H27
+```
+```json
+{
+  "indicator": "MACD",
+  "symbol": "XCME:ES.H27",
+  "formula": "MACD(TradeBars('XCME:ES.H27', 1, 'MINUTE', 200))",
+  "asOf": 1785249356344,
+  "dataAsOf": 1785249300000,
+  "live": true,
+  "value": 149.59,
+  "values": { "fastMA": 6968.54, "slowMA": 6818.95, "macd": 149.59, "triggerMA": 59.79, "histogram": 89.80 },
+  "status": "OK"
+}
+```
+
+### By formula (the power way)
+
+For composing or nesting indicators, pass a full formula written with the names from the reference:
+
+```
+GET /market/indicator?formula=SMA(TradeBars('XCME:ES.H27',1,'MINUTE',200),20)
+```
+```json
+{
+  "formula": "SMA(TradeBars('XCME:ES.H27',1,'MINUTE',200),20)",
+  "asOf": 1785249356344,
+  "dataAsOf": 1785249300000,
+  "live": true,
+  "value": 6816.11,
+  "status": "OK"
+}
+```
+
+The formula form returns only the primary `value` — no `indicator` name and no `values` map, because a raw formula is a single expression. To read a specific sub-value, append its dotted suffix to the formula — e.g. `formula=MACD(TradeBars('XCME:ES.H27',1,'MINUTE',200),12,26,9).histogram` — and its result arrives as `value`.
+
+URL-encode the formula in a query string, for example with `curl --get --data-urlencode "formula=..."`. An unencoded `+` arrives as a space, and `&` or `#` cut the formula short. A formula can be at most 4000 characters; a longer one returns `400` ("formula is too long").
+
+### Notes
+
+- `live` reports presence, not freshness: a value computed from an older bar still has `live: true`. `asOf` is when the response was built; compare it with `dataAsOf`, the computed value's timestamp in epoch milliseconds (for example, an input clock tick or bar timestamp), to judge freshness.
+- For a bar-driven indicator, the snapshot includes the still-forming current bar, so `value` can change until that bar closes. These are the values a stream subscription gets with `"wantsProvisional": true`. A stream subscription without `wantsProvisional` sends only values from completed bars, so the two can differ.
+- When no value is available, `live` is `false`, `value` and `dataAsOf` are omitted, and `message` is "No value available for this symbol."
+- An unknown indicator name returns `404`. Parameter names match case-insensitively (`period` is the same as `PERIOD`). A name the indicator does not have is ignored, not rejected: a misspelled `perod=20` silently runs with the default, so check the echoed `formula`. A bad parameter value returns `400` with a message saying what was wrong: not a number, outside the indicator's min/max, or containing a single quote. You also get `400` if you leave out a parameter that has no default while supplying a later one, or if a formula fails to parse or build. `ClosestPrice` and `ClosestPriceStr` have their own `SYMBOL` parameter, which shares its name with the request's `symbol` field. On `GET /market/indicator`, send it in capitals beside the lowercase `symbol`, for example `symbol=XCME:ES.H27&SYMBOL=XCME:ES.H27`. On the stream, a `SYMBOL` field in any letter case never reaches the indicator, so use the formula form there.
+- If the value doesn't arrive within the server's compute window you get `504` ("Indicator did not compute in time") — safe to retry.
+- Snapshots are rate-limited per user. `GET /market/indicator`, including the path form `GET /market/indicator/{name}`, allows 5 requests per second with bursts of up to 10. `GET /market/indicators` allows 5 per second with bursts of up to 20. Over the limit you get `429` ("Too many requests") with `Retry-After: 1` and `X-RateLimit-Limit` set to the burst size. Wait and retry. For a value that updates continuously, subscribe on the [WebSocket feed](#3-subscribe-to-live-updates-the-indicator-websocket-feed) instead of polling. Errors use the standard envelope; see the [Error Handling Reference](error-handling-reference.md).
+
+---
+
+## 3. Subscribe to live updates: the `indicator` WebSocket feed
+
+Open `wss://<host>/stream`, wait for `hello`, then send a subscribe message — the same two forms as the snapshot. Authenticate with an `Authorization: Bearer <jwt>` header (preferred — the token stays out of URLs and logs) or `?token=<jwt>` (the only option in browser JavaScript) — see [Streaming Overview — Connecting](streaming-overview.md#connecting) for connection, auth, and reconnect rules.
+
+The `indicator` feed shares its channel with the OHLC bars stream documented in the Streaming Overview under [Channel: indicators](streaming-overview.md#channel-indicators) — the feed names `indicator` and `indicators` are interchangeable. Including an `indicator` name or a `formula` in the subscribe selects this generic path; without one, the message is treated as a bars subscription.
+
+### Subscribe (by name)
+
+```json
+{ "operation": "subscribe", "feed": "indicator", "indicator": "SMA", "symbol": "XCME:ES.H27", "period": 20 }
+```
+
+The server replies with an **ack**. Capture the `indicatorId` — you need it to unsubscribe:
+
+```json
+{
+  "operation": "subscribed",
+  "feed": "indicator",
+  "status": "OK",
+  "message": "OK",
+  "indicatorId": "Ind_1a2b3c4d-...",
+  "indicator": "SMA",
+  "symbol": "XCME:ES.H27",
+  "formula": "SMA(TradeBars('XCME:ES.H27', 1, 'MINUTE', 200), 20)",
+  "kind": "indicator",
+  "valueNames": ["value"]
+}
+```
+
+Then **value frames** stream as the indicator updates:
+
+```json
+{
+  "indicatorId": "Ind_1a2b3c4d-...",
+  "indicator": "SMA",
+  "symbol": "XCME:ES.H27",
+  "asOf": 1785249502006,
+  "provisional": false,
+  "value": 6817.59,
+  "status": "OK"
+}
+```
+
+`asOf` is the streamed value's timestamp in epoch milliseconds, such as an input clock tick or bar timestamp. For `DaysToExpiration`, this is the input timestamp used in the calculation. On the REST snapshot, `asOf` is when the response was built and `dataAsOf` carries the computed value's timestamp; compare the two to judge freshness.
+
+Right after you subscribe, the server loads the indicator's history. Until that finishes you can receive a few value frames carrying older values, oldest first, so check `asOf` before acting on a frame. No value frame is sent while the indicator has no value, and a frame is sent only when the value or its `asOf` changes.
+
+Indicators with sub-values include them under `values` (for MACD you'd also see `macd`, `histogram`, etc.), and the ack's `valueNames` lists every value the indicator defines. A sub-value appears in a frame only while it has a numeric value, so treat each `values` entry as optional. Text sub-values that are not numbers, such as a bar series' `.params`, are listed but never sent.
+
+For bar-driven indicators, add `"wantsProvisional": true` to receive the still-forming (current-bar) value as it updates; omit it to receive finalized values. Clock-driven indicators such as `DaysToExpiration(Clock(...),...)` produce finalized values at clock ticks and do not need `wantsProvisional`.
+
+### Subscribe (by formula)
+
+```json
+{ "operation": "subscribe", "feed": "indicator", "formula": "EMA(TradeBars('XCME:ES.H27',5,'MINUTE',200),9)" }
+```
+
+### A complete example (browser JavaScript)
+
+Nothing here is indicator-specific — it's an ordinary WebSocket: wait for hello, send a subscribe, read frames.
+
+```javascript
+const ws = new WebSocket(`wss://YOUR_HOST/stream?token=${jwt}`);   // browsers must use ?token=
+
+let myId = null;
+ws.onmessage = (ev) => {
+  const m = JSON.parse(ev.data);
+  if (m.operation === "hello") {           // subscribe only after hello
+    ws.send(JSON.stringify({ operation: "subscribe", feed: "indicator",
+      indicator: "SMA", symbol: "XCME:ES.H27", period: 20 }));
+    return;
+  }
+  if (m.operation === "subscribed") { myId = m.indicatorId; return; }  // save the id to unsubscribe later
+  if (m.indicatorId && m.value !== undefined) {
+    console.log(`SMA(20) = ${m.value}  asOf ${m.asOf}`);
+  }
+};
+
+// when you're done:
+// ws.send(JSON.stringify({ operation: "unsubscribe", feed: "indicator", indicatorId: myId }));
+```
+
+### Unsubscribe
+
+Use the `indicatorId` from the ack:
+
+```json
+{ "operation": "unsubscribe", "feed": "indicator", "indicatorId": "Ind_1a2b3c4d-..." }
+```
+```json
+{ "operation": "unsubscribed", "feed": "indicators", "status": "OK", "message": "OK", "indicatorId": "Ind_1a2b3c4d-..." }
+```
+
+Note the ack's `feed` is `indicators` (plural) — unsubscribe acks are shared with the bars channel, so don't demux on `feed === "indicator"`. Omitting `indicatorId` unsubscribes **every** indicator subscription on the connection — including bar-stream subscriptions — so prefer per-id unsubscribe.
+
+Closing the WebSocket automatically unsubscribes everything on that connection, and logging out closes your WebSocket sessions — so subscriptions never hang.
+
+If an indicator update cannot be queued or produced, the connection terminates visibly (normally 1006)
+instead of silently skipping that update. Reconnect with backoff, honor any 1013 retry hint, wait for
+`hello`, then re-subscribe to restore current indicator state.
+
+### Errors & limits
+
+There is no HTTP status on the socket — problems arrive as an **error frame**:
+
+```json
+{ "operation": "error", "status": "ERROR", "message": "Unknown indicator 'SMAA'. See GET /market/indicators for the available names." }
+```
+
+The snapshot's checks also run at subscribe time (unknown name, bad parameter, missing or unknown symbol, not an option contract), and their messages arrive in this frame. One exception: a symbol-only value that more than one exchange lists reads `Ambiguous symbol: <symbol> (please use exchange-qualified format, e.g. XCME:<symbol>)`. Unlike the snapshot, the stream does not reject a non-positive or non-numeric `interval` or `bars`; it uses the default.
+
+Each user may hold up to 100 active indicator subscriptions (the default; counted together with bar-stream subscriptions on this shared channel). A subscribe by `indicator` name or `formula` over the cap gets an ordinary error frame with no `code`:
+
+```json
+{ "operation": "error", "status": "ERROR", "message": "Could not run indicator: Max indicators per user exceeded (100)" }
+```
+
+Detect it by the message, which starts `Could not run indicator: Max indicators per user exceeded`. Only bar-stream subscribes over the cap (including those with a `greeks` selector) get the structured frame you can detect by `code`:
+
+```json
+{ "operation": "error", "status": "ERROR", "code": "SUBSCRIPTION_LIMIT", "feed": "indicators", "symbol": "XCME:ES.H27", "limit": 100, "message": "Max indicators per user exceeded (100)" }
+```
+
+(`symbol` is present when the refused subscription named one.)
+
+See [Error frame](streaming-overview.md#error-frame) in the Streaming Overview for the full error-frame reference.
+
+---
+
+## Bar input
+
+For bar-driven indicators in the *name* form, the indicator runs on the symbol's `TradeBars` — which carry the full OHLC bar (so bar-based indicators like ATR/ADX get high/low/close) and read as the close (so number-based indicators like SMA/RSI get the close price). Three optional fields tune those bars (as query params on the snapshot, or fields in the WebSocket subscribe message):
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `unit` | Bar time unit: `TICK`, `MINUTE`, `HOUR`, `DAY` | `MINUTE` |
+| `interval` | Length of each bar, in `unit`s: `5` with `MINUTE` gives 5-minute bars; `100` with `TICK` gives 100-trade bars. Rounded to a whole number, minimum 1. Must be a positive number; otherwise the snapshot returns `400`. | `1` |
+| `bars` | How much history to load. Must be a positive whole number (otherwise the snapshot returns `400`); values above 5000 are capped to 5000. | `200` |
+
+`DaysToExpiration` uses `Clock(1000,1)` in the name form; `unit`, `interval`, and `bars` do not change its timestamp source. For full control over the bar type (Renko, Heikin-Ashi, volume bars, …) or nested inputs, use the *formula* form with the bar builders from the reference.
+
+---
+
+## Indicator reference
+
+Every user-facing indicator (166), grouped by category. For each: its signature (parameters in call order, with defaults), what it measures and how to read it, a parameter table, and its named **sub-values** — the outputs you read from `values` in a response or address with a dotted suffix in a formula (e.g. `MACD(...).histogram`). In the *name* form the first parameter (the data input) is filled from your `symbol` automatically; in a formula you pass it explicitly (usually `TradeBars('SYMBOL', …)`).
+
+How to read the tables. **Type**: `Number` and `String` are constants: a bare number, or text in single quotes in a formula (`'MINUTE'`); `Any` takes either. `Indicator:Number`, `Indicator:String`, `Indicator:Bars` and `Indicator:Any` take a series, usually another indicator such as `TradeBars(...)`; a constant is also accepted where a series is expected (a number for `Indicator:Number`, quoted text for `Indicator:String`). **Default** is the value used when you omit the parameter, followed by the allowed range in parentheses: `(1–500)` includes both ends, and `(1–)` has no upper limit. The name form rejects an out-of-range value with `400`. **required** means the definition gives no default value, so supply it unless the entry says what happens when it is omitted. _optional_ means you may omit it. In a formula, arguments are positional: to set a later parameter, pass the ones before it. Many text values are case-sensitive in both forms, so write them exactly as listed; only the name form's `unit` field is upper-cased for you.
+
+**Categories:** Moving Averages (8) · Momentum & Trend (5) · Volatility & Dispersion (6) · Bands & Channels (2) · Window Statistics (8) · Bar Builders (13) · Bar Values (9) · Quotes & Market Data (13) · Daily Session Data (5) · Option Analytics (41) · Math & Transforms (9) · Lines & Sequences (9) · Time & Clocks (4) · Account & Trading (2) · Series Utilities (32)
+
+### Moving Averages
+
+Smoothed averages of a series — the building blocks of trend following. The "C" variants (SMAC, EMAC, ...) are centered: aligned to the middle of their window to remove lag, best for historical analysis.
+
+#### `EMA` — Exponential Moving Average
+
+`EMA(IND, PERIOD=21)`
+
+Exponential Moving Average — a moving average that weights recent bars more heavily so it reacts faster than a simple average
+
+EMA(Ind, 21) returns the exponential moving average of the input over the given period. Unlike a simple moving average it gives greater weight to the most recent values, so it tracks price more closely and turns sooner; commonly used to gauge trend direction and as a dynamic support or resistance level.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the EMA of. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `EMAC` — Centered Exponential Moving Average
+
+`EMAC(IND, PERIOD=21)`
+
+Centered Exponential Moving Average — an EMA shifted to remove its normal lag, so it lines up with the price it smooths
+
+EMAC(Ind, 21) returns a centered exponential moving average of the input over the given period. It smooths like a standard EMA but is time-aligned so the curve sits on top of the data rather than trailing it, which is useful for visual trend analysis; note that because it references values on both sides of each point, the most recent readings firm up only as later data arrives.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the EMAC of. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `SMA` — Simple Moving Average
+
+`SMA(IND, PERIOD=21)`
+
+Simple Moving Average — the unweighted mean of an input over the last N bars
+
+SMA(Ind, N) returns the simple moving average of the input: the plain arithmetic mean of its last N values, recomputed each bar. It smooths the series to reveal trend; a shorter period tracks price more closely while a longer period is smoother and slower, and crossovers of price and its SMA are a common trend signal.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the SMA on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `SMAC` — Centered Simple Moving Average
+
+`SMAC(IND, PERIOD=21)`
+
+Centered Simple Moving Average — an SMA shifted back by half its period to remove lag
+
+SMAC(Ind, N) is the same simple moving average as SMA(Ind, N) but plotted centered: the output is shifted back in time by about half the period so it lines up with the bars it averages instead of trailing them. This removes the usual moving-average lag for cleaner analysis, but because it references future bars it is meant for study of history, not for live signals on the most recent bar.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the SMAC of. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `SMMA` — Wilder's Smoothed Moving Average
+
+`SMMA(IND, PERIOD=21)`
+
+Wilder's Smoothed Moving Average — a slow, heavily smoothed average that never fully drops old data
+
+SMMA(Ind, N) returns Wilder's smoothed moving average of the input, which blends each new value into the running average using a 1/N weight so past data decays gradually rather than dropping out abruptly. It reacts more slowly and is smoother than a simple moving average of the same period, and is the averaging method built into indicators like RSI and ATR.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the SMMA on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `SMMAC` — Centered Wilder Smoothed Moving Average
+
+`SMMAC(IND, PERIOD=21)`
+
+Centered Wilder Smoothed Moving Average — a Wilder SMMA shifted back by half its period to remove lag
+
+SMMAC(Ind, N) is the same Wilder smoothed moving average as SMMA(Ind, N) but plotted centered: the output is shifted back in time by about half the period so it aligns with the bars it averages instead of trailing them. This removes the usual smoothing lag for cleaner analysis, but because it references future bars it is meant for study of history, not for live signals on the most recent bar.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the SMMAC of. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `WMA` — Weighted Moving Average
+
+`WMA(IND, PERIOD=21)`
+
+Weighted Moving Average — a moving average that weights recent bars more, using linearly decreasing weights
+
+WMA(Ind, 10) returns a moving average over the last 10 bars where the newest bar carries the largest weight and each older bar linearly less (10, 9, 8, ... 1). Compared with a simple average it reacts faster to price changes while still smoothing noise; larger periods give smoother, slower lines.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the WMA on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `WMAC` — Centered Weighted Moving Average
+
+`WMAC(IND, PERIOD=21)`
+
+Centered Weighted Moving Average — a weighted moving average aligned to the middle of its window instead of the latest bar
+
+WMAC(Ind, 10) computes the same weighted average as WMA over 10 bars but centers the result on the middle of the window rather than the most recent bar, removing the lag of an ordinary moving average. Because it looks both backward and forward, the most recent values fill in only as later bars arrive, so it is best suited to analyzing historical data rather than the live edge.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the WMAC of. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+### Momentum & Trend
+
+Oscillators and trend gauges that measure the speed, strength, and direction of price movement.
+
+#### `ADX` — Average Directional Index (EMA-smoothed)
+
+`ADX(IND, PERIOD=14)`
+
+Average Directional Index (EMA-smoothed) — a 0–100 gauge of how strong a trend is, regardless of its direction
+
+ADX(Ind, N) measures trend strength on a 0–100 scale from the directional movement of the bars over N periods (smoothed here with an EMA). Higher values mean a stronger trend and lower values a weak or ranging market (readings above ~25 are commonly treated as trending); it says nothing about up vs down on its own, so pair it with the +DI and -DI sub-lines to read direction. Ind should be a Bars indicator.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Bars | **required** | Dataset — The Bars indicator to calculate the ADX of. |
+| `PERIOD` | Number | `14` (1–500) | The number of bars to include in the computation. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.adx` _(default)_ | average directional index indicator. |
+| `.plusDI` | +DI (Plus Directional Indicator). |
+| `.minusDI` | -DI (Minus Directional Indicator). |
+
+#### `ADXW` — Average Directional Index (Wilder-smoothed)
+
+`ADXW(IND, PERIOD=14)`
+
+Average Directional Index (Wilder-smoothed) — a 0–100 gauge of how strong a trend is, regardless of its direction
+
+ADXW(Ind, 14) measures trend strength on a 0–100 scale from the directional movement of the bars, using Wilder's original smoothing (the classic ADX). Higher values mean a stronger trend and lower values a weak or ranging market (readings above ~25 are commonly treated as trending); direction comes from the accompanying +DI and -DI sub-lines, not from ADX itself. Ind should be a Bars indicator.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Bars | **required** | Dataset — The Bars indicator to calculate the ADXW of. |
+| `PERIOD` | Number | `14` (1–500) | The number of bars to include in the computation. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.adx` _(default)_ | average directional index indicator. |
+| `.plusDI` | +DI (Plus Directional Indicator). |
+| `.minusDI` | -DI (Minus Directional Indicator). |
+
+#### `MACD` — Moving Average Convergence Divergence
+
+`MACD(IND, FAST_PERIOD=12, SLOW_PERIOD=26, TRIGGER_PERIOD=9)`
+
+Moving Average Convergence Divergence — a trend-and-momentum indicator built from the gap between two EMAs
+
+MACD(Ind, 12, 26, 9) is the difference between a fast 12-period EMA and a slow 26-period EMA of Ind (the MACD line), tracked against a 9-period EMA of that line (the trigger/signal line). The MACD line crossing above the signal is a bullish cue and below it bearish, while the histogram (MACD minus signal) shows momentum building or fading; readings above/below zero indicate the fast average is above/below the slow one.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the MACD of. |
+| `FAST_PERIOD` | Number | `12` (1–500) | Fast Period — The period of the fast EMA. It should be less than the period of the slow EMA. |
+| `SLOW_PERIOD` | Number | `26` (1–500) | Slow Period — The period of the slow EMA. It should be greater than the period of the fast EMA. |
+| `TRIGGER_PERIOD` | Number | `9` (1–500) | Trigger Period — The period of the trigger EMA of the MACD. This is used for detecting change of direction of the MACD. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.fastMA` | The fast EMA of Ind. |
+| `.slowMA` | The slow EMA of Ind. |
+| `.macd` _(default)_ | The MACD of Ind. |
+| `.triggerMA` | The trigger EMA of the MACD. |
+| `.histogram` | The difference between the MACD and the trigger EMA of the MACD. Used to detect the direction of the MACD. |
+
+#### `RSI` — Relative Strength Index
+
+`RSI(IND, PERIOD=14, SMOOTHING=smma, TOPLINE=80, BOTTOMLINE=20)`
+
+Relative Strength Index — a 0–100 momentum oscillator comparing the size of recent gains to recent losses
+
+RSI(Ind, 14) is a momentum oscillator bounded 0–100 that compares recent up-moves to recent down-moves over the period. Above 70 is traditionally overbought, below 30 oversold, 50 is neutral, and a divergence between RSI and price often precedes a reversal. The averaging method (EMA, SMA, WMA, or Wilder's SMMA) is selectable.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator used to calculate the RSI. |
+| `PERIOD` | Number | `14` (1–500) | The number of values to include in the computation. |
+| `SMOOTHING` | String | `smma` | The smoothing type: SMMA (Wilder, the default and classic RSI), EMA, SMA, or WMA |
+| `TOPLINE` | Number | `80` | Top Line — The value for the top reference line |
+| `BOTTOMLINE` | Number | `20` | Bottom Line — The value for the bottom reference line |
+
+| Sub-value | Description |
+| --- | --- |
+| `.rsi` _(default)_ | The rsi. |
+| `.topLine` | The top reference line. |
+| `.bottomLine` | The bottom reference line. |
+
+#### `WilliamsPercentR` — Williams %R
+
+`WilliamsPercentR(IND, PERIOD=21)`
+
+Williams %R — a momentum oscillator, from 0 to −100, showing where the close sits within the recent high-low range
+
+WilliamsPercentR(Bars, 21) measures where the current close falls within the highest high and lowest low of the last 21 bars, scaled from 0 (close at the period high) to −100 (close at the period low). Readings above −20 are traditionally overbought and below −80 oversold; it is essentially an inverted, unsmoothed Fast Stochastic.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the Williams % R on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+### Volatility & Dispersion
+
+How much a series moves — ranges, deviations, and realized volatility.
+
+#### `ATR` — Average True Range (EMA-smoothed)
+
+`ATR(IND, PERIOD=14)`
+
+Average True Range (EMA-smoothed) — a volatility gauge: the average size of a bar's full range, gaps included
+
+ATR(Ind, N) measures volatility as the average, over N bars, of each bar's true range (the largest of high−low, |high−prev close|, |low−prev close|, so gaps count), smoothed here with an EMA. Quoted in price units; used to size stops and positions, not to predict direction.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The Bars indicator to calculate the ATR of. |
+| `PERIOD` | Number | `14` (1–500) | The number of bars to include in the computation. |
+
+#### `ATRW` — Average True Range (Wilder-smoothed)
+
+`ATRW(IND, PERIOD=14)`
+
+Average True Range (Wilder-smoothed) — a volatility gauge: the average size of a bar's full range, gaps included
+
+ATRW(Ind, N) measures volatility as the average, over N bars, of each bar's true range (the largest of high−low, |high−prev close|, |low−prev close|, so gaps count), using Wilder's original smoothing (the classic ATR). Quoted in price units; used to size stops and positions, not to predict direction.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the ATRW of. |
+| `PERIOD` | Number | `14` (1–500) | The number of bars to include in the computation. |
+
+#### `HistoricalVol` — Annualized historical (realized) volatility measured from the price's own recent movement
+
+`HistoricalVol(IND, LOOKBACK_PERIOD)`
+
+HistoricalVol(Ind, lookbackPeriod) estimates realized volatility as the standard deviation of Ind's log returns over the lookback period, scaled up to an annual figure. It reflects how much the price has actually moved in the past (unlike implied volatility, which is derived from option prices), and is returned as an annualized decimal, e.g. 0.20 for 20%.
+
+IND must be a `TradeBars` series with `MINUTE` or `DAY` bars. Tick or hour bars are refused; in the name form, `unit=HOUR` or `unit=TICK` returns `400`. LOOKBACK_PERIOD is a constant number of bars. Annualization assumes 262 trading days a year and, for minute bars, 1,380 trading minutes a day.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The underlying price |
+| `LOOKBACK_PERIOD` | Indicator:Number | **required** | The lookback period |
+
+#### `MeanDev` — Mean Absolute Deviation
+
+`MeanDev(IND, PERIOD=21)`
+
+Mean Absolute Deviation — the average distance of recent values from their own average, a dispersion gauge
+
+MeanDev(Ind, N) measures how spread out an indicator has been over the last N bars by averaging the absolute difference between each value and the mean of the window. It is quoted in the same units as the input; larger values mean more dispersion. It is the mean-absolute-deviation component used inside studies such as the Commodity Channel Index (CCI).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the mean deviation on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `StdDev` — Standard Deviation
+
+`StdDev(IND, PERIOD=21)`
+
+Standard Deviation — a rolling gauge of how much a series varies around its own average
+
+StdDev(Ind, N) returns the standard deviation of the input over the last N bars, a measure of dispersion (volatility) in the same units as the input. A larger value means the series is spread more widely around its recent mean; it underlies bands such as Bollinger Bands and is often used to size stops or scale positions.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the standard deviation on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `Variance`
+
+`Variance(IND, PERIOD=21, SMOOTHING=SMA)`
+
+Variance — a dispersion measure: the average squared distance of values from their moving mean
+
+Variance(Ind, 10) returns the statistical variance of the input over the last 10 bars — the mean of the squared deviations from the period's average (the square of standard deviation). Larger values signal greater dispersion, so it is used to gauge volatility; the mean can be smoothed as an SMA (default) or EMA.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the variance on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to smooth the mean. |
+| `SMOOTHING` | String | `SMA` | Variance measures average distance from the mean. This param controls how the mean is calculated. The standard is 'SMA'. |
+
+### Bands & Channels
+
+Envelopes drawn around a series, and where price sits within them.
+
+#### `Bands` — A pair of bands drawn a set distance above and below a center indicator
+
+`Bands(IND, BAND_OFFSET)`
+
+Bands(Ind, bandOffset) builds an upper band at Ind + bandOffset and a lower band at Ind − bandOffset, forming an envelope around the center series; both bandOffset and the center can themselves be indicators, so the width can be constant or vary (e.g. an ATR-based channel). Read the .upper and .lower sub-formulas for the two edges; the default output is the upper band.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — the center of the bands |
+| `BAND_OFFSET` | Indicator:Number | **required** | bandOffset — the offset of the upper and lower bands from ind. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.upper` _(default)_ | The upper band. |
+| `.lower` | The lower band. |
+
+#### `PositionInBands` — Where a value sits between two bands, scaled so the lower band is 0 and the upper band is 100
+
+`PositionInBands(IND, UPPER, LOWER)`
+
+PositionInBands(Ind, UpperBand, LowerBand) rescales an indicator to show how far it sits between a lower and an upper band: 0 at the lower band, 100 at the upper band, 50 in the middle, and outside 0–100 when the value is beyond a band. The reading is always 0 at LOWER and 100 at UPPER, so if UPPER is below LOWER the scale runs from 0 at the higher line to 100 at the lower one. When the two bands are equal the reading is 50. It is commonly used to normalize price against bands such as Bollinger Bands or a channel (analogous to %B).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator whose position within the bands is calculated. |
+| `UPPER` | Indicator:Number | **required** | The Upper Band. |
+| `LOWER` | Indicator:Number | **required** | The Lower Band. |
+
+### Window Statistics
+
+Rolling and running statistics over a lookback window: extremes, sums, medians, accumulations.
+
+#### `Accumulate` — A running accumulator that folds each new value of an indicator into the previous total, with an optional decay multiplier and reset trigger
+
+`Accumulate(IND, START_VALUE, Y1, RESET_TRIGGER)`
+
+Accumulate(ind, startVal, x, resetTrigger) carries a running total forward one value at a time: each step multiplies the previous total by x and adds the current ind value (the first step uses startVal as the previous total). With x = 1 this is a simple running sum; a value below 1 gives an exponentially decaying accumulation. Invalid ind values are skipped (the total holds), and the accumulation restarts from startVal whenever resetTrigger produces a new value. Produces one value for every value of ind.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to accumulate. |
+| `START_VALUE` | Indicator:Number | `0` | Start Value — the starting value of the computation. |
+| `Y1` | Indicator:Number | `1` | Multiplier — the previous accumulated value is multiplied by this when accumulating; 1 gives a plain running sum. |
+| `RESET_TRIGGER` | Indicator:String | _optional_ | Reset Trigger — the accumulation restarts each time this gets an additional value; omitted, it never restarts. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.accumulate` _(default)_ | The accumulation of valid values since the most recent reset trigger value. |
+| `.accumulateCount` | The count of valid values since the most recent reset trigger value. |
+
+#### `HighestSince` — The running highest value of an indicator since the last reset event fired
+
+`HighestSince(IND, RESET_TRIGGER)`
+
+HighestSince(Ind, resetTrigger) returns the highest value Ind has reached since the most recent value of resetTrigger, resetting each time resetTrigger produces a new value. Invalid values in the window are ignored. The companion .indexOf sub-indicator reports how many bars back that high occurred (0 = the current bar).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate on. |
+| `RESET_TRIGGER` | Indicator:String | **required** | Reset Trigger — We calculate the highest valid value of Ind since the most recent resetTrigger value. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.high` _(default)_ | The highest valid value of ind since the latest resetTrigger value. |
+| `.indexOf` | The relative index of the highest valid value. 1 means 1 bar ago, etc... |
+
+#### `HighOfN` — The highest value of a formula over the last N values
+
+`HighOfN(IND, PERIOD=21)`
+
+The highest value of a formula over the last N values — a rolling maximum
+
+HighOfN(Ind, 21) returns, at each point, the largest value the input has taken over the most recent N values, skipping any invalid readings. Commonly used to track recent highs for breakout logic or channel/stop levels; the companion .indexOf sub-formula reports how many bars back that high occurred.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate HighOfN on. |
+| `PERIOD` | Number | `21` (1–) | The lookback period, the N in HighOfN. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.high` _(default)_ | The extreme value. |
+| `.indexOf` | The index of the extreme value. |
+
+#### `LowestSince` — The running lowest value of an indicator since the last reset event fired
+
+`LowestSince(IND, RESET_TRIGGER)`
+
+LowestSince(Ind, resetTrigger) returns the lowest value Ind has reached since the most recent value of resetTrigger, resetting each time resetTrigger produces a new value. Invalid values in the window are ignored. The companion .indexOf sub-indicator reports how many bars back that low occurred (0 = the current bar).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate on. |
+| `RESET_TRIGGER` | Indicator:String | **required** | Reset Trigger — We calculate the lowest valid value of Ind since the most recent resetTrigger value. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.low` _(default)_ | The lowest valid value of ind since the latest resetTrigger value. |
+| `.indexOf` | The relative index of the lowest valid value. 1 means 1 bar ago, etc... |
+
+#### `LowOfN` — The lowest value of an indicator over the most recent N bars
+
+`LowOfN(IND, PERIOD=21)`
+
+LowOfN(Ind, N) returns the minimum value Ind has taken over the last N bars, a rolling low that updates each bar as the window slides forward. Invalid values in the window are ignored. The companion .indexOf sub-indicator reports how many bars back that low occurred (0 = the current bar).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate on. |
+| `PERIOD` | Number | `21` (1–) | The lookback period, the N in LowOfN. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.low` _(default)_ | The extreme value. |
+| `.indexOf` | The index of the extreme value. |
+
+#### `MedianOfN` — The median (middle value) of an indicator over its most recent N bars
+
+`MedianOfN(IND, PERIOD=21)`
+
+MedianOfN(Ind, N) returns the median of the last N values of the input — the middle value when the window is sorted, which is more robust to outliers than a simple average. Invalid values in the window are skipped. The companion .indexOf sub-formula reports how many bars back the median value sits.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate on. |
+| `PERIOD` | Number | `21` (1–) | The lookback period, the N in MedianOfN. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.median` _(default)_ | The median value. |
+| `.indexOf` | The index of the median value. |
+
+#### `SumOfN` — A rolling sum
+
+`SumOfN(IND, PERIOD=21)`
+
+A rolling sum — the running total of an input series over the last N bars
+
+SumOfN(Ind, N) returns the sum of the input's values over the most recent N bars, updating on each new bar as the oldest value drops out of the window. Useful for aggregating a per-bar quantity (such as volume or a count) across a fixed lookback.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to calculate the Sum on. |
+| `PERIOD` | Number | `21` (1–500) | The number of bars to include in the computation. |
+
+#### `SumSince` — A running sum of an input series that resets each time a trigger fires
+
+`SumSince(IND, RESET_TRIGGER)`
+
+SumSince(Ind, resetTrigger) accumulates the input's valid values into a running total, ignoring any invalid ones, and starts the total over from zero every time the reset trigger produces a new value. Use it for since-the-open or since-an-event totals; the companion .accumulateCount sub-value reports how many values went into the current sum.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to sum. |
+| `RESET_TRIGGER` | Indicator:String | **required** | Reset trigger — We restart the sum each time this gets an additional value. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.accumulate` _(default)_ | The accumulation of valid values since the most recent reset trigger value. |
+| `.accumulateCount` | The count of valid values since the most recent reset trigger value. |
+
+### Bar Builders
+
+Build the OHLC bar series everything else runs on — by time, trades, volume, or price movement (Renko, Kagi, Point & Figure, Heikin-Ashi, ...). Every bar series exposes .open/.high/.low/.close (and usually .volume/.tradeCount).
+
+#### `Bars` — A bundle of OHLC price bars
+
+`Bars(closeFormula=NumberSeries(), openFormula=NumberSeries(), highFormula=NumberSeries(), lowFormula=NumberSeries(), volumeFormula=NumberSeries(), tradeCountFormula=NumberSeries(), deltaFormula=NumberSeries(), paramsFormula=StringSeries())`
+
+A bundle of OHLC price bars — open, high, low, close, plus volume, trade count and delta — summarizing a symbol's trades over each period
+
+Bars is the core price-series type that most other formulas ultimately operate on: it groups a symbol's trades into bars and exposes their .open, .high, .low, .close, .volume, .tradeCount and .delta sub-formulas (the default output is .close). You rarely build one by hand; instead use a ready-made bar builder such as TimeBars(), TickBars(), VolumeBars(), RangeBars(), RenkoBars(), KagiBars(), HeikinAshiBars(), LineBreakBars() or PointAndFigureBars(). This raw constructor exists for when you need to assemble a custom Bars from your own component series.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `closeFormula` | Indicator:Number | `NumberSeries()` | Provides the close subFormula. |
+| `openFormula` | Indicator:Number | `NumberSeries()` | Provides the open subFormula. |
+| `highFormula` | Indicator:Number | `NumberSeries()` | Provides the high subFormula. |
+| `lowFormula` | Indicator:Number | `NumberSeries()` | Provides the low subFormula. |
+| `volumeFormula` | Indicator:Number | `NumberSeries()` | Provides the volume subFormula. |
+| `tradeCountFormula` | Indicator:Number | `NumberSeries()` | Provides the tradeCount subFormula. |
+| `deltaFormula` | Indicator:Number | `NumberSeries()` | Provides the delta subFormula. |
+| `paramsFormula` | Indicator:String | `StringSeries()` | Provides the params subFormula. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.close` _(default)_ | The price of the last trade in the bar. |
+| `.open` | The price of the first trade in the bar. |
+| `.high` | the highest price of any trade in the bar. |
+| `.low` | the lowest price of any trade in the bar. |
+| `.volume` | the total volume of all trades in the bar. |
+| `.tradeCount` | the number of trades in the bar. |
+| `.delta` | The interpretation of the delta subFormula depends on the type of Bars. See XBars(...).delta for a description of what this contains for the standard formulas that return a Bars. |
+
+#### `FormulaRangeBars` — Builds OHLC bars from the spread between two formulas, tracking the high and low of the gap between them
+
+`FormulaRangeBars(IND1, IND2)`
+
+FormulaRangeBars(ind1, ind2) produces a bar series whose high and low are the larger and smaller of the two input formulas at each point, giving a chartable picture of the range or spread between them over time. Use the .open, .high, .low, and .close sub-formulas to read the resulting bar values.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:Number | **required** | Dataset1 — Formula1 |
+| `IND2` | Indicator:Number | **required** | Dataset2 — Formula2 |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | ignore |
+
+#### `HeikinAshiBars` — Heikin-Ashi candlestick bars
+
+`HeikinAshiBars(symbol=DefaultSymbol(), barPeriod=1, timeScale=MINUTE, barsToLoad=500)`
+
+Heikin-Ashi candlestick bars — a smoothed candle type that averages price to make trends and reversals easier to see
+
+HeikinAshiBars(symbol, barPeriod, timeScale, barsToLoad) returns a series of Heikin-Ashi bars, a modified candlestick where each bar's open, high, low, and close are derived partly from the prior bar's values. The averaging filters out much of the bar-to-bar noise, producing cleaner runs of same-color candles during trends and clearer turning points; read the values via the .open, .high, .low, and .close sub-formulas.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `barPeriod` | Number | `1` (1–5000) | Bar Period and Time Scale determines the duration of each bar. For example, if Bar period is 5 and Time Scale is MINUTE then each bar is 5 minutes in duration. |
+| `timeScale` | String | `MINUTE` | Time Scale — (see Bar Period). Allowed values: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad is the number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | The duration of each bar in milliseconds. |
+
+#### `KagiBars` — Kagi bars
+
+`KagiBars(symbol=DefaultSymbol(), priceAmt=1, priceUnits=Points, barsToLoad=500)`
+
+Kagi bars — a price-driven bar series that ignores time and only advances when price moves
+
+Returns a series of Kagi bars for a symbol. A bar keeps extending in its current direction as long as price moves that way, and only flips to the opposite direction once price reverses by at least the configured amount (set by Price Amt and Price Units). Because bars are driven by price rather than the clock, Kagi charts filter out minor noise and highlight the prevailing trend.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `priceAmt` | Number | `1` (0.01–500) | Kagi charts start a new bar when the price reverses by an amount equal or greater to some priceDelta. Price Amt and Price Units determine priceDelta. A Price Unit of 'Points' means the priceDelta = Price Amt in the symbol's own price units (points), not dollars; for ES, 1 = one index point. A Price Unit of 'PricePct' means priceDelta = Price Amt * (1% of current price), e.g. if Price Amt is 2 then priceDelta = 2% of the current price. A Price Unit of 'TICK'/'MINUTE'/'HOUR'/'DAY' means priceDelta = the amount that prices typically move over Price Amt Trades/Minutes/Hours/Days. For example, if PriceAmt is 5 and Price Unit is 'MINUTE' then priceDelta is the typical price range over 5 minutes. |
+| `priceUnits` | String | `Points` | Price Units — (See PriceAmt) |
+| `barsToLoad` | Number | `500` (1–10000) | The desired number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | The reversal amount that triggered the creation of the bar. |
+
+#### `LineBreakBars` — Line Break bars
+
+`LineBreakBars(symbol=DefaultSymbol(), lineAmt=3, timeScale=MINUTE, barsToLoad=500)`
+
+Line Break bars — a price-driven bar series that reverses only on a break past recent extremes
+
+Returns a series of Line Break bars for a symbol. A new bar is added in the current direction whenever price closes beyond the range of the prior bars, and the series reverses direction only when price breaks past the high or low of the last N bars (N set by Line Amt). Like Kagi, these bars are driven by price action rather than time, which filters out minor fluctuations and emphasizes sustained moves.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `lineAmt` | Number | `3` (1–5000) | Line Amt — lineAmt determines the number of bars we look back to determine the high/low value that must be exceeded for a direction reversal. |
+| `timeScale` | String | `MINUTE` | The duration of the bars used to compute the line breaks. For example, if lineAmt is 3 and Time Scale is 'MINUTE', then this indicator will reverse upwards when price exceeds the high over the 3 most recent minute bars. Allowed values: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad is the desired number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | The number of previous lines used to determine the reversal price. |
+
+#### `PointAndFigureBars` — Point-and-Figure bars
+
+`PointAndFigureBars(symbol=DefaultSymbol(), reversalBoxes=3, priceAmt=1, priceUnits=Points, barsToLoad=500)`
+
+Point-and-Figure bars — a price-driven bar type that filters out small moves and ignores time
+
+PointAndFigureBars builds bars purely from price action: price is bucketed into fixed 'boxes', a column keeps extending in one direction as long as price advances by whole boxes, and a new opposite column starts only when price reverses by at least the reversal amount (a multiple of the box size). Small moves and the passage of time are ignored, which highlights support, resistance, and breakouts. Box size is set by the priceAmt and priceUnits parameters and the reversal by reversalBoxes.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `reversalBoxes` | Number | `3` (1–500) | Reversal Boxes — The reversalBoxes specifies the reversal amount, as a multiple of the box size. |
+| `priceAmt` | Number | `1` (0.01–500) | Price Amt and Price Units determine the boxSize. A Price Unit of 'Points' means boxSize = Price Amt in the symbol's own price units (points), not dollars; for ES, 1 = one index point. A Price Unit of 'PricePct' means boxSize = Price Amt * (1% of current price), e.g. if Price Amt is 2 then boxSize = 2% of the current price. A Price Unit of 'TICK'/'MINUTE'/'HOUR'/'DAY' means boxSize = the amount that prices typically move over Price Amt Trades/Minutes/Hours/Days. For example, if PriceAmt is 5 and Price Unit is 'MINUTE' then boxSize is the typical price range over 5 minutes. |
+| `priceUnits` | String | `Points` | Price Units — (See PriceAmt) |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad gives the number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | The box size |
+
+#### `RangeBars` — Range Bars
+
+`RangeBars(symbol=DefaultSymbol(), priceAmt=1, priceUnits=Points, barsToLoad=500)`
+
+Range Bars — price-driven bars that each span a fixed price range, ignoring time
+
+RangeBars('XCME:ES.H27', priceAmt, priceUnits, barsToLoad) builds bars from trades where every completed bar covers the same price range (set by priceAmt/priceUnits) instead of a fixed time interval, so a new bar starts only after price has moved that full range. Fast markets print many bars and quiet markets print few; the sub-fields .open/.high/.low/.close/.volume describe each bar.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `priceAmt` | Number | `1` (0.01–500) | Price Amt and Price Units determine the price range of each bar. A Price Unit of 'Points' means the priceRange = Price Amt in the symbol's own price units (points), not dollars; for ES, 1 = one index point. A Price Unit of 'PricePct' means priceRange = Price Amt * (1% of current price), e.g. if Price Amt is 2 then priceRange = 2% of the current price. A Price Unit of 'TICK'/'MINUTE'/'HOUR'/'DAY' means priceRange = the amount that prices typically move over Price Amt Trades/Minutes/Hours/Days. For example, if PriceAmt is 5 and Price Unit is 'MINUTE' then priceRange is the typical price range over 5 minutes. |
+| `priceUnits` | String | `Points` | Price Units — (See PriceAmt) |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad is the number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | The range (high - low) of the bar. |
+
+#### `RenkoBars` — Renko Bars
+
+`RenkoBars(symbol=DefaultSymbol(), priceAmt=1, priceUnits=Points, barsToLoad=500)`
+
+Renko Bars — fixed-size price bricks that filter out minor noise and time
+
+RenkoBars('XCME:ES.H27', priceAmt, priceUnits, barsToLoad) builds bricks of a fixed price size (set by priceAmt/priceUnits): a new brick is added in the trend direction each time price advances by one brick, and the direction only reverses after price moves two bricks the other way. This smooths out small fluctuations to make trends and support/resistance easier to see; the sub-fields .open/.high/.low/.close describe each brick.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `priceAmt` | Number | `1` (0.01–500) | Price Amt and Price Units determine the size of bars, called the priceDelta. A Price Unit of 'Points' means the priceDelta = Price Amt. A Price Unit of 'PricePct' means priceDelta = Price Amt * (1% of current price), e.g. if Price Amt is 2 then priceDelta = 2% of the current price. A Price Unit of 'TICK'/'MINUTE'/'HOUR'/'DAY' means priceDelta = the amount that prices typically move over Price Amt Trades/Minutes/Hours/Days. For example, if PriceAmt is 5 and Price Unit is 'MINUTE' then priceDelta is the typical price range over 5 minutes. |
+| `priceUnits` | String | `Points` | Price Units — (See PriceAmt) |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad is the number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | The range (high - low) of the bar. |
+| `.params` | This subFormula is a fixed length array of information about the bars. params[0] = the symbol being charted. params[1] = ignore. params[2] = 'RENKO' params[3] = the timeScale parameter. params[4] = '1.0'. params[5] = 'Events'. params[6] = the priceAmt parameter, as a String. params[7] = the priceUnits parameter. params[8] = the barsToLoad parameter, as a String. |
+
+#### `TickBars` — Tick bars
+
+`TickBars(symbol=DefaultSymbol(), tradeAmt=10, tradeUnits=TICK, barsToLoad=500)`
+
+Tick bars — price bars formed by trade count rather than by clock time
+
+TickBars builds a candle series for a symbol where each bar closes after a fixed number of trades instead of after a time interval, so bars form faster when activity is high and slower when it is quiet. Each bar carries open, high, low, close, volume and trade count via its sub-values; reference .close (the default) to get the bar's closing price.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `tradeAmt` | Number | `10` (0.1–1200) | Trade Amt — tradeAmt and tradeUnits determine the number of trades aggregated per bar. A tradeUnits of 'Ticks' means each bar is tradeAmt trades. A tradeUnits of 'MINUTE'/'HOUR'/'DAY' means each bar has the typical number of trades over tradeAmt Minutes/Hours/Days. For example, if tradeAmt is 5 and tradeUnits is 'MINUTE' then each bar has the typical number of trades over 5 minutes. |
+| `tradeUnits` | String | `TICK` | Trade Units — (see Trade Amt) |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad is the number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | For Tick bars this value has the number of trades that make up each bar. |
+
+#### `TimeBars` — Time bars
+
+`TimeBars(symbol=DefaultSymbol(), barPeriod=1, timeScale=MINUTE, barsToLoad=500)`
+
+Time bars — standard price candles, each covering a fixed span of clock time
+
+TimeBars builds the familiar candle series for a symbol where every bar spans a fixed duration, set by the bar period and time scale (for example 5 MINUTE for 5-minute bars, or 1 DAY for daily bars). Each bar carries open, high, low, close, volume and trade count via its sub-values; reference .close (the default) to get the bar's closing price.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `barPeriod` | Number | `1` (1–120) | Bar period and Time Scale determine the duration of each bar. For example, if Bar period is 5 and Time Scale is MINUTE then each bar is 5 minutes in duration. This number must be less than or equal to 120. |
+| `timeScale` | String | `MINUTE` | Bar Period and Time Scale determine the duration of each bar. For example, if Bar period is 5 and Time Scale is MINUTE then each bar is 5 minutes in duration. Allowed values: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad is the desired number of historical bars to load and keep. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | For Time bars this value has the duration of each bar in milliseconds. |
+
+#### `TradeBars` — Builds OHLC price bars for a symbol, grouped by a fixed number of trades or a fixed time span
+
+`TradeBars(SYMBOL=DefaultSymbol(), PERIOD=1, TIMEUNIT=MINUTE, MAXBARS=500)`
+
+TradeBars('XCME:ES.H27', 5, 'MINUTE', 500) returns a time series of open/high/low/close/volume bars, where the Bar Period and Time Scale set each bar's size (e.g. 5-MINUTE bars, or 100-TICK bars grouped every 100 trades) and Bars to load sets how much history to fetch. This is the foundational bar feed most other indicators are charted or computed on; read the close via its .close sub-formula.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `PERIOD` | Number | `1` (1–1200) | Bar period and Time Scale determine the duration of the bars. For example, if Bar period is 5 and Time Scale is MINUTE then each bar is 5 minutes in duration. If Bar period is 5 and Time Scale is TICK then each bar is 5 trades in duration. |
+| `TIMEUNIT` | String | `MINUTE` | Bar period and Time Scale determine the duration of the bars. For example, if Bar period is 5 and Time Scale is MINUTE then each bar is 5 minutes in duration. If Bar period is 5 and Time Scale is TICK then each bar is 5 trades in duration. Allowed values: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `MAXBARS` | Number | `500` (1–10000) | Bars to load — barsToLoad determine the number of historical bars this indicator loads. For example, if barsToLoad is 100 then this formula attempts to load the 100 most recent bars. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | For Time bars this value has the duration of each bar in milliseconds. For Tick bars this value has the number of trades that make up each bar. |
+| `.params` | This subFormula is a fixed length array of information about the bars. params[0] = the symbol being charted. params[1] = ignore. params[2] = 'TIME' or 'TICK' params[3] = the timeScale parameter. params[4] = the barPeriod parameter, as a String. params[5] = the timeScale parameter. params[6] = '1' params[7] = 'Points' params[8] = the barsToLoad parameter, as a String. |
+
+#### `VolumeBars` — OHLC bars that close after a fixed amount of volume trades, rather than after a fixed time
+
+`VolumeBars(symbol=DefaultSymbol(), volumeAmt=100, volumeUnits=Contracts, barsToLoad=500)`
+
+VolumeBars('XCME:ES.H27', 1000, 'Contracts', 500) builds open/high/low/close bars where each bar closes once the set volume has traded (e.g. every 1000 contracts). Because bars are driven by activity instead of the clock, they print faster in busy markets and slower in quiet ones. Volume Units can instead target the typical volume of N minutes/hours/days.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `volumeAmt` | Number | `100` (0.1–5000) | Volume Amt — VolumeAmt and VolumeUnits determine the volume aggregated per bar. If volumeUnits is 'Contracts' then volumeAmt is the number of contracts per bar. If volumeUnits is 'TICK'/'MINUTE'/'HOUR'/'DAY' then each bar aggregates the typical volume of volumeAmt Trades/Minutes/Hours/Days. For example, if volumeAmt is 5 and volumeUnits is 'MINUTE' then each bar contains the typical volume over 5 minutes. |
+| `volumeUnits` | String | `Contracts` | Volume Units — (See VolumeAmt) |
+| `barsToLoad` | Number | `500` (1–10000) | BarsToLoad is the number of historical bars to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.open` | The bar's open price. |
+| `.high` | The bar's high price. |
+| `.low` | The bar's low price. |
+| `.close` _(default)_ | The bar's close price. |
+| `.volume` | The bar's volume. |
+| `.tradeCount` | The bar's trade count. |
+| `.delta` | The number of contracts that make up each bar. |
+
+#### `XBars` — The general bar engine that builds OHLC bars in any supported style from a symbol's trades
+
+`XBars(symbol=DefaultSymbol(), chartStyle=TIME, eventAmt=1, eventUnits=Events, priceAmt=1, priceUnits=Points, barsToLoad=500)`
+
+XBars is the configurable bar builder behind every bar type: pick a Chart Style to get Time, Tick, Volume, Heikin-Ashi, Kagi, Renko, Range, Line Break, or Point-and-Figure bars, with Event and Price amounts controlling how each bar forms. Most users call the purpose-built formulas (TradeBars, VolumeBars, etc.) instead; XBars exposes the full set of styles directly.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | String | `DefaultSymbol()` | The symbol to load trades for. |
+| `chartStyle` | String | `TIME` | Chart Style — the bar type to build: `TIME`, `TICK`, `VOLUME`, `RANGE`, `HEIKIN_ASHI`, `RENKO`, `KAGI`, `LINE_BREAK` or `POINT_FIGURE`. Uppercase; any other value silently builds 1-minute time bars. |
+| `eventAmt` | Number | `1` (0.01–500) | Event Amt — EventAmt and EventUnits determines the count of events per bar. For Time bars and Heikin Ashi charts, EventAmt is the number of Minutes/Hours/Days (as specified by EventUnit) per bar. For Tick bars, the parameters specify the number of trades per bar. For Volume bars, the parameters specify the volume (sum of trade sizes) per bar. For Line Break charts, the EventAmt parameter specifies the number of previous bars to examine to decide if a reversal bar occurs. For Point and Figure charts, the EventAmt specifies the reversal amount, as a number of boxes, and the EventUnits are ignored. An EventUnits of 'Events' means the count of events per bar is EventAmt. An EventUnits of TICK/MINUTE/HOUR/DAY means the count of events per bar is the average event count during EventAmt Tick/Minute/Hour/Day bars. |
+| `eventUnits` | String | `Events` | Event Units — (See EventAmt) |
+| `priceAmt` | Number | `1` (0.01–500) | Price Amt and Price Units determine the size of bars. For Range and Renko charts, the parameters specify the bar size; For Point and Figure charts, the parameters specify the box size; For Kagi charts, the parameters specify the reversal amount, which is the amount that the price must reverse to trigger a change of direction. A Price Unit of 'Points' means the price delta is Price Amt. A Price Unit of 'PricePct' means the price delta is Price Amt * (1% of current price), e.g. if Price Amt is 2 then the price delta is 2% of the current price. A Price Unit of 'TICK'/'MINUTE'/'HOUR'/'DAY' means the price delta is the average range over Price Amt Ticks/Minutes/Hours/Days. |
+| `priceUnits` | String | `Points` | Price Units — (See PriceAmt) |
+| `barsToLoad` | Number | `500` (1–10000) | barsToLoad specifies the desired number of historical bars to load. For example, if chartStyle is 'KAGI' and barsToLoad is 50, then the indicator attempts to load at least 50 Kagi bars. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.close` _(default)_ | The price of the last trade in the bar. |
+| `.open` | The price of the first trade in the bar. |
+| `.high` | the highest price of any trade in the bar. |
+| `.low` | the lowest price of any trade in the bar. |
+| `.volume` | the total volume of all trades in the bar. |
+| `.tradeCount` | the number of trades in the bar. |
+| `.delta` | The interpretation of the delta subFormula depends on the chartStyle. For Time bars this value has the duration of each bar in milliseconds. For Tick bars this has the number of trades per bar. For Volume bars this has the volume per bar. For Range bars this has the bar size (high - low) per bar. For Renko bars this has the bar size. For Kagi bars this has the reversal amount. For LineBreak bars this has the number of lines. For Heikin Ashi this value has the duration of each bar in milliseconds. For PointAndFigure bars this has the box size. |
+
+### Bar Values
+
+Convenience accessors for a single field of a bar series, and single representative prices per bar.
+
+#### `BarClose` — The closing price of each bar for a symbol
+
+`BarClose(SYMBOL, PERIOD=1, TIMEUNIT=MINUTE, MAXBARS=33)`
+
+Shorthand for TradeBars(...).Close. Given only a symbol it defaults to 1-minute bars — e.g. BarClose('XCME:ES.H27') — typically used as input to another indicator, such as SMA(BarClose('XCME:ES.H27'), 20).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for. |
+| `PERIOD` | Number | `1` (1–500) | The number of `TIMEUNIT`s in each bar: `5` with `MINUTE` gives 5-minute bars; with `TICK` it is trades per bar. |
+| `TIMEUNIT` | String | `MINUTE` | Time unit of each bar: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `MAXBARS` | Number | `33` (1–10000) | Max Bars to load — The maximum number of historical bars to load. |
+
+#### `BarHigh` — The high price of each bar for a symbol
+
+`BarHigh(SYMBOL, PERIOD=1, TIMEUNIT=MINUTE, MAXBARS=33)`
+
+The high price of each bar for a symbol — the highest trade printed during the bar
+
+Shorthand for TradeBars(...).High. Given only a symbol it defaults to 1-minute bars — e.g. BarHigh('XCME:ES.H27') — typically used as input to another indicator, such as HighOfN(BarHigh('XCME:ES.H27'), 20).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for. |
+| `PERIOD` | Number | `1` (1–500) | The number of `TIMEUNIT`s in each bar: `5` with `MINUTE` gives 5-minute bars; with `TICK` it is trades per bar. |
+| `TIMEUNIT` | String | `MINUTE` | Time unit of each bar: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `MAXBARS` | Number | `33` (1–10000) | Max Bars to load — The maximum number of historical bars to load. |
+
+#### `BarLow` — The low price of each bar for a symbol
+
+`BarLow(SYMBOL, PERIOD=1, TIMEUNIT=MINUTE, MAXBARS=33)`
+
+The low price of each bar for a symbol — the lowest trade printed during the bar
+
+Shorthand for TradeBars(...).Low. Given only a symbol it defaults to 1-minute bars — e.g. BarLow('XCME:ES.H27') — typically used as input to another indicator, such as LowOfN(BarLow('XCME:ES.H27'), 20).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for. |
+| `PERIOD` | Number | `1` (1–500) | The number of `TIMEUNIT`s in each bar: `5` with `MINUTE` gives 5-minute bars; with `TICK` it is trades per bar. |
+| `TIMEUNIT` | String | `MINUTE` | Time unit of each bar: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `MAXBARS` | Number | `33` (1–10000) | Max Bars to load — The maximum number of historical bars to load. |
+
+#### `BarOpen` — The opening price of each bar for a symbol
+
+`BarOpen(SYMBOL, PERIOD=1, TIMEUNIT=MINUTE, MAXBARS=33)`
+
+The opening price of each bar for a symbol — the first trade printed in the bar
+
+Shorthand for TradeBars(...).Open. Given only a symbol it defaults to 1-minute bars — e.g. BarOpen('XCME:ES.H27') — typically used as input to another indicator or compared against BarClose to gauge the bar's direction.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for. |
+| `PERIOD` | Number | `1` (1–500) | The number of `TIMEUNIT`s in each bar: `5` with `MINUTE` gives 5-minute bars; with `TICK` it is trades per bar. |
+| `TIMEUNIT` | String | `MINUTE` | Time unit of each bar: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `MAXBARS` | Number | `33` (1–10000) | Max Bars to load — The maximum number of historical bars to load. |
+
+#### `BarTradeCount` — The number of individual trades that made up each bar for a symbol
+
+`BarTradeCount(SYMBOL, PERIOD=1, TIMEUNIT=MINUTE, MAXBARS=33)`
+
+Shorthand for TradeBars(...).TradeCount — the count of separate trade prints within each bar (distinct from volume, which sums traded quantity). Given only a symbol it defaults to 1-minute bars — e.g. BarTradeCount('XCME:ES.H27') — useful as a measure of trading activity or as input to another indicator.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for. |
+| `PERIOD` | Number | `1` (1–500) | The number of `TIMEUNIT`s in each bar: `5` with `MINUTE` gives 5-minute bars; with `TICK` it is trades per bar. |
+| `TIMEUNIT` | String | `MINUTE` | Time unit of each bar: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `MAXBARS` | Number | `33` (1–10000) | Max Bars to load — The maximum number of historical bars to load. |
+
+#### `BarVolume` — The total traded volume of each bar for a symbol
+
+`BarVolume(SYMBOL, PERIOD=1, TIMEUNIT=MINUTE, MAXBARS=33)`
+
+The total traded volume of each bar for a symbol — the sum of quantity traded during the bar
+
+Shorthand for TradeBars(...).Volume — the total number of contracts (or units) traded within each bar. Given only a symbol it defaults to 1-minute bars — e.g. BarVolume('XCME:ES.H27') — commonly plotted as a histogram or fed into another indicator to gauge participation behind a price move.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for. |
+| `PERIOD` | Number | `1` (1–500) | The number of `TIMEUNIT`s in each bar: `5` with `MINUTE` gives 5-minute bars; with `TICK` it is trades per bar. |
+| `TIMEUNIT` | String | `MINUTE` | Time unit of each bar: `TICK`, `MINUTE`, `HOUR` or `DAY` (`DAILY` also accepted). Uppercase; any other value fails with `400` ("Could not run indicator"). |
+| `MAXBARS` | Number | `33` (1–10000) | Max Bars to load — The maximum number of historical bars to load. |
+
+#### `TypicalPrice` — Typical Price
+
+`TypicalPrice(IND)`
+
+Typical Price — the average of each bar's high, low, and close, (high + low + close) / 3
+
+TypicalPrice(Bars) returns (high + low + close) / 3 for each bar, a single representative price per bar often fed into other indicators in place of the raw close. If the input is not a bar series it is passed through unchanged.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The tradebar indicator |
+
+#### `TypicalPriceHL` — Median Price
+
+`TypicalPriceHL(IND)`
+
+Median Price — the midpoint of each bar's high and low, (high + low) / 2
+
+TypicalPriceHL(Bars) returns (high + low) / 2 for each bar, the bar's midpoint, commonly used as a smoother price input to other indicators. If the input is not a bar series it is passed through unchanged.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The tradebar indicator |
+
+#### `TypicalPriceOHLC` — Average Price
+
+`TypicalPriceOHLC(IND)`
+
+Average Price — the mean of each bar's open, high, low, and close, (open + high + low + close) / 4
+
+TypicalPriceOHLC(Bars) returns (open + high + low + close) / 4 for each bar, a single representative price that weights all four bar values, often used as a smoothed input to other indicators. If the input is not a bar series it is passed through unchanged.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The tradebar indicator |
+
+### Quotes & Market Data
+
+Live quote and trade data: bid/ask, last trade, sizes, volume, and quote streams.
+
+#### `Ask` — The current best ask (offer) price for a symbol
+
+`Ask(SYMBOL, REFRESH_EVERY=1000)`
+
+The current best ask (offer) price for a symbol — the lowest price a seller is asking
+
+Ask('exch:symbol') tracks the most recent ask price from the symbol's live quote, refreshed at the chosen interval — e.g. Ask('XCME:ES.H27'). This is the price you would pay to buy at market; pair it with Bid to see the spread, or feed it into another indicator.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+#### `AskSize` — The quantity offered at the current best ask for a symbol
+
+`AskSize(SYMBOL, REFRESH_EVERY=1000)`
+
+The quantity offered at the current best ask for a symbol — how much size is available to buy at the ask price
+
+AskSize('exch:symbol') tracks the most recent ask size from the symbol's live quote, refreshed at the chosen interval — e.g. AskSize('XCME:ES.H27'). It is the number of contracts (or units) resting at the best ask, a measure of available liquidity and order-book depth on the sell side.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+#### `Bid` — The current best bid price for a symbol
+
+`Bid(SYMBOL, REFRESH_EVERY=1000)`
+
+The current best bid price for a symbol — the highest price a buyer is currently willing to pay
+
+Bid('exch:symbol') tracks the bid side of the live quote — the best (highest) price buyers are offering. It refreshes on the REFRESH_EVERY interval (default 1000 ms) and is quoted in the symbol's price units; pair it with Ask to gauge the spread.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+#### `BidSize` — The current bid size for a symbol
+
+`BidSize(SYMBOL, REFRESH_EVERY=1000)`
+
+The current bid size for a symbol — the quantity offered at the best bid price
+
+BidSize('exch:symbol') tracks the size of the bid side of the live quote — the number of contracts or shares available at the best (highest) bid price. It refreshes on the REFRESH_EVERY interval (default 1000 ms) and is often read alongside Bid to see demand at the top of the book.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for, in the form exch:symbol. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+#### `Last` — The price at which a symbol most recently traded
+
+`Last(SYMBOL, REFRESH_EVERY=1000)`
+
+Last('exch:symbol') returns the price of the most recent trade (the 'last' field of the quote), refreshed at the chosen interval. It is the current traded price, as opposed to the resting bid or ask, and is commonly used as the live input to other indicators.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+#### `LastSize` — The quantity traded in a symbol's most recent trade
+
+`LastSize(SYMBOL, REFRESH_EVERY=1000)`
+
+LastSize('exch:symbol') returns the number of contracts (or shares) that changed hands in the most recent trade, the size that accompanies the Last price, refreshed at the chosen interval. It is often used to gauge the size of individual prints.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for, in the form exch:symbol. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+#### `Quotes` — Live market quote for a symbol
+
+`Quotes(SYMBOL, REFRESH_EVERY=1000)`
+
+Live market quote for a symbol — last, bid, ask, their sizes, and total volume
+
+Quotes(symbol) streams the latest market data for a symbol, exposing sub-formulas for last trade price and size, bid and ask price and size, and total volume, refreshed at most once per the RefreshEvery interval. Each component updates independently, so they do NOT line up index-for-index (use QuotesSynced when you need them time-aligned). The default value is the last trade price; only quotes arriving after startup are kept, not full history.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol whose quotes are returned. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.last` _(default)_ | The last trade price. |
+| `.lastSize` | The trade's size. |
+| `.bid` | The bid price. |
+| `.bidSize` | The bid size. |
+| `.ask` | The ask price. |
+| `.askSize` | The ask size. |
+| `.totalVolume` | The total volume. |
+
+#### `QuotesDaily` — The trading day's session statistics for a symbol
+
+`QuotesDaily(SYMBOL)`
+
+The trading day's session statistics for a symbol — open, high, low, settlement, and open interest
+
+QuotesDaily(symbol) exposes daily session figures for a symbol as sub-formulas: open, high, low, open interest and settlement price, plus the settlement date as `.settlementDate` (YYYYMMDD text, for example 20261218). The settlement date is not one of the sub-values listed below, so the name form's `values` leaves it out; use a formula to read it. High and low may update through the session while the others typically post once per day. Each component updates independently and is not index-aligned with the others; the default value is the settlement price. Only updates arriving after startup are retained, not full history.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load daily quotes for, in the form exch:symbol. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.openInterest` | The open interest. |
+| `.open` | The opening price. |
+| `.high` | The high price. |
+| `.low` | The low price. |
+| `.settlementPrice` _(default)_ | The settlementPrice price. |
+
+#### `QuotesSynced` — Live market quote for a symbol with all components time-aligned on one shared date scale
+
+`QuotesSynced(SYMBOL, REFRESH_EVERY=1000)`
+
+QuotesSynced(symbol) streams the same fields as Quotes — last trade price and size, bid and ask price and size, and total volume — but writes every component on a single shared set of dates so they line up index-for-index for correlated analysis. Values refresh at most once per the RefreshEvery interval. Use plain Quotes instead when you do not need alignment, as it only publishes fields that actually changed. The default value is the last trade price.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol whose quotes are returned. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.last` _(default)_ | The last trade price. |
+| `.lastSize` | The trade's size. |
+| `.bid` | The bid price. |
+| `.bidSize` | The bid size. |
+| `.ask` | The ask price. |
+| `.askSize` | The ask size. |
+| `.totalVolume` | The total volume. |
+
+#### `RecentPrice` — The latest quoted price (bid, ask, or last) for a symbol
+
+`RecentPrice(symbol, quotepart=Last, UPD_TRIGGER)`
+
+_Formula form only._
+
+RecentPrice(symbol, quotePart, updateTrigger) returns the current price of a symbol, where quotePart picks 'bid', 'ask', or 'last' (defaulting to last trade). By default it reads the price once; supply an updateTrigger indicator to refresh the value each time that trigger fires. Commonly used to pull one symbol's price into a formula written on another symbol.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `symbol` | Indicator:String | **required** | The symbol whose recent price is returned |
+| `quotepart` | Indicator:String | `Last` | 'bid', 'ask', 'last' to specify the quote part. |
+| `UPD_TRIGGER` | Indicator:String | _optional_ | Update Trigger — We update the recent price each time this gets an additional value. By default we only update the recent price once. |
+
+#### `TotalVolume` — The cumulative traded volume reported on a symbol's latest quote
+
+`TotalVolume(SYMBOL, REFRESH_EVERY=1000)`
+
+TotalVolume('XCME:ES.H27') returns the running total number of contracts traded for the symbol, taken from its most recent quote and refreshed on the REFRESH_EVERY interval. It is a session-to-date running total, not a per-bar or per-trade size.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+| `REFRESH_EVERY` | Number | `1000` | Refresh Every — Time in millis between quote updates. |
+
+#### `Trades` — The time-and-sales stream of individual trades for a symbol
+
+`Trades(SYMBOL, MIN_SIZE=100)`
+
+Trades('XCME:ES.H27', 100) returns each executed trade as it prints, one entry per trade, defaulting to the trade price and exposing the trade size via its .size sub-formula. Min Trades sets how many recent trades to load as history. Unlike bar feeds, this is raw tick-by-tick prints, not aggregated bars.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for. |
+| `MIN_SIZE` | Number | `100` (0–3000) | Min Trades — The minimum number of trades to try to load. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.price` _(default)_ | The trade's price. |
+| `.size` | The trade's size. |
+
+#### `UnderlyingQuotes` — Live quotes for the underlying instrument of an option symbol
+
+`UnderlyingQuotes(SYMBOL)`
+
+UnderlyingQuotes(optionSymbol) resolves the option to its underlying future or instrument and streams that underlying's quotes, exposing last trade, bid, ask, their sizes, and total volume via sub-formulas (.last, .bid, .ask, etc.). Pass an option symbol and get the underlying's market data back.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load trades for, in the form exch:symbol. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.last` _(default)_ | The last trade price. |
+| `.lastSize` | The trade's size. |
+| `.bid` | The bid price. |
+| `.bidSize` | The bid size. |
+| `.ask` | The ask price. |
+| `.askSize` | The ask size. |
+| `.totalVolume` | The total volume. |
+
+### Daily Session Data
+
+Per-session values published daily: open, high, low, settlement, open interest.
+
+#### `DailyHigh` — The highest traded price for a symbol so far in the current trading session
+
+`DailyHigh(SYMBOL)`
+
+DailyHigh('exch:symbol') tracks the peak price reached during the current session, updating upward whenever a new high trades and resetting at the start of each session. Quoted in the symbol's price units; commonly used as an intraday resistance reference or breakout trigger.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+
+#### `DailyLow` — The lowest traded price for a symbol so far in the current trading session
+
+`DailyLow(SYMBOL)`
+
+DailyLow('exch:symbol') tracks the lowest price reached during the current session, updating downward whenever a new low trades and resetting at the start of each session. Quoted in the symbol's price units; commonly used as an intraday support reference or breakdown trigger.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+
+#### `DailyOpen` — The opening price of the current trading session for a symbol
+
+`DailyOpen(SYMBOL)`
+
+DailyOpen('XCME:ES.H27') returns the first traded price of the current daily session. It stays fixed for the rest of the session and is commonly used as a same-day reference level or to compare the current price against where the session began.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+
+#### `DailyOpenInterest` — Open interest for a symbol as of the current trading session
+
+`DailyOpenInterest(SYMBOL)`
+
+Open interest for a symbol as of the current trading session — the number of outstanding contracts
+
+DailyOpenInterest('XCME:ES.H27') returns the session's open interest, the total number of futures or options contracts still open (not yet closed or settled). Rising open interest signals new money entering a move, while falling open interest suggests positions are being unwound.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+
+#### `DailySettle` — The official settlement price of the trading session for a symbol
+
+`DailySettle(SYMBOL)`
+
+DailySettle('XCME:ES.H27') returns the session's settlement price, the exchange-determined closing value used to mark positions to market and calculate daily gains, losses, and margin. It is the standard end-of-session reference price rather than the last trade.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `SYMBOL` | String | **required** | The symbol to load quotes for, in the form exch:symbol. |
+
+### Option Analytics
+
+Option greeks, implied volatility, theoretical pricing, and the volatility surface — plus the expiration and rate inputs they use. These are the same computations behind the dedicated 'GET /market/optionAnalytics' and 'GET /market/optionVolSurface' endpoints (see the Option Analytics guide); as indicators they can be composed and streamed like everything else. The EZ forms supply the interest rate and implied volatility automatically — start there. Whenever an indicator supplies the interest rate for you, it uses the US Treasury constant-maturity yield curve, interpolated at the option's time to expiry.
+
+Every indicator here whose name starts with `Option` works on one option contract. In the name form, pass the option itself as `symbol` (for example `XCME:ES.H27.C7950`; find current strikes with `GET /search/options`). A future or any other non-option symbol returns `400` (`Not an option contract: <symbol>`). In a formula, `IND` must be `TradeBars('<option symbol>', …)`. Other bar builders (TimeBars, XBars, …) or a non-option symbol make the formula fail with `400` ("Could not run indicator"). The underlying's bars and the time to expiry are found automatically.
+
+<a id="days-to-expiration"></a>
+
+#### `DaysToExpiration` — Fractional days until stored expiration
+
+`DaysToExpiration(IND, SYMBOL)` → `Indicator:Number`
+
+Measures remaining time from each timestamp carried by `IND` to the contract's stored expiration. The result is `(expirationTime - inputTimestamp) / 86400000.0`: a day is exactly 24 hours, fractional days are retained, and no whole-day rounding is applied. For example, 36 hours remaining is `1.5`, and 12 hours remaining is `0.5`.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Any | **required** | Any indicator series whose timestamps select when to measure remaining time. Use Clock(1000,1) for server clock ticks, ClockStr for formatted clock ticks, or TradeBars for bar timestamps. Values are ignored; no date string is parsed. |
+| `SYMBOL` | String | **required** | The contract whose stored expiration to use, as a constant quoted exchange-qualified symbol, for example 'XCME:EX3.V26.W3.P7850'. The quote marks are part of formula syntax; omit them from a name-form symbol query parameter. |
+
+The input's value is ignored. `Clock(1000,1)` uses server clock ticks one second apart and seeds one prior tick for the initial snapshot. A text clock such as `ClockStr(1000,'yyyy-MM-dd HH:mm:ss','America/New_York',0)` also works: its timezone and format affect the displayed clock string, not the timestamp used by `DaysToExpiration`. It does not parse a date string. A `TradeBars` input measures remaining time at the bar timestamps, which may be older than the current clock.
+
+The expiration is loaded from the contract definition when the indicator starts. It is the same stored instant exposed as `expirationTime` by `GET /v3/reference/securityDefinitions`. Read that integer field for exact expiration lookup and pass it unchanged to `/v3/search/options?expiration=<epochMilliseconds>`; a displayed or rounded day count is unsuitable for an exact-match query. See [Option expiration](symbol-format-guide.md#option-expiration) for the field's meaning, units, and option-chain search.
+
+The result is `0` exactly at expiration and invalid after expiration, or when the symbol or its expiration is unavailable. An invalid REST snapshot has `live: false` and omits `value` and `dataAsOf`. For valid snapshots, `dataAsOf` is the input timestamp used in the calculation; `asOf` is the response timestamp. On the WebSocket value frame, `asOf` is the input timestamp. If no valid value is available, the WebSocket does not emit a value frame.
+
+For a fixed expiration you supply yourself, use [`TimeToExpiration`](#time-to-expiration). It returns milliseconds and can clamp or retain negative results after expiration.
+
+The name form `GET /v3/market/indicator/DaysToExpiration?symbol=XCME:EX3.V26.W3.P7850` supplies `Clock(1000,1)` automatically. Its bar parameters do not choose a timestamp source. The formula form lets you choose any indicator series explicitly.
+
+**REST snapshot.** Set `API_BASE` to your environment's HTTPS origin and `TOKEN` to your login token (see [Environments](environments.md) and [Getting started](getting-started.md)). Use an option that is still listed; these examples use `XCME:EX3.V26.W3.P7850`.
+
+```bash
+curl -sS --get "$API_BASE/v3/market/indicator" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "formula=DaysToExpiration(Clock(1000,1),'XCME:EX3.V26.W3.P7850')"
+```
+
+The equivalent name request is:
+
+```bash
+curl -sS --get "$API_BASE/v3/market/indicator/DaysToExpiration" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "symbol=XCME:EX3.V26.W3.P7850"
+```
+
+A name-form response captured on 2026-10-12 is shown below. Your timestamps and countdown will differ. The value uses `dataAsOf`, not the response's `asOf`.
+
+```json
+{
+  "indicator": "DaysToExpiration",
+  "symbol": "XCME:EX3.V26.W3.P7850",
+  "formula": "DaysToExpiration(Clock(1000,1), 'XCME:EX3.V26.W3.P7850')",
+  "asOf": 1791835761353,
+  "dataAsOf": 1791835761000,
+  "live": true,
+  "value": 3.9935069444444444,
+  "status": "OK"
+}
+```
+
+**WebSocket subscription.** Connect to `wss://<host>/stream` (there is no `/v3` in the WebSocket path), authenticate, and wait for `hello`. Then send:
+
+```json
+{
+  "operation": "subscribe",
+  "feed": "indicator",
+  "formula": "DaysToExpiration(ClockStr(1000,'yyyy-MM-dd HH:mm:ss','America/New_York',0),'XCME:EX3.V26.W3.P7850')"
+}
+```
+
+Acknowledgement and first value frame captured for that exact formula on 2026-10-12:
+
+```json
+{
+  "operation": "subscribed",
+  "feed": "indicator",
+  "status": "OK",
+  "message": "OK",
+  "indicatorId": "Ind_ab351547-e6f6-4b7d-b52e-c7ecc4dae906",
+  "formula": "DaysToExpiration(ClockStr(1000,'yyyy-MM-dd HH:mm:ss','America/New_York',0),'XCME:EX3.V26.W3.P7850')",
+  "kind": "indicator",
+  "valueNames": [
+    "value"
+  ]
+}
+```
+
+```json
+{
+  "indicatorId": "Ind_ab351547-e6f6-4b7d-b52e-c7ecc4dae906",
+  "asOf": 1791844385000,
+  "provisional": false,
+  "value": 3.89369212962963,
+  "status": "OK"
+}
+```
+
+Save `indicatorId` from the `subscribed` acknowledgement and use it to associate values and later unsubscribe. `ClockStr(...,0)` has no seeded prior value, so the first countdown arrives at a subsequent clock tick. Each valid frame's numeric `value` is the remaining fractional days, and `asOf` is the tick timestamp. See [subscription and unsubscribe handling](#3-subscribe-to-live-updates-the-indicator-websocket-feed) for the complete lifecycle.
+
+#### `InterestRate` — The risk-free interest rate the option indicators use, from the US Treasury yield curve
+
+The annualized risk-free rate the option indicators use when they supply the rate for you: published US Treasury constant-maturity yields, interpolated between the standard tenors (1 month through 10 years) at the option's time to expiry. Returned as a decimal, e.g. 0.05 for 5%.
+
+It does not take a duration: a formula such as `InterestRate('ONE_MONTH')` fails, and there is no name-form operation. Its only input is the option's time to expiry, which the option indicators supply themselves. To set the rate yourself, pass a number to an option indicator's `INTEREST_RATE` parameter (for example `0.05`); omit it and the rate is sourced automatically.
+
+#### `OptionCharm` — Charm
+
+`OptionCharm(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Charm - how Delta drifts as one day passes, holding price and volatility fixed (delta decay); shows how a hedge ages from the clock alone.
+
+Returns this single option greek, equivalent to OptionGreeks(x).charm. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionCharmEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionCharmEZ` — Charm
+
+`OptionCharmEZ(IND)`
+
+Charm - how Delta drifts as one day passes, holding price and volatility fixed (delta decay); shows how a hedge ages from the clock alone. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).charm. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionCrossGamma` — Cross Gamma
+
+`OptionCrossGamma(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Cross Gamma - the mixed sensitivity of the option's value to the underlying price and the strike together (second derivative in spot and strike); used mainly in advanced risk models.
+
+Returns this single option greek, equivalent to OptionGreeks(x).crossGamma. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionCrossGammaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionCrossGammaEZ` — Cross Gamma
+
+`OptionCrossGammaEZ(IND)`
+
+Cross Gamma - the mixed sensitivity of the option's value to the underlying price and the strike together (second derivative in spot and strike); used mainly in advanced risk models. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).crossGamma. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionDelta` — Delta
+
+`OptionDelta(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Delta - the option's price change per 1-point move in the underlying futures price; also the hedge ratio and the rough probability of expiring in-the-money (0 to 1 for calls, 0 to -1 for puts).
+
+Returns this single option greek, equivalent to OptionGreeks(x).delta. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionDeltaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionDeltaEZ` — Delta
+
+`OptionDeltaEZ(IND)`
+
+Delta - the option's price change per 1-point move in the underlying futures price; also the hedge ratio and the rough probability of expiring in-the-money (0 to 1 for calls, 0 to -1 for puts). Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).delta. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionDualCharm` — Dual Charm
+
+`OptionDualCharm(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Dual Charm - how Dual Delta drifts as one day passes; the strike-space counterpart of Charm.
+
+Returns this single option greek, equivalent to OptionGreeks(x).dualCharm. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionDualCharmEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionDualCharmEZ` — Dual Charm
+
+`OptionDualCharmEZ(IND)`
+
+Dual Charm - how Dual Delta drifts as one day passes; the strike-space counterpart of Charm. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).dualCharm. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionDualDelta` — Dual Delta
+
+`OptionDualDelta(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Dual Delta - how the option's price changes as the strike changes rather than the underlying; its magnitude approximates the risk-neutral probability of finishing in-the-money.
+
+Returns this single option greek, equivalent to OptionGreeks(x).dualDelta. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionDualDeltaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionDualDeltaEZ` — Dual Delta
+
+`OptionDualDeltaEZ(IND)`
+
+Dual Delta - how the option's price changes as the strike changes rather than the underlying; its magnitude approximates the risk-neutral probability of finishing in-the-money. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).dualDelta. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionDualGamma` — Dual Gamma
+
+`OptionDualGamma(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Dual Gamma - how Dual Delta changes as the strike changes; proportional to the risk-neutral probability density at the strike.
+
+Returns this single option greek, equivalent to OptionGreeks(x).dualGamma. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionDualGammaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionDualGammaEZ` — Dual Gamma
+
+`OptionDualGammaEZ(IND)`
+
+Dual Gamma - how Dual Delta changes as the strike changes; proportional to the risk-neutral probability density at the strike. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).dualGamma. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionDualVanna` — Dual Vanna
+
+`OptionDualVanna(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Dual Vanna - how Dual Delta shifts when implied volatility changes; the strike-space counterpart of Vanna.
+
+Returns this single option greek, equivalent to OptionGreeks(x).dualVanna. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionDualVannaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionDualVannaEZ` — Dual Vanna
+
+`OptionDualVannaEZ(IND)`
+
+Dual Vanna - how Dual Delta shifts when implied volatility changes; the strike-space counterpart of Vanna. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).dualVanna. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionGamma` — Gamma
+
+`OptionGamma(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Gamma - how fast Delta changes as the underlying moves, i.e. how quickly a delta hedge goes stale; largest for at-the-money options near expiry.
+
+Returns this single option greek, equivalent to OptionGreeks(x).gamma. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionGammaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionGammaEZ` — Gamma
+
+`OptionGammaEZ(IND)`
+
+Gamma - how fast Delta changes as the underlying moves, i.e. how quickly a delta hedge goes stale; largest for at-the-money options near expiry. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).gamma. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionGreeks` — Option Greeks
+
+`OptionGreeks(IND, INTEREST_RATE, IMPLIED_VOLATILITY, DAY_COUNT=CALENDAR, EXERCISE_STYLE=AUTO)`
+
+Option Greeks - solves the implied volatility once and returns every greek from it (Delta, Gamma, Theta, Vega, Rho and the higher-order greeks) plus the theoretical price; choose a value with a sub-formula such as .delta or .vega.
+
+Computes all option greeks for an option from a single, temporally-consistent set of inputs (spot, implied vol, rate, time-to-expiry). Every greek sub-formula shares the same inputs, so they never drift apart, and the implied vol is solved once. The default sub-formula is .delta.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+| `DAY_COUNT` | String | `CALENDAR` | Day Count — Time-to-expiry basis: CALENDAR (calendar days / 365, the default, matches exchange/broker greeks) or TRADING (weekday days / 252, which does not over-count variance time across weekends). |
+| `EXERCISE_STYLE` | String | `AUTO` | Exercise Style — Which option pricing model to use: AUTO (the default) reads the stated style from the contract; AMERICAN forces the American (Bjerksund-Stensland) model; EUROPEAN forces Black-76. Set an explicit value when the data feed does not state a style. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.delta` _(default)_ | Delta - option price change per 1-point move in the underlying; the hedge ratio and rough probability of expiring in-the-money. |
+| `.gamma` | Gamma - how fast Delta changes as the underlying moves (how quickly a hedge goes stale). |
+| `.theta` | Theta - value lost per calendar day from time decay (usually negative). |
+| `.vega` | Vega - price change per 1 percentage-point change in implied volatility. |
+| `.rho` | Rho - price change per 1 percentage-point change in the interest rate. |
+| `.vanna` | Vanna - how Delta moves when volatility changes (and Vega when the underlying moves). |
+| `.vomma` | Vomma - how Vega changes as implied volatility changes (sensitivity to vol-of-vol). |
+| `.charm` | Charm - how Delta drifts per day as time passes (delta decay). |
+| `.dualDelta` | Dual Delta - sensitivity to the strike; approximates the probability of finishing in-the-money. |
+| `.dualGamma` | Dual Gamma - how Dual Delta changes with the strike (risk-neutral density at the strike). |
+| `.dualVanna` | Dual Vanna - how Dual Delta moves when volatility changes (strike-space Vanna). |
+| `.dualCharm` | Dual Charm - how Dual Delta drifts per day (strike-space Charm). |
+| `.crossGamma` | Cross Gamma - mixed sensitivity to the underlying price and the strike together. |
+| `.lambda` | Lambda - percent option-price change per 1 percent move in the underlying (leverage/elasticity). |
+| `.vegaBleed` | Vega Bleed - how Vega decays per day as expiry approaches. |
+| `.impliedVol` | Implied Volatility - annualized vol backed out of the option price (0.15 = 15%); the key input to every greek. |
+
+#### `OptionGreeksEZ` — Option Greeks with the interest rate and implied volatility supplied automatically
+
+`OptionGreeksEZ(IND, EXERCISE_STYLE=AUTO)`
+
+Option Greeks with the interest rate and implied volatility supplied automatically - solves implied vol once and returns every greek (Delta, Gamma, Theta, Vega, Rho and the higher-order greeks); choose a value with a sub-formula such as .delta or .vega.
+
+Computes all option greeks for an option from a single, temporally-consistent set of inputs, auto-sourcing the risk-free rate and solving implied volatility. Every greek sub-formula shares the same inputs, so they never drift apart. The default sub-formula is .delta.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `EXERCISE_STYLE` | String | `AUTO` | Exercise Style — Which option pricing model to use: AUTO (the default) reads the stated style from the contract; AMERICAN forces the American (Bjerksund-Stensland) model; EUROPEAN forces Black-76. Set an explicit value when the data feed does not state a style. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.delta` _(default)_ | Delta - option price change per 1-point move in the underlying; the hedge ratio and rough probability of expiring in-the-money. |
+| `.gamma` | Gamma - how fast Delta changes as the underlying moves (how quickly a hedge goes stale). |
+| `.theta` | Theta - value lost per calendar day from time decay (usually negative). |
+| `.vega` | Vega - price change per 1 percentage-point change in implied volatility. |
+| `.rho` | Rho - price change per 1 percentage-point change in the interest rate. |
+| `.vanna` | Vanna - how Delta moves when volatility changes (and Vega when the underlying moves). |
+| `.vomma` | Vomma - how Vega changes as implied volatility changes (sensitivity to vol-of-vol). |
+| `.charm` | Charm - how Delta drifts per day as time passes (delta decay). |
+| `.dualDelta` | Dual Delta - sensitivity to the strike; approximates the probability of finishing in-the-money. |
+| `.dualGamma` | Dual Gamma - how Dual Delta changes with the strike (risk-neutral density at the strike). |
+| `.dualVanna` | Dual Vanna - how Dual Delta moves when volatility changes (strike-space Vanna). |
+| `.dualCharm` | Dual Charm - how Dual Delta drifts per day (strike-space Charm). |
+| `.crossGamma` | Cross Gamma - mixed sensitivity to the underlying price and the strike together. |
+| `.lambda` | Lambda - percent option-price change per 1 percent move in the underlying (leverage/elasticity). |
+| `.vegaBleed` | Vega Bleed - how Vega decays per day as expiry approaches. |
+| `.impliedVol` | Implied Volatility - annualized vol backed out of the option price (0.15 = 15%); the key input to every greek. |
+
+#### `OptionImpliedVol` — Implied Volatility
+
+`OptionImpliedVol(IND)`
+
+Implied Volatility - the market's expected volatility of the underlying backed out from the option's current price, as an annualized decimal (0.15 = 15%); the single most important input to every greek.
+
+Implied volatility solved from the option's bid/ask mid (falling back to the last trade when the book is not two-sided) against the underlying's quote, grossing the discounted premium up to forward terms so it reproduces the exchange's published IV.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionImpliedVolEZ` — Implied Volatility computed automatically from the live option price
+
+`OptionImpliedVolEZ(IND)`
+
+Implied Volatility computed automatically from the live option price - the market's expected annualized volatility of the underlying (0.15 = 15%), the key input behind every greek.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).impliedVol. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionLambda` — Lambda
+
+`OptionLambda(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Lambda - the percent change in the option's price for a 1 percent move in the underlying (leverage or elasticity); equals Delta times the underlying-to-option price ratio.
+
+Returns this single option greek, equivalent to OptionGreeks(x).lambda. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionLambdaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionLambdaEZ` — Lambda
+
+`OptionLambdaEZ(IND)`
+
+Lambda - the percent change in the option's price for a 1 percent move in the underlying (leverage or elasticity); equals Delta times the underlying-to-option price ratio. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).lambda. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionMinVarDelta` — Smile-aware Delta (sticky-moneyness)
+
+`OptionMinVarDelta(IND)`
+
+Smile-aware Delta (sticky-moneyness) - adjusts plain Delta for how the option's implied volatility shifts as the underlying moves along the fitted volatility smile; under a typical put skew this raises a call's delta above its Black delta. A model-consistent hedge ratio, distinct from the empirical (Hull-White) minimum-variance delta, which for equity indices adjusts in the opposite direction.
+
+Smile-aware delta = Black delta + rawVega * dSigma/dF, using the fitted arbitrage-free SSVI volatility smile for the option's expiry, where dSigma/dF is the sticky-moneyness slope (implied vol held fixed in moneyness as the underlying moves). Under a put skew dSigma/dF is positive, so this sits ABOVE the Black delta for a call. This is the model-consistent sticky-moneyness delta, NOT the empirical/leverage minimum-variance delta of Hull-White (2017), whose equity-index correction has the opposite sign. Degrades to the Black delta when the smile cannot be fitted.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionPricing` — Theoretical Option Price
+
+`OptionPricing(IND, PRICING_MODEL=BLACK, INTEREST_RATE, HISTORICAL_VOLATILITY, STRADDLE=FALSE)`
+
+The model fair-value price of the option from the underlying price, historical volatility, interest rate and time to expiry. Choose Black-Scholes (European) or the Barone-Adesi-Whaley or Bjerksund-Stensland American models, and optionally price the straddle. Uses historical volatility (unlike the greeks, which use implied volatility).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `PRICING_MODEL` | String | `BLACK` | Pricing model: `BLACK` (Black, European; the default), `BARONE` (Barone-Adesi-Whaley, American) or `BJERKSUND` (Bjerksund-Stensland, American). Uppercase; any other value silently uses `BLACK`. |
+| `INTEREST_RATE` | Indicator:Number | **required** | Interest Rate (as a Decimal) — The interest rate as a decimal (e.g. 0.03) |
+| `HISTORICAL_VOLATILITY` | Indicator:Number | **required** | Historical Volatility (as a Decimal) — The historical volatility of the underlying asset as a decimal (e.g. 0.13) |
+| `STRADDLE` | String | `FALSE` | `TRUE` prices the straddle (the call plus the put at this strike); `FALSE` (the default) prices this option alone. Uppercase; any other value prices this option alone. |
+
+#### `OptionPricingEZ` — Theoretical Option Price with the interest rate and volatility supplied automatically
+
+`OptionPricingEZ(IND)`
+
+The model fair-value price of the option from Black-Scholes or the Barone-Adesi-Whaley / Bjerksund-Stensland American models. The interest rate and historical volatility are supplied automatically. Uses historical volatility (unlike the greeks, which use implied volatility).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionRho` — Rho
+
+`OptionRho(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Rho - the option's price change for a 1 percentage-point change in the risk-free interest rate; normally the smallest of the core greeks.
+
+Returns this single option greek, equivalent to OptionGreeks(x).rho. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionRhoEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionRhoEZ` — Rho
+
+`OptionRhoEZ(IND)`
+
+Rho - the option's price change for a 1 percentage-point change in the risk-free interest rate; normally the smallest of the core greeks. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).rho. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionTheta` — Theta
+
+`OptionTheta(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Theta - the value the option loses per calendar day from time passing alone, holding price and volatility fixed (time decay); usually negative and fastest near expiry.
+
+Returns this single option greek, equivalent to OptionGreeks(x).theta. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionThetaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionThetaEZ` — Theta
+
+`OptionThetaEZ(IND)`
+
+Theta - the value the option loses per calendar day from time passing alone, holding price and volatility fixed (time decay); usually negative and fastest near expiry. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).theta. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionVanna` — Vanna
+
+`OptionVanna(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Vanna - how Delta shifts when implied volatility changes (equivalently how Vega shifts when the underlying moves); important for skew-sensitive hedges.
+
+Returns this single option greek, equivalent to OptionGreeks(x).vanna. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionVannaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionVannaEZ` — Vanna
+
+`OptionVannaEZ(IND)`
+
+Vanna - how Delta shifts when implied volatility changes (equivalently how Vega shifts when the underlying moves); important for skew-sensitive hedges. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).vanna. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionVega` — Vega
+
+`OptionVega(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Vega - the option's price change for a 1 percentage-point change in implied volatility; largest for at-the-money options with time left.
+
+Returns this single option greek, equivalent to OptionGreeks(x).vega. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionVegaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionVegaBleed` — Vega Bleed
+
+`OptionVegaBleed(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Vega Bleed - how Vega shrinks as one day passes; the rate at which the option's volatility exposure decays toward expiry.
+
+Returns this single option greek, equivalent to OptionGreeks(x).vegaBleed. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionVegaBleedEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionVegaBleedEZ` — Vega Bleed
+
+`OptionVegaBleedEZ(IND)`
+
+Vega Bleed - how Vega shrinks as one day passes; the rate at which the option's volatility exposure decays toward expiry. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).vegaBleed. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionVegaEZ` — Vega
+
+`OptionVegaEZ(IND)`
+
+Vega - the option's price change for a 1 percentage-point change in implied volatility; largest for at-the-money options with time left. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).vega. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+#### `OptionVolSurface` — Option Volatility Surface (SSVI)
+
+`OptionVolSurface(IND)`
+
+Option Volatility Surface (SSVI) - fits an arbitrage-free volatility smile across the listed strikes and reports the at-the-money vol, the vol at this strike, the skew slope and the fit quality; shows how implied volatility varies by strike.
+
+Fits an arbitrage-free SSVI volatility smile across the near-money strikes of the option's expiry and publishes the ATM vol, the vol at the option's strike, the smile slope dSigma/dF (used by minimum-variance delta), the fit RMSE, and the number of strikes used. Falls back to a convex interpolation when SSVI is not identifiable.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+| Sub-value | Description |
+| --- | --- |
+| `.atmVol` _(default)_ | At-the-money implied vol from the fitted smile. |
+| `.vol` | Fitted implied vol at the option's strike. |
+| `.dSigmaDf` | Smile slope dSigma/dF at the option's strike (sticky-moneyness). |
+| `.rmse` | Fit RMSE in decimal volatility, the same units as `.atmVol` (`0.005` = half a vol point); blank when the convex-interpolation fallback was used. |
+| `.nPoints` | Number of strikes used in the fit. |
+
+#### `OptionVomma` — Vomma (volga)
+
+`OptionVomma(IND, INTEREST_RATE, IMPLIED_VOLATILITY)`
+
+Vomma (volga) - how Vega changes as implied volatility changes; the sensitivity to volatility-of-volatility, largest for out-of-the-money options.
+
+Returns this single option greek, equivalent to OptionGreeks(x).vomma. INTEREST_RATE and IMPLIED_VOLATILITY are optional overrides. If you omit one, it is sourced automatically: the risk-free rate is interpolated from the US Treasury curve at the option's time to expiry, and the implied volatility is solved from the option's price, exactly as OptionVommaEZ does.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+| `INTEREST_RATE` | Indicator:Number | _optional_ (omitted: sourced automatically) | Interest Rate (decimal) — Annualized risk free interest rate as a decimal |
+| `IMPLIED_VOLATILITY` | Indicator:Number | _optional_ (omitted: sourced automatically) | Implied Volatility (decimal) — The implied volatility of the underlying asset as a decimal |
+
+#### `OptionVommaEZ` — Vomma (volga)
+
+`OptionVommaEZ(IND)`
+
+Vomma (volga) - how Vega changes as implied volatility changes; the sensitivity to volatility-of-volatility, largest for out-of-the-money options. Rate and implied volatility are supplied automatically.
+
+Convenience form that returns this single option greek with the risk-free rate and implied volatility supplied automatically, equivalent to OptionGreeksEZ(x).vomma. Use OptionGreeksEZ to read several greeks from one implied-vol solve.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | The option contract's bars: `TradeBars('<option symbol>', …)`, filled from `symbol` in the name form. |
+
+<a id="time-to-expiration"></a>
+
+#### `TimeToExpiration` — Milliseconds remaining until a fixed expiration
+
+`TimeToExpiration(IND, EXPIRATION, ALLOW_NEGATIVE)`
+
+At each input event, this indicator returns `EXPIRATION - inputTimestamp` in **milliseconds**.
+It uses the triggering input timestamp and ignores the input's value. Both `Clock` and `ClockStr`
+work; a text clock's format and timezone affect its displayed string, not this calculation.
+The result is zero exactly at expiration. After expiration, `'FALSE'` clamps it to zero and
+`'TRUE'` retains negative milliseconds.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Any | **required** | The indicator whose events trigger calculation. Use `Clock(1000,1)` for one-second clock ticks and an initial seeded tick. |
+| `EXPIRATION` | Number | **required** | A fixed integer UTC epoch-millisecond timestamp, supplied as a numeric constant. |
+| `ALLOW_NEGATIVE` | String | **required** | A fixed quoted string: `'FALSE'` clamps negative results to zero; `'TRUE'` retains them. |
+
+For a contract, supply `EXPIRATION` from the integer `expirationTime` returned by
+`GET /v3/reference/securityDefinitions`; see [Option expiration](symbol-format-guide.md#option-expiration).
+Use that same integer directly for an exact `/v3/search/options?expiration=<epochMilliseconds>` filter.
+[`DaysToExpiration`](#days-to-expiration) looks up the symbol's stored expiration and reports fractional
+24-hour days, with an invalid result after expiration. `TimeToExpiration` uses the fixed deadline you supply.
+
+With `API_BASE` set to your HTTPS API origin and `TOKEN` obtained by
+[logging in](getting-started.md#3-authentication-walkthrough), run:
+
+```bash
+curl -sS --get "$API_BASE/v3/market/indicator" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "formula=TimeToExpiration(Clock(1000,1),1792180800000,'FALSE')"
+```
+
+This deadline was the stored `expirationTime` for `XCME:EX3.V26.W3.P7850` on 2026-10-12.
+Fetch the definition for the contract you need. The response below was captured on that date;
+your timestamps and countdown will differ.
+
+```json
+{
+  "formula": "TimeToExpiration(Clock(1000,1),1792180800000,'FALSE')",
+  "asOf": 1791836916096,
+  "dataAsOf": 1791836916000,
+  "live": true,
+  "value": 343884000.0,
+  "status": "OK"
+}
+```
+
+Here `1792180800000 - 1791836916000 = 343884000` milliseconds. REST `dataAsOf` is the input
+timestamp; `asOf` is when the response was built. For live updates, use the same formula with the
+[`indicator` WebSocket feed](#3-subscribe-to-live-updates-the-indicator-websocket-feed);
+each value frame's `asOf` carries the input timestamp.
+
+### Math & Transforms
+
+Element-wise math and price transforms applied to another indicator.
+
+#### `AtLeast` — Applies a floor to an indicator
+
+`AtLeast(IND, MIN)`
+
+Applies a floor to an indicator — passes each value through but never lets it drop below a minimum
+
+AtLeast(Ind, Min) returns the larger of Ind and Min at each point, so the output tracks Ind normally but is clamped up to Min whenever Ind falls below it. Invalid values of Ind pass through unchanged. Useful for enforcing a lower bound on a series.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The Ind to bound. |
+| `MIN` | Number | **required** | The Min value to allow. |
+
+#### `AtMost` — Applies a ceiling to an indicator
+
+`AtMost(IND, MAX)`
+
+Applies a ceiling to an indicator — passes each value through but never lets it rise above a maximum
+
+AtMost(Ind, Max) returns the smaller of Ind and Max at each point, so the output tracks Ind normally but is clamped down to Max whenever Ind rises above it. Invalid values of Ind pass through unchanged. Useful for enforcing an upper bound on a series.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The Ind to bound. |
+| `MAX` | Number | **required** | The Max value to allow. |
+
+#### `ClosestMult` — Rounds each value of a series to the nearest multiple of a given increment, returning a number
+
+`ClosestMult(IND, INCR)`
+
+ClosestMult(Ind, incr) rounds every value of Ind to the closest multiple of incr (e.g. incr 0.25 snaps 100.31 to 100.25). The increment may itself be an indicator, so it can vary over time. Returns a number; use ClosestMultStr when exact decimal representation matters.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The Ind. |
+| `INCR` | Indicator:Number | **required** | The Increment. |
+
+#### `ClosestMultStr` — Rounds each value of a series to the nearest multiple of a given increment, returning a string
+
+`ClosestMultStr(IND, INCR)`
+
+ClosestMultStr(Ind, incr) rounds every value of Ind to the closest multiple of incr (e.g. incr 0.25 snaps 100.31 to '100.25'). The increment is supplied as a string and the result is returned as a string so that exact decimal values are preserved without floating-point roundoff. This is the string form of ClosestMult.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The Ind. |
+| `INCR` | Indicator:String | **required** | The Increment. |
+
+#### `ClosestPrice` — Rounds a price to the nearest valid tradable price (tick) for a given symbol, returning a number
+
+`ClosestPrice(IND, SYMBOL, UPD_WITH_IND=TRUE)`
+
+ClosestPrice(Ind, Sym, UpdateWithInd) snaps each value of Ind to the nearest price permitted by symbol Sym's minimum tick size — useful for turning a raw or computed level into an order-ready price. If Sym is not a recognized symbol the value passes through unchanged. With UpdateWithInd 'TRUE' (default) it recomputes when Ind updates; 'FALSE' also recomputes when Sym changes. Returns a number; use ClosestPriceStr to avoid rounding artifacts.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The value to round. |
+| `SYMBOL` | Indicator:String | **required** | The Symbol that determines the valid prices to round to. |
+| `UPD_WITH_IND` | String | `TRUE` | Update With Ind — 'TRUE' to update only when Ind updates, 'FALSE' to also update when Symbol updates. |
+
+#### `ClosestPriceStr` — Rounds a price to the nearest valid tradable price (tick) for a given symbol, returning a string
+
+`ClosestPriceStr(IND, SYMBOL, UPD_WITH_IND=TRUE)`
+
+ClosestPriceStr(Ind, Sym, UpdateWithInd) snaps each value of Ind to the nearest price permitted by symbol Sym's minimum tick size and returns it as a plain decimal string, avoiding floating-point roundoff (note: it is a decimal, not symbol-specific formatting such as bond ticks). If Sym is unrecognized the value passes through unchanged. With UpdateWithInd 'TRUE' (default) it recomputes when Ind updates; 'FALSE' also recomputes when Sym changes. This is the string form of ClosestPrice.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The value to round. |
+| `SYMBOL` | Indicator:String | **required** | The Symbol that determines the valid prices to round to. |
+| `UPD_WITH_IND` | String | `TRUE` | Update With Ind — 'TRUE' to update only when Ind updates, 'FALSE' to also update when Symbol updates. |
+
+#### `Pow` — Exponentiation
+
+`Pow(V1, V2)`
+
+Exponentiation — raises one value to the power of another, bar by bar
+
+Pow(v1, v2) raises the first input to the power of the second at each bar, i.e. v1 to the v2. Both inputs may be constants or indicators; the result is invalid at any bar where either input is invalid. It is a math building block for composing custom formulas, not a standalone study.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `V1` | Indicator:Number | **required** | Dataset — Pow(v1, v2) = v1^v2 |
+| `V2` | Indicator:Number | **required** | Pow(v1, v2) = v1^v2 |
+
+#### `Spread`
+
+`Spread(IND1, IND2, C1=1, C2=-1)`
+
+Spread — a weighted difference (or sum) of two data series, C1*Dataset1 + C2*Dataset2
+
+Spread(Ind1, Ind2, C1, C2) returns C1*Ind1 + C2*Ind2, with a new value whenever either input updates. With the defaults C1=1 and C2=-1 it is the difference Ind1 - Ind2, the usual way to track the gap between two prices (for example two contract months or a bid vs an ask).
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:Number | **required** | Dataset1 in C1*Dataset1 + C2*Dataset2 |
+| `IND2` | Indicator:Number | **required** | Dataset2 in C1*Dataset1 + C2*Dataset2 |
+| `C1` | Number | `1` | C1 in C1*Dataset1 + C2*Dataset2 |
+| `C2` | Number | `-1` | C2 in C1*Dataset1 + C2*Dataset2 |
+
+#### `Sqrt` — The square root of an input series, computed value by value
+
+`Sqrt(V1)`
+
+Sqrt(Dataset) returns the square root of each value of the input. Negative or invalid inputs produce no value. Typically used as a building block inside other formulas, for example to convert a variance series into a standard-deviation-style series.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `V1` | Indicator:Number | **required** | Dataset — V1 |
+
+### Lines & Sequences
+
+Generated series: lines, arithmetic/geometric sequences, and deterministic sample data for testing.
+
+#### `ArithmeticSeq` — An arithmetic sequence
+
+`ArithmeticSeq(IND, FROM=1.0, STEP=1.0)`
+
+An arithmetic sequence — a straight line of evenly spaced numbers, one per value of the input indicator
+
+ArithmeticSeq(Ind, from, step) counts along the values of Ind, returning from at the first value and adding step for each value after that (from + step * i at position i). It ignores the actual values of Ind and only uses it to know how many points to generate and when; handy as a synthetic ramp, index, or trend line.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Any | **required** | Dataset — We generate a value for each value of Ind. |
+| `FROM` | Number | `1.0` | The starting value |
+| `STEP` | Number | `1.0` | The difference between consecutive values. |
+
+#### `Line` — A straight (arithmetic) line that adds a fixed amount per bar between two times
+
+`Line(IND, FROM_TIME, FROM_VALUE, STEP_PER_BAR, TO_TIME)`
+
+Line(Ind, fromTime, fromValue, stepPerBar, toTime) draws a straight line along Ind's bars: it starts at fromValue on the first bar at or after fromTime and adds stepPerBar to the value on each following bar, ending on the last bar at or before toTime. Use a positive step for an up-sloping line, negative for down; bars outside the from/to window are left blank. Handy for plotting trendlines or sloped price targets.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The ind that the times are relative to. |
+| `FROM_TIME` | Number | **required** | From Time — The starting time of the line |
+| `FROM_VALUE` | Number | **required** | From Value — The starting value of the line. |
+| `STEP_PER_BAR` | Number | **required** | Step Per Index — The difference between the previous value of the line and the current value. |
+| `TO_TIME` | Number | **required** | To Time — The ending time (inclusive) of the line. |
+
+#### `LineGeometric` — An exponential (geometric) curve that multiplies by a fixed factor per bar between two times
+
+`LineGeometric(IND, FROM_TIME, FROM_VALUE, STEP_PER_BAR, TO_TIME)`
+
+LineGeometric(Ind, fromTime, fromValue, stepPerBar, toTime) draws a curve along Ind's bars: it starts at fromValue on the first bar at or after fromTime and multiplies the value by stepPerBar on each following bar, ending on the last bar at or before toTime. A factor above 1 compounds upward and below 1 decays downward, giving constant-percentage (exponential) growth; bars outside the from/to window are left blank.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The ind that the times are relative to. |
+| `FROM_TIME` | Number | **required** | From Time — The starting time of the line |
+| `FROM_VALUE` | Number | **required** | From Value — The starting value of the line. |
+| `STEP_PER_BAR` | Number | **required** | Step Per Index — The amount to multiply the previous value to get the current value. |
+| `TO_TIME` | Number | **required** | To Time — The ending time (inclusive) of the line. |
+
+#### `NumberSeries` — A synthetic sample number series of a chosen length, for testing and demonstrations
+
+`NumberSeries(VALUES_TO_LOAD=100)`
+
+_Formula form only._
+
+NumberSeries(N) generates a self-contained series of N historical values with no external data feed, intended as sample input for testing formulas, charts, or streaming rather than as a market study. The requested count sets how many past values are produced.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUES_TO_LOAD` | Number | `100` (1–10000) | Number of Values — The number of historical values |
+
+#### `Range` — Generates a numeric sequence from a start value by a fixed step up to a limit
+
+`Range(FROM=1.0, LIMIT=100.0, STEP=0.0)`
+
+_Formula form only._
+
+Range(from, limit, step) produces an evenly spaced sequence of numbers of the form from + i*step: ascending while step > 0 and stopping at limit (e.g. Range(1, 4, 1) gives 1, 2, 3, 4), descending while step < 0 (e.g. Range(4, 1, -1) gives 4, 3, 2, 1). When step is 0 it instead repeats 'from' and 'limit' sets how many values (e.g. Range(5, 3, 0) gives 5, 5, 5). Its dates are simply 0, 1, 2, ..., so it is used to build axes or supply constants to other formulas rather than as a market study.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `FROM` | Number | `1.0` | The starting value |
+| `LIMIT` | Number | `100.0` | The inclusive upper limit (if Step > 0) or inclusive lower limit (if Step < 0) of the sequence. If (Step = 0) then the number of values in the sequence. |
+| `STEP` | Number | `0.0` | The difference between consecutive values. If 0, then we generate 'Limit' duplicate values. |
+
+#### `RangeAlpha` — Generates a sequence of letters from a start character by a fixed step up to a limit
+
+`RangeAlpha(FROM=A, LIMIT=Z, STEP=0)`
+
+RangeAlpha(from, limit, step) is the letter version of Range: it walks the alphabet from the starting character by 'step' code points, ascending while step > 0 up to the limit letter and descending while step < 0. For example RangeAlpha('A', 'C', 1) yields 'A', 'B', 'C'. Its dates are simply 0, 1, 2, ..., so it is used to build labels or category axes rather than as a market study.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `FROM` | String | `A` | The starting value |
+| `LIMIT` | String | `Z` | The (inclusive) upper limit (if Step > 0) or (inclusive) lower limit (if Step < 0) of the sequence. |
+| `STEP` | Number | `0` | The difference between consecutive unicode values. If 0, then it is converted to 1 if firstLetter <= limitLetter and -1 otherwise. |
+
+#### `RefLine` — A horizontal reference line at a fixed value, drawn across another indicator's bars
+
+`RefLine(REF_VALUE=0.0, REF_IND)`
+
+_Formula form only._
+
+RefLine(refValue, refInd) returns a constant series equal to refValue at every point of refInd, producing a flat horizontal line spanning the same bars as refInd. Use it to mark a threshold or level (for example a price target, or a fixed 50 line under an oscillator) for visual reference and comparisons.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `REF_VALUE` | Number | `0.0` | The reference value |
+| `REF_IND` | Indicator:Any | **required** | Reference Dataset — The indicator to compute a reference line for. |
+
+#### `StringSeries` — A sample text series that emits letters in a repeating wave pattern
+
+`StringSeries(VALUES_TO_LOAD=100)`
+
+_Formula form only._
+
+StringSeries generates a synthetic, predictable stream of single-letter (A-Z) values that rise and fall in a smooth cyclical pattern, loading the requested number of historical points. It carries no market meaning and is intended for demos and for testing formulas that consume a text series.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUES_TO_LOAD` | Number | `100` (1–10000) | Number of Values — The number of historical values |
+
+#### `TimeSeriesNum` — A sample numeric series that emits one predictable value every second
+
+`TimeSeriesNum(VALUES_TO_LOAD=100)`
+
+_Formula form only._
+
+TimeSeriesNum generates a synthetic, deterministic number once per second following a smooth repeating wave (values roughly between 0 and 2), loading the requested number of historical points. It carries no market meaning and is intended for demos and for testing formulas that consume a numeric series.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUES_TO_LOAD` | Number | `100` (1–10000) | Number of Values — The number of historical values |
+
+### Time & Clocks
+
+Time-driven series: clocks that tick on an interval and session/start markers.
+
+#### `Clock` — A timer that emits the current clock time as a number on a fixed interval, for driving time-based logic
+
+`Clock(tickInterval=60000, pastValuesCount=0)`
+
+_Formula form only._
+
+Clock(tickInterval, pastValuesCount) ticks every tickInterval milliseconds (default 60000), each tick outputting the current time as milliseconds since 1/1/1970. At startup it can be seeded with pastValuesCount prior ticks (default 0). Use it to trigger or time-stamp other indicators on a schedule; for a human-readable string instead, use ClockStr.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `tickInterval` | Number | `60000` | time btwn ticks — The time in milliseconds between clock values. |
+| `pastValuesCount` | Number | `0` | Past Values Count — The number of past values upon startup. |
+
+#### `ClockStr` — A timer that emits the current time as a formatted date/time string on a fixed interval
+
+`ClockStr(tickInterval=60000, datetimeFormat=yyyy-MM-dd HH:mm:ss, timezone=America/New_York, pastValuesCount=0)`
+
+_Formula form only._
+
+ClockStr(tickInterval, datetimeFormat, timezone, pastValuesCount) ticks every tickInterval milliseconds (default 60000), each tick outputting the current time formatted per datetimeFormat (e.g. 'yyyy-MM-dd HH:mm:ss') in the given timezone (default America/New_York). At startup it can be seeded with pastValuesCount prior ticks (default 0). This is the string form of Clock, handy for display and labels.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `tickInterval` | Number | `60000` | time btwn ticks — The time in milliseconds between clock values. |
+| `datetimeFormat` | String | `yyyy-MM-dd HH:mm:ss` | Datetime format — The Java date-time pattern used to format each tick, for example 'yyyy-MM-dd HH:mm:ss.SSS' |
+| `timezone` | String | `America/New_York` | The timezone used to format clock values. For example: 'America/Los_Angeles' |
+| `pastValuesCount` | Number | `0` | Past Values Count — The number of past values upon startup. |
+
+#### `RestartTime` — A trigger signal that fires when the formula first starts and again at each restart
+
+`RestartTime()`
+
+_Formula form only._
+
+RestartTime() emits the value 'TRUE' at the formula set's start time and again at every restart. It is a plumbing/utility signal, typically wired into another indicator's update trigger so that indicator refreshes or re-initializes on start and restart.
+
+#### `StartTime` — A one-shot marker that fires a single value at the formula set's start time
+
+`StartTime()`
+
+_Formula form only._
+
+StartTime() produces exactly one value, the string 'TRUE', stamped at the moment a set of indicators begins. It is a plumbing helper used as a trigger to run something once at startup, for example to seed or reset another indicator at the start of the session.
+
+### Account & Trading
+
+Account-aware indicators: live positions and trading permissions.
+
+#### `Position` — The account's current position in a symbol
+
+`Position(ACCOUNT, SYMBOL)`
+
+The account's current position in a symbol — its average entry price and signed quantity
+
+Position(account, symbol) tracks the live overall position (across all orders) that the given account holds in the given symbol, updating as fills arrive. Its default value is the average entry price; the .quantity sub-formula gives the signed size, positive when long and negative when short. Only updates received after startup are retained, not full history.
+
+Use the formula form: `GET /market/indicator?formula=Position('ABC1234567-1','XCME:ES.H27')`. In the name form (`GET /market/indicator/Position` or `?indicator=Position`), the `symbol` query parameter fills the first input, ACCOUNT, not SYMBOL. So `symbol=XCME:ES.H27` is read as an account id, and you never get your position in that contract.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ACCOUNT` | String | **required** | The account whose position is returned. |
+| `SYMBOL` | String | **required** | The symbol whose position is returned, exchange-qualified (for example 'XCME:ES.H27'). |
+
+| Sub-value | Description |
+| --- | --- |
+| `.avgPrice` _(default)_ | The avg price. |
+| `.quantity` | The position signed quantity. |
+
+#### `TradeableAccount` — Whether a given user is permitted to trade a given account
+
+`TradeableAccount(ACCOUNTIND, USER)`
+
+_Formula form only._
+
+TradeableAccount(Account, User) returns true when the named user has trading rights on the named account, false when they do not, and INVALID when the user or account cannot be resolved. Useful as a permission gate before acting on an account.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ACCOUNTIND` | Indicator:String | **required** | The Account. |
+| `USER` | String | **required** | The User. |
+
+### Series Utilities
+
+Plumbing for composing formulas: filtering, delaying, sampling, aligning series onto common dates, extracting sub-values, and type helpers.
+
+#### `Changes` — Keeps only the values of a series that differ from the value before them, dropping repeats
+
+`Changes(IND1)`
+
+Changes(Ind) outputs a compressed series containing just the points where Ind's value actually changed, skipping any value equal to its predecessor. Because it drops repeats, its timestamps are a subset of Ind's. It adapts to number or string series; use ChangesNum or ChangesStr to pin the type.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:Any | **required** | Dataset — The ind to watch for changes |
+
+#### `ChangesNum` — Keeps only the values of a number series that differ from the value before them, dropping repeats
+
+`ChangesNum(IND1)`
+
+ChangesNum(Ind) outputs a compressed number series containing just the points where Ind's value actually changed, skipping any value equal to its predecessor. Because it drops repeats, its timestamps are a subset of Ind's. This is the number-series form of Changes.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:Number | **required** | Dataset — The ind to watch for changes |
+
+#### `ChangesStr` — Keeps only the values of a text series that differ from the value before them, dropping repeats
+
+`ChangesStr(IND1)`
+
+_Formula form only._
+
+ChangesStr(Ind) outputs a compressed string series containing just the points where Ind's text value actually changed, skipping any value equal to its predecessor. Because it drops repeats, its timestamps are a subset of Ind's. This is the string-series form of Changes.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:String | **required** | Dataset — The ind to watch for changes |
+
+#### `ChangesTo` — Fires only when a series changes into a specific target value, ignoring all other moves
+
+`ChangesTo(IND1, Value)`
+
+ChangesTo(Ind, Value) outputs a point only at the moments Ind newly becomes equal to Value (its previous value was different) — useful for detecting the instant a series crosses into a state. Its timestamps are a small subset of Ind's. It adapts to number or string series; use ChangesToNum or ChangesToStr to pin the type.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:Any | **required** | Dataset — The ind to watch for changes |
+| `Value` | Any | **required** | The value to watch for changes to. |
+
+#### `ChangesToNum` — Fires only when a number series changes into a specific target value, ignoring all other moves
+
+`ChangesToNum(IND1, Value)`
+
+ChangesToNum(Ind, Value) outputs a point only at the moments Ind newly becomes equal to Value (its previous value was different) — useful for detecting the instant a number series reaches a level. Its timestamps are a small subset of Ind's. This is the number-series form of ChangesTo.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:Number | **required** | Dataset — The ind to watch for changes |
+| `Value` | Number | **required** | The value to watch for changes to. |
+
+#### `ChangesToStr` — Fires only when a text series changes into a specific target value, ignoring all other moves
+
+`ChangesToStr(IND1, Value)`
+
+_Formula form only._
+
+ChangesToStr(Ind, Value) outputs a point only at the moments Ind's text newly becomes equal to Value (its previous value was different) — useful for detecting the instant a series enters a named state. Its timestamps are a small subset of Ind's. This is the string-series form of ChangesTo.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:String | **required** | Dataset — The ind to watch for changes |
+| `Value` | String | **required** | The value to watch for changes to. |
+
+#### `DefaultSymbol` — A default E-mini S&P 500 (ES) futures symbol for the current front-month contract
+
+`DefaultSymbol()`
+
+_Formula form only._
+
+DefaultSymbol() takes no arguments and returns a ready-to-use E-mini S&P 500 futures symbol for the current front-month contract (in October 2026, XCME:ES.Z26). Handy as a placeholder or default input when no specific symbol has been supplied.
+
+#### `Delay` — Time-shifts another formula, re-emitting each of its values a set number of milliseconds later
+
+`Delay(IND, DELAY_AMT)`
+
+Delay(ind, delayMillis) outputs the same sequence of values as the input formula, but each value is held back and released about delayMillis milliseconds after it originally occurred (1000 ms per second, 60,000 ms per minute). Useful for aligning a series in time or comparing a value against its own recent past.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Any | **required** | Dataset — The indicator to delay. |
+| `DELAY_AMT` | Number | **required** | Delay Amt — The number of millis to delay each item of ind. |
+
+#### `DelayNum` — Time-shifts a numeric formula, re-emitting each value a set number of milliseconds later
+
+`DelayNum(IND, DELAY_AMT)`
+
+DelayNum(ind, delayMillis) outputs the same numeric values as the input formula, but each value is held back and released about delayMillis milliseconds after it originally occurred (1000 ms per second, 60,000 ms per minute). Useful for aligning a numeric series in time or comparing a value against its own recent past.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The indicator to delay. |
+| `DELAY_AMT` | Number | **required** | Delay Amt — The number of millis to delay each item of ind. There are 1000 millis per second, 60,000 millis per minute. |
+
+#### `DelayStr` — Time-shifts a text formula, re-emitting each value a set number of milliseconds later
+
+`DelayStr(IND, DELAY_AMT)`
+
+_Formula form only._
+
+DelayStr(ind, delayMillis) outputs the same text values as the input formula, but each value is held back and released about delayMillis milliseconds after it originally occurred (1000 ms per second, 60,000 ms per minute). Useful for aligning a string series in time with other delayed data.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:String | **required** | Dataset — The indicator to delay. |
+| `DELAY_AMT` | Number | **required** | Delay Amt — The number of millis to delay each item of ind. |
+
+#### `FilterNum` — Passes through only the numeric values that occur while a companion condition is true
+
+`FilterNum(IND1, FILTER_IND)`
+
+FilterNum(Ind, filterInd) outputs the values of the numeric input, but keeps only those for which the most recent value of the filter series evaluates to true, dropping the rest. Use it to isolate a signal to certain conditions, such as only during a chosen time window or when another indicator is in a given state.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:Number | **required** | Dataset — The ind to filter |
+| `FILTER_IND` | Indicator:String | **required** | Filter Ind — The ind which must be true to include the corresponding value of Ind1 |
+
+#### `FilterStr` — Passes through only the text values that occur while a companion condition is true
+
+`FilterStr(IND1, FILTER_IND)`
+
+_Formula form only._
+
+FilterStr(Ind, filterInd) outputs the values of the text input, but keeps only those for which the most recent value of the filter series evaluates to true, dropping the rest. Use it to isolate a stream of text values to certain conditions, such as only during a chosen time window or when another indicator is in a given state.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND1` | Indicator:String | **required** | Dataset — The ind to filter |
+| `FILTER_IND` | Indicator:String | **required** | Filter Ind — The ind which must be true to include the corresponding value of Ind1 |
+
+#### `Json` — Marks a value as JSON-formatted so downstream indicators treat it as JSON rather than plain text
+
+`Json(Ind)`
+
+Json(exp) tags exp as a JSON string if it is not already tagged, quoting and escaping a plain string or formatting a number as needed. It is a utility used to hand well-formed JSON to indicators that consume it; a value already marked as JSON is passed through unchanged.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `Ind` | Indicator:Any | **required** | Dataset — the string to tag as a json string. |
+
+#### `MapToDates` — Re-aligns one indicator's values onto the timestamps (bars) of another indicator
+
+`MapToDates(VALUE_IND, DATES_IND)`
+
+MapToDates(valueInd, datesInd) produces a series that emits a value on each of datesInd's bars, taking the most recent value of valueInd as of that timestamp. It is an alignment utility for combining two indicators that update on different schedules, so they share a common set of dates.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUE_IND` | Indicator:Any | **required** | Values Dataset — The indicator that provides the values. |
+| `DATES_IND` | Indicator:Any | **required** | Dates Dataset — The indicator providing the dates. |
+
+#### `MapToDatesNum` — Aligns a numeric indicator onto another indicator's dates, carrying its most recent value onto each of those timestamps
+
+`MapToDatesNum(VALUE_IND, DATES_IND)`
+
+MapToDatesNum(valueInd, datesInd) produces a numeric series that emits a value on each of datesInd's bars, taking the most recent value of the numeric valueInd as of that timestamp. It is the number-typed form of MapToDates, used to align two numeric indicators that update on different schedules onto a common set of dates.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUE_IND` | Indicator:Number | **required** | Values Dataset — The indicator that provides the values. |
+| `DATES_IND` | Indicator:Any | **required** | Dates Dataset — The indicator providing the dates. |
+
+#### `MapToDatesStr` — Re-aligns one string indicator's values onto the timestamps (bars) of another indicator
+
+`MapToDatesStr(VALUE_IND, DATES_IND)`
+
+_Formula form only._
+
+MapToDatesStr(valueInd, datesInd) produces a string series that emits a value on each of datesInd's bars, taking the most recent value of the string valueInd as of that timestamp. It is the string-typed form of MapToDates, used to align a text indicator with another indicator that updates on a different schedule onto a common set of dates.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUE_IND` | Indicator:String | **required** | Values Dataset — The indicator that provides the values. |
+| `DATES_IND` | Indicator:Any | **required** | Dates Dataset — The indicator providing the dates. |
+
+#### `MapToDatesWg` — Re-times one indicator's values onto another indicator's dates, leaving gaps where no value lines up
+
+`MapToDatesWg(VALUE_IND, DATES_IND, NO_VALUE_CODE=-999)`
+
+MapToDatesWg(values, dates, noValueCode) returns a new indicator that carries the values of the first indicator but on the date scale of the second. Each source value is placed at the earliest target date at or after its own timestamp and is used only once, so target dates with no matching value get noValueCode, producing intentional gaps. This is used to plot indicators that update on different schedules against a common date axis.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUE_IND` | Indicator:Any | **required** | Values Dataset — The indicator that provides the values. |
+| `DATES_IND` | Indicator:Any | **required** | Dates Dataset — The indicator providing the dates. |
+| `NO_VALUE_CODE` | Any | `-999` | NoValueCode — The value indicating no value from the Values Ind is available for the corresponding date. |
+
+#### `MapToDatesWgNum` — Re-times a numeric indicator's values onto another indicator's dates, leaving gaps where no value lines up
+
+`MapToDatesWgNum(VALUE_IND, DATES_IND, NO_VALUE_CODE=-999)`
+
+MapToDatesWgNum(values, dates, noValueCode) returns a new numeric indicator that carries the values of the first indicator but on the date scale of the second. Each source value is placed at the earliest target date at or after its own timestamp and is used only once, so target dates with no matching value get the numeric noValueCode, producing intentional gaps. This is used to plot numeric indicators that update on different schedules against a common date axis.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUE_IND` | Indicator:Number | **required** | Values Dataset — The indicator that provides the values. |
+| `DATES_IND` | Indicator:Any | **required** | Dates Dataset — The indicator providing the dates. |
+| `NO_VALUE_CODE` | Number | `-999` | NoValueCode — The value indicating no value from the Values Ind is available for the corresponding date. |
+
+#### `MapToDatesWgStr` — Re-times a text indicator's values onto another indicator's dates, leaving gaps where no value lines up
+
+`MapToDatesWgStr(VALUE_IND, DATES_IND, NO_VALUE_CODE)`
+
+_Formula form only._
+
+MapToDatesWgStr(values, dates, noValueCode) returns a new text indicator that carries the values of the first indicator but on the date scale of the second. Each source value is placed at the earliest target date at or after its own timestamp and is used only once, so target dates with no matching value get the noValueCode string, producing intentional gaps. This is used to align text-valued indicators that update on different schedules onto a common date axis.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `VALUE_IND` | Indicator:String | **required** | Values Dataset — The indicator that provides the values. |
+| `DATES_IND` | Indicator:Any | **required** | Dates Dataset — The indicator providing the dates. |
+| `NO_VALUE_CODE` | String | _optional_ | NoValueCode — The value indicating no value from the Values Ind is available for the corresponding date. |
+
+#### `RefNum` — Internal reference wrapper for a numeric indicator (not for direct use)
+
+`RefNum(IND, LABEL)`
+
+Internal plumbing that attaches a label to and forwards to another numeric indicator. It is used inside the engine and is not meant to be called directly in your formulas.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The Ind to Ref. |
+| `LABEL` | String | **required** | The Label of this indicator. |
+
+#### `RefStr` — Internal reference wrapper for a string indicator (not for direct use)
+
+`RefStr(IND, LABEL)`
+
+Internal plumbing that attaches a label to and forwards to another string indicator. It is used inside the engine and is not meant to be called directly in your formulas.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:String | **required** | Dataset — The Ind to Ref. |
+| `LABEL` | String | **required** | The Label of this indicator. |
+
+#### `Settable` — A writable indicator you can seed and then append values to over time
+
+`Settable(INITIAL_VALUE=100, INITIAL_TIME=0)`
+
+_Formula form only._
+
+Settable(initialValue, initialTime) creates an empty numeric indicator that starts from an optional initial value at initialTime and to which you can add new timestamped values as the formula runs. It acts as a user-controlled data series, useful for holding a running value or feeding computed points into other indicators.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `INITIAL_VALUE` | Number | `100` | The initial value of this indicator. If Invalid then there is no initial value. |
+| `INITIAL_TIME` | Number | `0` (0–) | Initial Time — The time of the initial value. |
+
+#### `ShiftDisplay` — Displays another indicator's values shifted sideways by N bars, without changing the values
+
+`ShiftDisplay(IND, LAG=21)`
+
+ShiftDisplay(ind, N) plots the exact same values as ind but offset along the time axis by N bars (a positive N shifts the plot to the left, i.e. earlier). Only the drawing position moves, not the numbers; use it to line up or lead/lag a series visually against price.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Any | **required** | Dataset — The indicator to calculate shift of. |
+| `LAG` | Number | `21` (1–) | The number of bars of shift. |
+
+#### `ShiftDisplayStr` — Displays a string indicator's values shifted sideways by N bars, without changing the values
+
+`ShiftDisplayStr(IND, LAG=21)`
+
+_Formula form only._
+
+ShiftDisplayStr(ind, N) is the string-valued version of ShiftDisplay: it plots the same text values as ind but offset along the time axis by N bars (a positive N shifts the plot to the left, i.e. earlier). Only the drawing position moves, not the values.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:String | **required** | Dataset — The indicator to calculate shift of. |
+| `LAG` | Number | `21` (1–) | The number of bars of shift. |
+
+#### `Snapshot` — Samples another indicator's current value, optionally re-sampling on a timer
+
+`Snapshot(IND, REFRESH_TIME=60000, UNIQUE_ID)`
+
+Snapshot(ind, refreshTime, uniqueId) holds the value of ind captured at a point in time, so it stays fixed between samples instead of updating on every tick. It re-samples every refreshTime milliseconds (default one minute). Useful for freezing a reading or throttling how often a fast-moving value is updated.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Any | **required** | Dataset — The ind to snapshot |
+| `REFRESH_TIME` | Number | `60000` | Refresh Time — The time (in millis) between re-samples. Defaults to 60000 (one minute). |
+| `UNIQUE_ID` | Number | **required** | The unique ID |
+
+#### `SnapshotNum` — Samples a numeric indicator's latest value each time a trigger fires
+
+`SnapshotNum(IND, updateTrigger)`
+
+SnapshotNum(ind, updateTrigger) captures the most recent value of ind at every point the updateTrigger fires, and holds that value in between. With no trigger supplied it samples on start and restart. Use it to take a reading of a value only at chosen moments rather than on every tick.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The ind to snapshot |
+| `updateTrigger` | Indicator:String | _optional_ | Update Trigger — For each indicator value, we update the snapshot to the latest value of Dataset. Default is to update upon start or restart time. |
+
+#### `SnapshotStr` — Sample-and-hold
+
+`SnapshotStr(IND, updateTrigger)`
+
+_Formula form only._
+
+Sample-and-hold — the latest value of a text series, captured whenever a trigger fires
+
+SnapshotStr(Ind, updateTrigger) holds the most recent value of the text input and refreshes it each time the update trigger produces a new value, so the output only changes on the trigger's schedule. With no trigger supplied it takes a single snapshot at the start (or restart) time. Use it to freeze a value on a chosen cadence rather than on every tick.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:String | **required** | Dataset — The ind to snapshot |
+| `updateTrigger` | Indicator:String | _optional_ | Update Trigger — For each indicator value, we update the snapshot to the latest value of Dataset. Default is to update upon start or restart time. |
+
+#### `SubRef` — Picks a named sub-value out of another indicator by a dotted path
+
+`SubRef(IND, SUBREF)`
+
+SubRef(Ind, '.close') extracts one of an indicator's component sub-series by name, for example the .close of a bar series. The path may chain several steps, such as '.tradeBars.close', to drill into nested sub-values. Use it to feed a specific component of a multi-part indicator into another formula.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Any | **required** | Dataset — The Ind to SubRef. |
+| `SUBREF` | String | **required** | A sequence of 1 or more subrefs, for instance '.tradeBars.close' |
+
+#### `SubRefNum` — Picks a numeric sub-value out of another indicator by a dotted path
+
+`SubRefNum(IND, SUBREF)`
+
+SubRefNum(Ind, '.close') extracts one numeric component sub-series from an indicator by name, for example the .close of a bar series. The path may chain several steps, such as '.tradeBars.close', to drill into nested sub-values. Use it to feed a specific numeric component of a multi-part indicator into another formula.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:Number | **required** | Dataset — The Ind to SubRef. |
+| `SUBREF` | String | **required** | A sequence of 1 or more subrefs, for instance '.tradeBars.close' |
+
+#### `SubRefStr` — Picks a text sub-value out of another indicator by a dotted path
+
+`SubRefStr(IND, SUBREF)`
+
+_Formula form only._
+
+SubRefStr(Ind, '.names') extracts one text component sub-series from an indicator by name. The path may chain several steps, such as '.tradeBars.symbol', to drill into nested sub-values. Use it to feed a specific text component of a multi-part indicator into another formula.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `IND` | Indicator:String | **required** | Dataset — The Ind to SubRef. |
+| `SUBREF` | String | **required** | A sequence of 1 or more subrefs, for instance '.tradeBars.close' |
+
+#### `SuffixAfter` — Returns the part of a text value that comes after a search string
+
+`SuffixAfter(V1, V2)`
+
+_Formula form only._
+
+SuffixAfter(Ind, search) takes the text value and returns everything following the first occurrence of the search string. If the search string is empty, or is not found in the value, the original text is returned unchanged. A text-handling helper, useful for stripping a known prefix off an identifier or label.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `V1` | Indicator:String | **required** | Dataset — V1 |
+| `V2` | Indicator:String | **required** | V2 |
+
+#### `UnJson` — Strips the internal marker that tags a value as JSON, returning the plain string
+
+`UnJson(Ind)`
+
+UnJson(exp) returns exp with the leading tag that identifies it as a JSON string removed; if the value carries no such tag it is returned unchanged. A plumbing helper for handling values that may or may not be marked as JSON.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `Ind` | Indicator:Any | **required** | Dataset — the string to remove the json tag from. |
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

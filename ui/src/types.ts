@@ -1,11 +1,16 @@
 export interface Position {
   symbol: string;
+  instrument_id: number | null;
   qty: number;
   avg_entry_price: number;
   current_price: number;
   market_value: number;
   unrealized_pl: number;
   unrealized_plpc: number;
+  // Unrealized P&L as a fraction of account equity, so the rows add up to the
+  // totals row. Return on a futures position's own "cost" is return on its
+  // full notional, which is not money the account put up.
+  pl_of_equity: number;
   side: string;
   cost_basis: number;
   asset_class: string;
@@ -24,6 +29,9 @@ export interface Position {
   // short USD/JPY as a long JPY/USD; both are true, and the agent trades and
   // journals in the other one. Null for every non-FX position.
   inverse: PositionInverse | null;
+  // Futures only: is THIS root inside its own exchange session. Null when
+  // unknown or not futures — the Sell button then reads the class flag.
+  open_now: boolean | null;
 }
 
 export interface PositionInverse {
@@ -66,11 +74,13 @@ export interface HealthInfo {
   positions: number;
 }
 
+// null = the broker could not say this minute (IBKR futures has no rule
+// fallback). Rendered as Unknown, never as Open.
 export interface AvailableTypes {
-  stock: boolean;
-  crypto: boolean;
-  forex: boolean;
-  futures: boolean;
+  stock: boolean | null;
+  crypto: boolean | null;
+  forex: boolean | null;
+  futures: boolean | null;
 }
 
 export interface Order {
@@ -84,40 +94,28 @@ export interface Order {
   status: string;
 }
 
-export type TradePeriod = '1D' | '1W' | '1M' | '3M' | '6M' | '1Y' | 'YTD' | 'ALL';
+export type LedgerPeriod = '1D' | '1W' | '1M' | '3M' | 'YTD' | 'ALL';
 
-export interface TradeTransaction {
-  id: number;
+export interface LedgerFill {
+  time: string;            // ISO-8601 UTC on the wire
+  side: string;            // buy | sell
   symbol: string;
-  side: string;
-  quantity: number;
+  qty: number;
   price: number;
-  total_value: number;
-  commission: number;
-  strategy: string | null;
-  is_day_trade: boolean;
-  executed_at: string;
-  asset_type: string | null;
-  [key: string]: unknown;
+  total: number | null;    // qty x price x currency per quoted point; null until the broker knows a future's price magnifier
+  currency: string | null; // the total's currency (JPY for USD.JPY), never converted
+  reason: string;          // the trader's reason, or what happened: stopped out, take profit, manual sell ...
+  realized_pnl: number | null;   // set on a fill that closed or reduced a position
+  commission: number | null;
+  exec_id: string;
 }
 
-export interface RoundTrip {
-  symbol: string;
-  pnl: number;
-  pnl_pct: number;
-  buy_executed_at: string;
-  sell_executed_at: string;
-  holding_hours: number;
-}
-
-export interface TradesResponse {
-  period: TradePeriod;
-  start: string | null;
-  end: string;
+export interface LedgerResponse {
+  period: LedgerPeriod;
   count: number;
   realized_pnl: number;
-  transactions: TradeTransaction[];
-  round_trips: RoundTrip[];
+  commission: number;
+  fills: LedgerFill[];
 }
 
 export interface JournalEntry {

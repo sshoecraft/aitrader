@@ -1,0 +1,13 @@
+.git
+.ccmemory
+.claude
+**/__pycache__
+**/*.pyc
+**/._*
+*.egg-info
+build
+dist
+ui/node_modules
+ui/dist
+tests
+*.backup

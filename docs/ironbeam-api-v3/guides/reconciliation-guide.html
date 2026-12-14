@@ -1,0 +1,797 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reconciliation Guide - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump put the target heading under the sticky top bar (or, embedded, the sticky
+       breadcrumb). Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    body.embedded .container { margin-top: 0; }
+    /* Embedded-only breadcrumb: shown when iframed under /v3/docs so the user has
+       a way to navigate back to the guides index without using the browser's Back
+       button. The non-embedded view already has the full topbar above. */
+    .crumb { display: none; }
+    body.embedded .crumb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #475569;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    body.embedded .crumb a, body.embedded .crumb a:visited {
+      color: #0ea5e9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    body.embedded .crumb a:hover { text-decoration: underline; }
+    body.embedded .crumb .sep { color: #cbd5e1; }
+    body.embedded .crumb .here { color: #1f2937; font-weight: 600; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Reconciliation Guide</div>
+    <a href="/v3/guides">All guides</a>
+    <a href="/v3/docs?view=rest">Back to API docs</a>
+    <a href="/v3/stream?html=1">Streaming API</a>
+  </div>
+  <!-- Visible only when this page is iframed inside /v3/docs (body.embedded).
+       Gives the user a one-click path back to the guides index, since the
+       full topbar above is hidden in that mode. -->
+  <nav class="crumb" aria-label="Breadcrumb">
+    <a href="/v3/guides">&larr; All guides</a>
+    <span class="sep">/</span>
+    <span class="here">Reconciliation Guide</span>
+  </nav>
+  <div class="container" id="docsBody">Loading...</div>
+  <script id="guideMarkdown" type="text/markdown"># Reconciliation Guide
+
+## What this guide covers
+
+How to keep a correct local picture of orders, fills, and positions —
+how `/order/updates`, `/account/fills`, and the `orderUpdates`
+streaming channel fit together; what the API does and does not give
+you when an order placement times out; and how to do a clean
+end-of-session reconciliation.
+
+---
+
+## 1. The mental model
+
+Your application keeps a local model of:
+
+* the orders the user has working,
+* the fills that have happened,
+* the resulting positions.
+
+The platform keeps an authoritative version of all three. **Your
+local model is a cache, not the source of truth.** Reconciliation is
+the discipline of keeping the cache consistent with the truth even
+when messages get lost or requests time out.
+
+Four primitives let you do this:
+
+| Primitive             | Purpose                                                 |
+|-----------------------|---------------------------------------------------------|
+| `orderId`             | The server-assigned id you get back from `POST /order/place`. The only handle to a specific order. |
+| `/order/updates`      | Snapshot/poll: "tell me everything about my orders now" |
+| `orderUpdates` stream | Push: "tell me when anything changes"                   |
+| `/account/fills`      | Snapshot of fills (independent of order liveness)       |
+
+Combining them gives you eventual consistency.
+
+> **Attach a client-supplied correlation id.** `POST /order/place`
+> accepts an optional `clOrdId` field (legacy alias `client_tag`).
+> Leading and trailing whitespace is removed, and a value longer than
+> 128 characters is cut to its first 128 characters without an
+> error. Keep yours to 128 characters or fewer with no surrounding
+> whitespace, so the value echoed back matches yours exactly: an
+> exact-match search for a longer value finds nothing. The server
+> stores it with the order and echoes it back on every
+> `GET /order/updates` record, on
+> `GET /order/{orderId}`, and on every `orderUpdates` stream frame —
+> durably, across reconnects and server restarts. It is a correlation
+> label only: the server-assigned `orderId` remains the handle for
+> modify and cancel. Attaching a unique `clOrdId` to every placement
+> is the single most effective thing you can do for clean recovery —
+> it makes matching a returned order exact. Absence of a match still
+> leaves a timed-out attempt unresolved; see §3.
+
+---
+
+## 2. Attach a `clOrdId`, then capture the `orderId`
+
+The moment of greatest fragility is between sending
+`POST /order/place` and persisting the `orderId` the server returns.
+If your process dies in that window — or the network drops mid-flight
+— the `clOrdId` you attached is your durable handle to the order: the
+server echoes it on every order-updates record, so you can find the
+order again by your own key.
+
+Recommended pattern:
+
+1. Generate a unique `clOrdId` (e.g. a UUID or your own order-ticket
+   id) and **persist it to durable storage before you send the
+   request.** This is the step that survives a crash.
+2. Subscribe to the `orderUpdates` stream for the account *before*
+   you place. The stream will surface the order — carrying your
+   `clOrdId` — regardless of whether the place response made it back
+   to you.
+3. Send `POST /order/place` with the `clOrdId` in the body.
+4. When the place response arrives, persist the returned `orderId`
+   alongside your `clOrdId`. From here on, use `orderId` for modify
+   and cancel.
+
+---
+
+## 3. The 504 problem
+
+~~~
+client                          server
+  |  POST /order/place ───────►   |
+  |        (network drops or      |
+  |         server slow)          |
+  |  504 Gateway Timeout  ◄────── |
+  |                               |
+~~~
+
+A 504 from `/order/place` means the request ran out of time (30
+seconds) before the API had an answer for every order in it. When
+the API itself sends the 504, its `message` says what it knows:
+
+* `Nothing was placed: ...` — no order in the request was placed,
+  and none will be placed later. It is safe to send it again.
+* `Accepted: orderId N` — that order was accepted, as with a `201`.
+  Adopt that `orderId` and do not send it again.
+* `Outcome unknown for orderId N` — that order was sent but not
+  confirmed. Reconcile it as described below before sending anything
+  again.
+* `Not sent: orderId N` — that order was not placed, and never will
+  be.
+
+An order the message does not list as `Accepted` or
+`Outcome unknown` was not placed and will not be placed later. A 504
+without this message (for example, one from a network device between
+you and the API) or a dropped connection tells you nothing. For an
+order whose outcome is unknown, possible outcomes include:
+
+1. The request never reached the engine. Order was not placed.
+2. The request reached the engine, was accepted, and the response
+   timed out. Order **is** placed.
+3. The request was rejected, but the response timed out. An order
+   record may still exist with a rejected state.
+4. The request is still pending and may execute after the HTTP timeout.
+
+**Do not blindly retry.** A naive retry doubles your position in
+cases (2) and (4).
+
+### What you can rely on
+
+If you attached a `clOrdId` (do this — see §2), you can search for
+"the order I just tried to place" **by your own key**:
+
+- Match `clOrdId` exactly on `orderUpdates` records as they arrive.
+  A matching order can already be filled, canceled or rejected.
+- Poll `GET /order/updates?orderState=ALL` for the same correlation
+  label (if your login is not itself an account, or the order was
+  for another account, add `accountId=<account>` or
+  `accountId=ALL`). If a timeout
+  message supplies an `orderId`, also read
+  `GET /order/{orderId}`. A failed read or missing record does not
+  establish that the request was never applied.
+
+The service refuses some requests delayed in delivery instead of
+executing them late, but this is not an end-to-end execution
+deadline. An HTTP timeout does not cancel pending work, and a health
+response does not prove cache freshness.
+
+If — and only if — the order was placed *without* a `clOrdId`, fall
+back to heuristic matching on the leg's `accountId`, `exchSym`,
+`side` and `quantity`, plus a time window. Records carry no
+placement time: compare the leg's `updateTime` (the time of its
+latest change) with when you sent the request, and note that an
+order that has changed since can fall outside the window. Keep the
+window tight (a few seconds) and record
+exactly when you sent the request so you don't pick up a different
+order placed by the same user from another tab.
+
+### Recommended recipe
+
+1. Place returned 504. You already persisted the `clOrdId` before
+   sending (§2).
+2. Retain the timeout response and any `orderId` it names.
+3. Inspect the stream and poll `GET /order/updates?orderState=ALL`
+   with backoff for a record whose `clOrdId` equals yours.
+4. If found, adopt that record's `orderId` and inspect its current
+   state. Do not resubmit the original placement.
+5. If missing or reads fail, keep the attempt unresolved. Continue
+   reconciliation or escalate; a few seconds or a fixed number of
+   polls does not prove that it is safe to place another order.
+
+`clOrdId` is not an idempotency key: sending the same label again
+can create another order. If a new trade is later authorized, give
+it a new label and continue tracking the original unresolved attempt.
+
+### The recipe, paste-runnable
+
+The examples below show an initial lookup after an ambiguous result,
+not an automatic retry. A missing match remains unresolved. Each
+assumes you have logged in (`$TOKEN` / `token` from `POST /v3/auth/login`)
+and implemented durable storage where shown.
+
+The contract months in these examples are placeholders. Before you
+run one, replace the symbol with a contract that is trading now. You
+can find one with `GET /search/futures` or `GET /search/symbolFinder`
+(see the [Symbol Format Guide](symbol-format-guide.md#5-looking-symbols-up-at-runtime)).
+
+The examples read `/order/updates` without `accountId`, so the API
+uses your login as the account. If your login is not itself an
+account, or the order was for an account other than your login's
+own, add `accountId=<account>` (or `accountId=ALL` for every account
+your login may see) to those reads.
+
+The samples treat every 5xx and every dropped connection as an
+unknown outcome, which is always safe. Keep the body of any 5xx,
+though, because some answers are definite and need no search. A
+`503` that carries a `Retry-After` header, or whose `result` is
+`ERROR_TRADING_SERVICE_NOT_READY`, means the order was not placed
+and will not be placed later. So does a `504` whose `message` begins
+`Nothing was placed`, or that lists your order under `Not sent`. A
+`503` whose `result` is `ERROR_SERVER_NOT_READY`, or a `504` that
+lists your order under `Outcome unknown`, names the order as
+`orderId N`: read it with `GET /order/{orderId}`. A `500` may name
+it the same way. When no `orderId` is named, search for your
+`clOrdId`.
+
+**curl**
+
+~~~bash
+# 1. Generate + persist a unique clOrdId BEFORE sending.
+CLORDID="my-app-$(uuidgen)"
+echo "$CLORDID" >> placed-clordids.log       # your durable store
+
+# 2. Place; capture the body and the HTTP status separately.
+STATUS=$(curl -s -o /tmp/place.json -w '%{http_code}' \
+  -X POST https://api.ironbeamapi.com/order/place \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "orderType":"FAST_ORDER",
+    "clOrdId":"'"$CLORDID"'",
+    "legs":[{ "role":"MAIN", "symbol":"XCME:ES.Z26", "side":"BUY",
+                "quantity":1, "kind":"MARKET", "duration":"DAY" }]
+  }')
+
+if [ "$STATUS" = "201" ]; then
+  jq -r .orderId /tmp/place.json             # persist alongside your clOrdId
+elif [ "$STATUS" = "000" ] || [ "$STATUS" -ge 500 ]; then
+  # 3. Outcome unknown. Search by YOUR key — never retry blindly.
+  sleep 0.25
+  ORDER_ID=$(curl -s "https://api.ironbeamapi.com/order/updates?orderState=ALL" \
+    -H "Authorization: Bearer $TOKEN" \
+    | jq -r --arg c "$CLORDID" '.orders[]? | select(.clOrdId == $c) | .orderId')
+  if [ -n "$ORDER_ID" ]; then
+    echo "placement landed: orderId=$ORDER_ID"   # adopt it — do NOT retry
+  else
+    echo "outcome unresolved for clOrdId=$CLORDID — keep reconciling; do not resubmit"
+  fi
+fi
+~~~
+
+**JavaScript (fetch)**
+
+~~~javascript
+const API = "https://api.ironbeamapi.com";
+const HDRS = { Authorization: `Bearer ${token}` }; // token from POST /v3/auth/login
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 1. Generate + persist a unique clOrdId BEFORE sending.
+const clOrdId = `my-app-${crypto.randomUUID()}`;
+await myDurableStore.save(clOrdId);                // this survives a crash
+
+// 2. Place.
+let res;
+try {
+  res = await fetch(`${API}/order/place`, {
+    method: "POST",
+    headers: { ...HDRS, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      orderType: "FAST_ORDER",
+      clOrdId,
+      legs: [{ role: "MAIN", accountId: "1234567890",
+               symbol: "XCME:ES.Z26", side: "BUY",
+               quantity: 1, kind: "MARKET", duration: "DAY" }],
+    }),
+  });
+} catch (networkError) {
+  res = null; // dropped connection = outcome unknown, same as a 504
+}
+
+if (res && res.status === 201) {
+  const { orderId } = await res.json();            // persist alongside clOrdId
+} else if (!res || res.status >= 500) {
+  // 3. Outcome unknown. Search by YOUR key — a few short polls, never a blind retry.
+  let orderId = null;
+  for (let attempt = 0; attempt < 4 && !orderId; attempt++) {
+    await sleep(250);
+    const r = await fetch(`${API}/order/updates?orderState=ALL`, { headers: HDRS });
+    if (!r.ok) continue; // a failed read leaves the outcome unknown
+    const { orders = [] } = await r.json();
+    orderId = orders.find((o) => o.clOrdId === clOrdId)?.orderId ?? null;
+  }
+  if (orderId) {
+    console.log(`placement landed: orderId=${orderId}`); // adopt — do NOT retry
+  } else {
+    console.log("outcome unresolved — keep reconciling; do not resubmit");
+  }
+}
+~~~
+
+**Python (requests)**
+
+~~~python
+import time, uuid, requests
+
+API  = "https://api.ironbeamapi.com"
+HDRS = {"Authorization": f"Bearer {token}"}  # token from POST /v3/auth/login
+
+# 1. Generate + persist a unique clOrdId BEFORE sending.
+cl_ord_id = f"my-app-{uuid.uuid4()}"
+save_to_durable_store(cl_ord_id)             # this survives a crash
+
+# 2. Place.
+body = {
+    "orderType": "FAST_ORDER",
+    "clOrdId": cl_ord_id,
+    "legs": [{"role": "MAIN", "symbol": "XCME:ES.Z26", "side": "BUY",
+                "quantity": 1, "kind": "MARKET", "duration": "DAY"}],
+}
+try:
+    # Wait longer than the API's 30 s limit, so you receive its 504
+    # and the message saying what happened.
+    r = requests.post(f"{API}/order/place", headers=HDRS, json=body, timeout=35)
+    status = r.status_code
+except requests.exceptions.RequestException:
+    status = 504                             # dropped connection = outcome unknown
+
+if status == 201:
+    order_id = r.json()["orderId"]           # persist alongside cl_ord_id
+elif status >= 500:
+    # 3. Outcome unknown. Search by YOUR key — a few short polls, never a blind retry.
+    order_id = None
+    for _ in range(4):
+        time.sleep(0.25)
+        response = requests.get(f"{API}/order/updates", headers=HDRS,
+                                params={"orderState": "ALL"}, timeout=15)
+        if response.status_code != 200:
+            continue  # a failed read leaves the outcome unknown
+        updates = response.json()
+        order_id = next((o["orderId"] for o in updates.get("orders", [])
+                         if o.get("clOrdId") == cl_ord_id), None)
+        if order_id:
+            break
+    if order_id:
+        print("placement landed:", order_id)  # adopt — do NOT retry
+    else:
+        print("outcome unresolved — keep reconciling; do not resubmit")
+~~~
+
+---
+
+## 4. Local order state, in three layers
+
+The robust setup uses **all three** of the surfaces the API
+provides:
+
+1. **Streaming `orderUpdates`** is your primary feed. Each frame
+   carries an order's complete current state (each leg's status,
+   totals and every fill so far), not a change. After a gap, when you
+   reconnect or the server recovers its own feed, you receive only
+   each order's latest state, so an intermediate status such
+   as `PARTIALLY_FILLED` can be skipped. Apply each frame as the
+   order's new state rather than counting transitions. Subscribe
+   before placing anything.
+   Maintain an "in-flight" set of `orderId`s you care about.
+
+2. **`/order/updates`** is your reconciliation tool. Call it:
+   - on application start (warm cache),
+   - after a stream disconnect/reconnect (resync cache),
+   - whenever you suspect missed messages.
+
+3. **`/account/fills`** is your fill ledger for the current trading
+   day. Use it to:
+   - rebuild today's fills at start-up. It is not a history: fills
+     from earlier trading days are generally not listed (an exception
+     is an earlier fill of an order that is still working), so keep
+     your own history,
+   - cross-check that the fills implied by your order updates match
+     the account-level fill record,
+   - drive your trade reporting / P&L.
+
+Reconcile all three surfaces as services recover. There is no
+fixed bound on when a change becomes visible on each surface.
+
+> **Eventual means eventual.** A REST snapshot taken *immediately*
+> after a stream event may legitimately predate that event — the
+> snapshot pipeline is asynchronous from the stream pipeline. In
+> particular, `GET /account/positions` called right after a fill
+> notification can return a snapshot that does not yet include that
+> fill, converging shortly after. There is no fixed bound on this
+> window; under load it grows. Never treat one snapshot poll as proof
+> that a position does not exist — see section 8.
+
+---
+
+## 5. End-of-session reconciliation
+
+A typical reconciliation cycle at session close:
+
+1. Pull `GET /order/updates?orderState=ALL` — the account's orders,
+   working and finished. Use `ALL`, not `COMPLETE`: `COMPLETE` leaves
+   out any order with a leg still working (a partially filled order,
+   or a bracket whose entry filled while its stop-loss or take-profit
+   still works), and the fills of those orders would then match
+   nothing in step 3.
+2. Pull `GET /account/fills` — the account's fills for the current
+   trading day, plus any earlier fills of orders that are still
+   working.
+3. For each fill, take its composite `orderId` (formatted
+   `<accountId>-<orderRecordId>`), remove the fill's own `accountId`
+   and the `-` after it from the start, and match what remains (the
+   `<orderRecordId>`) against a leg's `legId` on the `/order/updates`
+   records from step 1. Account ids can contain `-`, so do not split
+   on the first `-`. **A fill's `orderId` is NOT the `orderId` from
+   `POST /order/place`.** If a fill has no `orderId`, or you cannot
+   match on `legId`, fall back to `(exchSym, side, fill time)`.
+4. Verify your local notion of fills matches. Each fill record's
+   `fillTotalQuantity` / `avgFillPrice` are the leg's running totals
+   as of that fill. Only the leg's latest fill (the one with the
+   largest `fillTotalQuantity`) should equal the matched leg's
+   `filledQuantity` / `avgFillPrice`, so cross-check that one.
+5. For any discrepancies, the server is authoritative. Update local.
+6. Persist the reconciled session. Reset your in-flight tracking.
+
+A pseudo-code skeleton:
+
+~~~python
+API  = "https://api.ironbeamapi.com"
+HDRS = {"Authorization": f"Bearer {token}"}  # token from POST /v3/auth/login (see Getting Started)
+
+orders = get(f"{API}/order/updates", headers=HDRS,
+             params={"orderState": "ALL"}).json()["orders"]
+fills  = get(f"{API}/account/fills", headers=HDRS).json()["fills"]
+
+local_orders_by_id = load_local_orders()
+orders_by_leg_id = {}                        # legId -> parent order record
+for o in orders:
+    if o["orderId"] not in local_orders_by_id:
+        warn("Server order not in local DB", o["orderId"])
+    else:
+        # status lives on each LEG, not on the order record itself.
+        # Select the MAIN leg by role — leg order is not guaranteed.
+        # A standalone POSITION_STOP_LOSS or POSITION_TAKE_PROFIT
+        # order has no MAIN leg, only its own one.
+        main = next((l for l in o["legs"] if l["role"] == "MAIN"), o["legs"][0])
+        if local_orders_by_id[o["orderId"]]["status"] != main["status"]:
+            warn("Status mismatch", o["orderId"])
+    for leg in o["legs"]:
+        orders_by_leg_id[leg["legId"]] = o
+
+# Fills are the authoritative ledger. A fill's orderId is
+# "<accountId>-<orderRecordId>" — NOT the orderId from
+# POST /order/place. The <orderRecordId> tail matches a leg's legId.
+for f in fills:
+    # The account id can itself contain "-", so remove the known
+    # "<accountId>-" prefix rather than splitting on the first "-".
+    rec_id = f["orderId"][len(f["accountId"]) + 1:] if f.get("orderId") else None
+    parent = orders_by_leg_id.get(rec_id)
+    if parent is None:
+        warn("Fill with no matching order leg", f["orderId"])
+    # Each fill event is identified by orderUpdateId. Store fills by
+    # that key and overwrite the stored copy on every pull: an exchange
+    # trade correction keeps the fill's orderUpdateId but changes its
+    # fillQuantity / fillPrice. A busted trade disappears from
+    # /account/fills. If a fill you stored earlier in the same trading
+    # day is missing from a full pull (one without `limit`), confirm it
+    # is still missing from a second full pull before treating it as
+    # busted. (fillTotalQuantity is the leg's running total, so it
+    # doubles as a gap check within one leg.)
+    upsert_fill(f["orderUpdateId"], f)
+~~~
+
+---
+
+## 6. Idempotency considerations
+
+### 6.1 Order placement
+
+The server does not dedupe placements. Two `POST /order/place` calls
+with identical bodies result in two distinct orders, two `orderId`s,
+and (usually) two fills — even if both carry the same `clOrdId` (the
+server treats it as an opaque label, not a dedupe key). The
+mitigation is the §3 recipe: before retrying, search for your
+`clOrdId`; an exact match means the first attempt landed.
+
+### 6.2 Order modify
+
+A modify whose values already equal the order's current settings is
+reported as success (HTTP 200, result `ERROR_NONE`, normally with
+`"changed": false`), and nothing is sent to the exchange. A modify
+that does change a value returns `"changed": true` and normally
+produces one `PENDING_REPLACE` → `REPLACED` cycle on a working
+order; if it is refused, the leg keeps its previous status and
+`statusMsg` may carry the reason. So resending a modify that already
+took effect is harmless.
+
+A `200` does not mean the exchange has the new values, though: the
+server compares a modify with the values last requested for the
+order, not with what is working at the exchange. If an earlier
+modify was refused, sending the identical modify again can be
+treated as no change and leave the old price and quantity working.
+`changed` reports stored settings only (no `changed` field means the
+effect was not determined), so read the order back. If you still
+want the change, modify it to a different value, or cancel and
+re-place it. Stand-alone `POSITION_STOP_LOSS` and
+`POSITION_TAKE_PROFIT` orders have further rules (for example, a
+price equal to the one the exchange last confirmed is taken as
+unchanged); see Modifications and the modify outcome codes table in
+the [Order Lifecycle](order-lifecycle.md) guide.
+
+### 6.3 Order cancel
+
+A cancel can return HTTP 404 with `ERROR_UNKNOWN_ID` when the trading
+service does not know the order (it never existed, or it finished
+more than a short time ago), and 403 when the order belongs to an
+account you cannot trade. Neither proves that the order was
+canceled. A cancel of an order that finished moments ago returns
+200 with `ERROR_NONE` and changes nothing, so a 200 is not proof
+either. Verify the account, order id and terminal state
+using order updates and fills before treating the cancel as complete.
+`ORDER_NOT_FOUND` is a separate leg-level status on order updates.
+
+---
+
+## 7. Streaming reconnection
+
+The `orderUpdates` stream can disconnect for many reasons. The
+reconnection pattern:
+
+1. Detect disconnect.
+2. Reconnect with exponential backoff and jitter (start ~1 s, cap at ~30 s), honoring any longer
+   `retry after N ms` delay in a 1013 close reason. Wait for `hello` before subscribing.
+3. Re-subscribe to `orderUpdates` (`sendPrior=true` for the full
+   blotter including terminal orders). Every re-subscribe gets its
+   own replay and marker, including one that joins a feed already
+   active on the server; `PRIORS_FAILED` means the replayed view is not
+   yet verified. Treat replayed records as current order state, not as
+   incremental fills.
+4. Reconcile with `GET /order/updates?orderState=ALL`, with
+   `accountId` set to the scope you subscribed with (`accountId=ALL`
+   for an `ALL` subscription: the stream defaults to `ALL`, but this
+   read defaults to your login's own account). Move an order
+   out of in-flight only when its terminal state is confirmed, or
+   when step 5 shows the server no longer tracks it. A read the
+   trading service does not answer in full gets a `503`, never a
+   shorter list; a `503` says nothing about any order, so retry it
+   after `Retry-After`.
+5. Handle `PRIORS_FAILED` on initial replay or mid-stream by keeping
+   existing orders unverified and reconciling as services recover.
+   Recovery sends ordinary order updates, but an order the server
+   stops tracking (for example, after an account reset) gets no
+   further update: the stream receives `PRIORS_FAILED` instead. The
+   marker rules in the [Streaming Overview](streaming-overview.md#sendprior-semantics)
+   say when a missing order counts as no longer tracked; a single
+   read does not prove it, and it does not prove the order was
+   canceled. Markers can repeat, so debounce reconciles; markers do not
+   name an account, so an `ALL` subscriber reconciles its whole scope.
+   A `PRIORS_COMPLETE` marker or quiet interval alone does not prove
+   every account in an `ALL` subscription is complete.
+
+For a specific account with an active stream subscription, the REST
+snapshot is served from the same state that feeds the stream, so the
+two may share the same stale view during recovery; `accountId=ALL` polls are
+always fetched fresh from upstream. See the `sendPrior` semantics
+section of the [Streaming Overview](streaming-overview.md) for the
+marker rules.
+
+### 7.1 Where a snapshot is served from
+
+`GET /order/updates` for a single account may be answered from the
+server's own cache of that account rather than by querying the order
+engine on the spot. This happens once the server holds a live
+subscription for the account — established either by a WebSocket
+stream, or by your own recent REST reads. Reading
+`GET /order/updates` or `GET /order/{orderId}` for an account keeps
+that subscription alive for 30 minutes past your last read.
+
+What this means for you:
+
+- **A cached answer can lag.** An outage or missed update can extend
+  that lag beyond normal delivery latency. Matching a stream record
+  and a REST snapshot is not an independent freshness check. When the
+  connection over which the server receives order changes is
+  interrupted, it stops answering from the cache: the read gets a
+  `503` while the connection is down, and afterwards goes to the
+  trading service until the server has re-read the account.
+- **Initial replay must finish before a cache is eligible to serve
+  reads.** A failed replay marks it unverified. This eligibility check
+  is not a guarantee that all later updates have arrived.
+- **An empty `orders[]` reports no matching records in the available
+  view.** It does not prove a pending placement will never execute,
+  or that an order missing during recovery was canceled.
+- **Nothing about entitlement changes.** You can only read accounts
+  you are permissioned for, cached or not.
+
+`accountId=ALL` is unaffected and always goes upstream.
+
+---
+
+## 8. Position reconciliation
+
+Positions are derived. The platform exposes the derived positions
+on `GET /account/positions`, but you can also reconstruct them
+yourself from today's fills plus the quantity you held at the start
+of the trading day:
+
+~~~
+position(symbol) = startOfDayQuantity(symbol)
+                   + sum( fillQuantity × signedSide  for today's fills on symbol )
+avg_price        = volume-weighted average over the open quantity
+~~~
+
+`/account/fills` is not a history: fills from earlier trading days
+are generally not listed, so a position carried in from an earlier
+trading day has no fills there. Take each symbol's start-of-day
+quantity from your own records of the previous session. Count only
+fills whose `fillDate` falls in the current trading day: the list
+can still include an earlier day's fill of an order that is still
+working, and that fill is already in the start-of-day quantity. If you do not track
+your start-of-day quantity, compare those instruments against
+`GET /account/positions` directly.
+
+For the avoidance of doubt: **trust the platform's positions for
+risk and execution decisions.** Use your computed positions only
+to verify nothing has drifted.
+
+> **Do not absence-delete after a fill.** `GET /account/positions` is
+> eventually consistent with the `orderUpdates` stream: a snapshot
+> requested immediately after a fill notification may predate the
+> fill and *omit* the position the fill just opened. Deleting a
+> locally-known position because one snapshot poll doesn't show it —
+> then re-entering on the next signal — is how runaway positions
+> happen. Reconcile by *presence with newer evidence*, not absence:
+>
+> - Use the **`positions` stream** for position updates. During
+>   uninterrupted delivery, a close arrives explicitly with quantity 0.
+>   If the connection cannot accept a frame, the server aborts it
+>   (the client observes close code 1006). Reconnect with backoff,
+>   re-subscribe, and reconcile positions before treating the local
+>   view as current. Keep periodic snapshot reconciliation to detect
+>   gaps outside the client connection.
+> - Or apply fill deltas from the `orderUpdates` stream to your
+>   local book; fill frames on position-based orders embed the
+>   resulting position.
+> - If you do poll the snapshot after a fill, retry until it
+>   reflects the expected quantity change rather than trusting the
+>   first response.
+>
+> Also note: spread (multi-leg) *package* fills never produce a
+> position entry themselves — only the individual legs do, so
+> reconciling /positions against a package-level fill will always
+> look like a miss. In the normal course every fill (including each
+> spread leg) carries its real execution price; a `0` or absent
+> `fillPrice` is not an expected steady-state value and does not
+> affect the position quantity or its timing.
+
+---
+
+## 9. Common reconciliation pitfalls
+
+* **Treating a 201 response as a fill.** A `201` from
+  `POST /order/place` means the order was accepted, not that it is
+  working at the exchange or filled. Wait for a `FILLED` status, or
+  for fills in the leg's `fills[]`.
+* **Missing partials.** Don't build your fill list from status
+  changes: you may never see a `PARTIALLY_FILLED` frame for a fill
+  (for example, when fills happened while the stream was recovering
+  or you were reconnecting). On every frame, read each leg's
+  `fills[]` and `filledQuantity`, which list every fill so far.
+* **Trusting the stream alone.** Streams disconnect. Always have a
+  poll fallback.
+* **Trusting polling alone.** Polling has latency. For live trading
+  you need the stream.
+* **Treating `CANCEL_REJECTED` as terminal.** It isn't — your order
+  is still working in its prior state.
+* **Treating `QUEUED_NEW` / `QUEUED_CANCEL` as errors.** They aren't
+  — they mean the venue is closed (or in a NO_CANCEL phase) and the
+  server is holding the request until the phase reopens. Don't retry.
+* **Ignoring a 404 (`ERROR_UNKNOWN_ID`) on cancel.** Don't ignore-
+  and-keep-going; check whether your local state thinks the order is
+  still alive. If yes, you have a divergence; reconcile.
+* **Retrying a timed-out place blindly.** See §3. Search for your
+  `clOrdId` first — an exact match means the original placement
+  landed and a retry would double the position. Orders placed
+  without a `clOrdId` only have the heuristic fallback; flag those
+  to a human if your client can't tolerate ambiguity.
+* **Computing P&L before reconciling fills.** P&L is a function of
+  fills; reconcile fills first.
+
+---
+
+## 10. Cross-references
+
+* [Getting Started](getting-started.md) — authentication and the
+  `Authorization: Bearer` header used by every call in this guide.
+* [Order Lifecycle](order-lifecycle.md) — what each status means,
+  including the modify outcome codes.
+* [Streaming Overview](streaming-overview.md) — how to subscribe to
+  the `orderUpdates` and `positions` feeds, `sendPrior` /
+  `PRIORS_COMPLETE` replay semantics, and reconnect rules.
+* [Error Handling](error-handling-reference.md) — what each HTTP
+  status means and which ones are safely retryable.
+* [Order Types and TIF](order-types-and-tif.md) — request bodies
+  for placement, and the fields you can modify. Cancel request
+  bodies are in [Order Lifecycle](order-lifecycle.md), section 7.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("guideMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" so deep links to another guide's heading survive the rewrite.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Guides frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids, so in-page "#anchor" links would not resolve. Assign
+      // GitHub-style slugs here (same rule as marked-gfm-heading-id: lowercase, drop punctuation,
+      // each whitespace -> one hyphen — non-collapsing, so "A — B" yields the GitHub double hyphen).
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Now that the ids exist, honour a #hash we may have been loaded with.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>

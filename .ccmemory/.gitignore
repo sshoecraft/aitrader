@@ -9,3 +9,7 @@ index.db-shm
 # macOS AppleDouble sidecars + Finder droppings (see paths.py for why).
 ._*
 .DS_Store
+
+# ccmemory: required ignore patterns
+compaction-plan.json*
+compaction-claims/

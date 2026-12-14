@@ -1,6 +1,6 @@
 ---
 name: compiled-ibkr-broker-order-session-bugs
-description: IBKR adapter bug family: inherited guards/parsers from /src/trader silently broke shorting, session gating, stop verification, outside-RTH orders.
+description: IBKR/broker adapter bug family: inherited guards/parsers silently broke shorting, session gating, stop verification, client ids, API drift (outsideRt…
 metadata:
   type: project
 tags: [compiled, ibkr, broker, orders, session-gate, stops, shorting]
@@ -8,178 +8,69 @@ tags: [compiled, ibkr, broker, orders, session-gate, stops, shorting]
 
 ## Topic
 
-`aitrader/brokers/ibkr.py` bug history, 0.15.0 → 1.53.0. Every entry here shares
-one shape: code inherited verbatim from the clean-room `/src/trader` port (or
-bolted on early and never revisited) silently broke a class of order or a
-session fact, and each was found by an owner or a live symptom, not by test
-coverage. Read together they are the case for the project's own doctrine
-(CLAUDE.md §8): infra ported "for reference" carries its old opinions with it.
+`aitrader/brokers/ibkr.py` (and neighbours) bug history, 0.15.0 -> 1.53.0. Shared shape: code inherited verbatim from the clean-room `/src/trader` port (or bolted on early, never revisited) silently broke a class of order or a session fact; each was found by an owner or a live symptom, not by test coverage. Case for CLAUDE.md §8: infra ported "for reference" carries its old opinions with it. The 1.53.0 missing-`outsideRth` incident and its futures-stop test procedure live in [[compiled-ibkr-outside-rth-futures-stop-fix]] (source `outside-rth-missing-on-stop-and-market-orders`).
 
 ## Chronological arc
 
-**0.15.0 — dashboard API lagged the MCP broker-selection model**
-(`[[api-multibroker-and-version-drift]]`). `aitrader/api.py`'s `broker()` had
-`IBKRBroker(client_id=80)` hardwired, ignoring `settings.broker` — broke on
-the first Alpaca node it ran against (`ibkr_port not found in secrets.toml`).
-Second bug in the same fix: `compute_status()` called
-`list_all_open_orders()`, an IBKR-only method (needed because each IBKR
-`clientId` sees only its own orders); added a `Broker` ABC default
-(`get_orders(status="open")`) correct for shared-account brokers. Third:
-`aitrader.__init__.__version__` was stuck at `0.10.1` while `pyproject.toml`
-had advanced to `0.14.0` — `/health`/`/status` report the `__init__` string,
-so the deployed dashboard mislabeled itself even though the wheel metadata
-was current. Lesson carried forward: when chasing "is the deployed code
-current," `grep __version__` the installed `__init__.py`, never trust
-`importlib.metadata`/pip alone. Fix: `broker()` now mirrors
-`broker_server.build_execution_broker` (ibkr|alpaca|myse +
-`BrokerRouter`); versions synced to 0.15.0.
+**0.15.0: dashboard API lagged MCP broker-selection** `api-multibroker-and-version-drift`
+- Symptom (gtrader/clyde, `broker = "alpaca"`, API port 7800): `/health {"connected":false}`, then once connected `/status` 500'd. Not config; `settings.toml` was correct.
+- (1) `api.py` `broker()` hardwired `IBKRBroker(client_id=80)`, ignoring `settings.broker`; threw `ibkr_port not found in secrets.toml` on Alpaca. Fix: selects ibkr|alpaca|myse (mirrors `mcp/broker_server.build_execution_broker`), wraps in `BrokerRouter` with optional `data_broker` (inlined `build_data_broker` to keep FastMCP out of the API process). IBKR still pins client_id 80 + tiny pools; data-broker failure degrades to execution-broker-for-data. See [[data-execution-broker-split]].
+- (2) `compute_status()` calls `b.list_all_open_orders()`, which existed ONLY on `IBKRBroker` (`reqAllOpenOrders`; each IBKR clientId sees only its own orders and the API is a different id than the agent). Added concrete default on `Broker` ABC (`aitrader/broker.py`) = `get_orders(status="open")`, right for shared-account brokers (Alpaca/MYSE); IBKR keeps its override. Check every `b.<method>()` exists on ALL backends. `get_classification` is also IBKR-only but guarded by try/except in `enrich_positions_with_classification` (null sector/industry on Alpaca, no crash).
+- (3) Version drift: `aitrader/__init__.__version__` stuck at `0.10.1` while `pyproject.toml` was `0.14.0` (earlier bumps touched only pyproject). `/health`,`/status` report the `__init__` string, so dashboard mislabeled itself though wheel METADATA said 0.14.0. When chasing "is deployed code current", `grep __version__ <site-packages>/aitrader/__init__.py`, never `importlib.metadata`/pip. `asset_types.py` carries its own drifted `__version__` (0.10.1), left as is. Synced `__init__`+pyproject to 0.15.0; `api.py` module to 0.4.0.
+- Deploy via [[api-service-deploy-path]] (make build && make install && `systemctl --user restart aitrader-api`). Verified live vs Alpaca paper PA000000000000.
 
-**Client-id coordination** (`[[broker-clientid-lease]]`). Every broker MCP
-read the same fixed `ibkr_client_id=40`, so a second (interactive) session
-next to the running agent collided on IBKR error 326 with no way to enumerate
-in-use ids from the gateway side. Fixed with local flock coordination
-(`clientid_lease.py`): agent detected by `cwd == run_dir` and pinned to 40
-(stable across relays — IBKR ties cancel/modify rights to the placing
-`clientId`); interactive sessions lease 110/140/170…; API hardcoded to 80.
-flock means a crashed holder releases automatically, no PID-reuse race. Only
-works if the agent runs ≥0.10.0 — a pre-lease agent holds gateway-40 without
-an flock and a new-code broker still collides against it.
+**Client-id coordination** `broker-clientid-lease`
+- Every `aitrader-broker-mcp` read the same fixed `ibkr_client_id=40` (user-scope MCP registration passes no args/env), so a second broker MCP (interactive session beside the running agent) collided on IBKR error 326 -> "pools failed to become ready". IBKR cannot enumerate connected client-ids (only 326 on collide), so coordinate locally.
+- Mechanism `aitrader/brokers/clientid_lease.py` v0.2.0, broker_server 0.10.1: `broker()` calls `acquire_client_id()` -> `(base, fd)`, `IBKRBroker(client_id=base)`; on connect success `hold(fd)` (flock for process life), on failure `release(fd)` (failed connect doesn't leak the base). Lock files `STATE_DIR/ibkr-clientids/<base>.lock`.
+- Roles: agent PINS 40 (`AGENT_CLIENT_ID`), detected by `cwd == settings().run_dir`; stable id REQUIRED since IBKR ties cancel/modify rights to the placing clientId (agent must keep 40 across relays to manage resting stops). Interactive lease 110/140/170... (`INTERACTIVE_BASES`, spaced 30: orders=base/status=base+10/data=base+20..27), never 40. API = 80 (hardcoded in api.py, no lease; 80-100 reserved, absent from pools).
+- Why flock: kernel releases on exit/crash/kill -9; no PID checks, no reclaim, no PID-reuse race; per-host local-disk (LOCAL-DISK invariant).
+- Gotchas: a pre-lease agent (<0.10.0) holds gateway-40 without flock, so a new-code broker leases 40 and still collides; after agent restart it cwd-pins 40. Stale `<base>.lock` files persist (only flock matters). 32-connection gateway ceiling: full broker (data:8)=10 conns; agent(10)+API(3)+1 interactive(10)=23, room for ~1 interactive broker. Rejected first attempt: auto-bump by colliding and catching 326 (slow/log-spammy; ibkr.py reverted). See [[agent-state-stores-and-clean-relaunch]]. Edge: interactive Claude launched FROM run dir is mis-detected as agent, tries 40 (falls to lease if busy).
 
-**1.24.0/1.25.0, 2026-07-03 — holiday-blind session gate**
-(`[[holiday-aware-session-gate]]`). NYSE closed for Independence Day
-(observed Fri 7/3); both live nodes reported stock open and surveyed a dead
-market on stale quotes. Root cause: `get_market_session` was pure
-weekday+9:30-16:00 time math with zero holiday awareness — the original
-`/src/trader` IBKR driver consulted Alpaca's `/clock` here, and the
-clean-room port dropped that cross-broker call "in favor of pure time math,"
-taking the holiday correctness with it, and the ABC docstring then codified
-the blindness. Fix gated stock-session math on each broker's own calendar
-(Alpaca `/v2/calendar`, IBKR SPY `liquidHours`), cached per ET date, with
-unreachable-calendar falling back to the old weekday math (never cached).
-1.25.0 did the same for IBKR forex/futures availability off live
-`tradingHours` windows of representative contracts (EUR/USD, front-month
-ES). Structural rule surfaced here: a `@route_to` method must never call
-another `@route_to` method (pool re-entry / nested `asyncio.run` deadlocks);
-shared logic has to live in undecorated helpers the routed wrappers await.
+**1.24.0/1.25.0, 2026-07-03: holiday-blind session gate** `holiday-aware-session-gate`
+- Fri 2026-07-03 (Independence Day observed, July 4 a Saturday) BOTH nodes (itrader/IBKR, atrader/Alpaca) reported stock open and surveyed a dead market on stale July-2 quotes; after the stock fix, futures/forex still overreported around CME's holiday halt.
+- Root cause (3 layers): (1) `get_market_session` on both drivers was weekday + 9:30-16:00 ET math; `get_available_types` derives `stock` from it; constitution step 2 says "Don't assume market hours — use the tool". The old /src/trader IBKR driver consulted Alpaca's clock; the clean-room port removed that cross-broker call "in favor of pure time math" (docs/broker-ibkr.md), taking holiday correctness with it; the ABC then CODIFIED it ("Pure time-math check — no API calls"). Lesson: when stripping a layering smell, check what correctness it carried. (2) Holiday-aware plumbing existed unused: Alpaca `/v2/calendar`, IBKR SPY liquidHours (`get_session_close`), Alpaca `/v2/clock` (never called; only MYSE asks its own `/clock`). (3) `market_calendar.query_library` conflated "holiday" (empty schedule) with "library failed" (both None) -> tier 3 fabricated a weekday-16:00 close on holidays, so `market_status` emitted contradictory `session_close_utc` and `wait_until_session_close` would sleep to 16:00 on a closed day.
+- 1.24.0 stock (both drivers): gate on today's close from the broker's own calendar (alpaca.py 0.5.0 `/v2/calendar`; ibkr.py 1.3.0 SPY liquidHours), cached per ET date in `session_close_by_date` (None = confirmed no-session; failures never cached). Holiday = `closed` outright (no extended windows); half-days end regular at true early close. Unreachable -> legacy weekday math. market_calendar 0.2.0: `NOT_TRADING_DAY` sentinel; confirmed holiday caches `(None, "library")`; tier 3 only when tiers UNAVAILABLE. ABC broker.py 2.4.0 docstrings REQUIRE the gate.
+- 1.25.0 IBKR forex/futures (ibkr.py 1.4.0): flags from LIVE `tradingHours` of representative contracts (forex EUR/USD IDEALPRO; futures front-month ES). `parse_trading_hours` (module-level, pure) handles modern `YYYYMMDD:HHMM-YYYYMMDD:HHMM`, legacy `date:HHMM-HHMM,...`, `:CLOSED`, in the details' own `timeZoneId` (US/Central for CME). `class_open_now`; cache `class_windows_by_date` per (class, ET date); failure -> weekday fallback, never cached. Alpaca/MYSE have no forex/futures.
+- Plumbing rules: a `@route_to` method must NEVER call another `@route_to` method (pool re-entry/TLS returns raw coroutine; non-pool mode nests `asyncio.run` -> RuntimeError); shared logic in UNDECORATED helpers (`market_session_now`, `session_close_from_gateway`, `class_windows_from_gateway`, `class_open_now`). Legacy `pool_mode=False` + sync `IB.connect()` cannot make post-connect gateway calls via the route wrapper's `asyncio.run` (connection bound to connect-time loop; validate_portfolio hangs); for live single-connection tests use ONE `asyncio.run(main())` with `await ib.connectAsync(...)`, `b.direct_ib = ib`, await undecorated helpers. Test clients from other users: pick client id far from itrader's (pools ~40-70, API 80, interactive 110+); 993 worked.
+- Router: time facts (`get_market_session`/`get_available_types`/`get_session_close`) not in `DATA_METHODS` -> always the EXECUTION broker (itrader via IBKR, atrader via Alpaca even with data_broker set).
+- Verified: 1.24.0 13/13 real-data checks, deployed both nodes same day, /status showed stock:False on holiday. 1.25.0 live on paper gateway (port 4002, client 993, read-only): futures window `Thu 18:00 -> Fri 13:00 ET`, forex `Thu 17:15 -> Fri 17:00 ET`, `market_session_now` closed from real SPY liquidHours, gate == window math, no fallback. Related [[shared-alpaca-account-external-flatten-risk]].
 
-**1.32.3, 2026-07-06 — stop verification was status-blind**
-(`[[stop-verify-must-check-order-status]]`). MSFT sat naked ~4 days while
-every cycle reported it protected: a stop's cancel had jammed in
-`pending_cancel` (Alpaca bug, can't cancel via API), which also reserved all
-shares so a replacement stop was rejected for insufficient qty — but the real
-bug was cognitive: the constitution's MATCH/VERIFY steps checked only
-`(symbol, side, qty)` and "has an order id," never the order's STATUS. Fix:
-a forced table, one row per position, cells read off `get_orders`, with a
-WORKING? column — protection counts only for
-`{new, accepted, held, resting, partially_filled}`;
-`pending_cancel/pending_replace/canceled/replaced/rejected/expired/filled` =
-NOT protection, place fresh. General doctrine this reconfirmed: prose/summary
-checks get a hollow pass from the model; only a forced table with tool-read
-cells binds it.
+**1.32.3, 2026-07-06: stop verification was status-blind** `stop-verify-must-check-order-status`
+- MSFT sat NAKED ~4 days while the agent reported it protected every cycle: `STOPS: MSFT: 386.00 (ID: f41f7112... pending cancel)`. It bled entry 389.89 -> 384 (-$400) through 386, which never fired.
+- Mechanical (Alpaca): 07-02 386 stop cancelled, cancel JAMMED in `pending_cancel` (the 42210000 bug, can't cancel via API); it reserved all 76 shares -> `qty_available=0` -> replacement rejected for insufficient qty. Cognitive (real bug): step 9(b) MATCH tested only `(symbol, side, qty)`, 9(d) VERIFY only "shows an order id"; the dying order matched, so the agent never placed a replacement (no `insufficient` rejection in journal; never tried). Prose collapsed to a one-line "STOPS:" summary. Order later resolved to `canceled`.
+- Fix: 9(b) MATCH a FORCED TABLE ([[constitution-trail-forced-table-9e]] pattern), one row per position, cells read off `get_orders`, STATUS column + WORKING? YES/NO. Protection counts only if status in {new, accepted, held, resting, partially_filled}; pending_cancel/pending_replace/canceled/replaced/rejected/expired/filled = NOT protection, place fresh (names the MSFT case). 9(c): if replacement rejected because a stale pending_cancel reserves shares (`qty_available` < position) write `NAKED — BLOCKED by stuck order <id>`, retry every cycle, never report protected. 9(d) VERIFY requires seeing a WORKING stop's id. Manually placed `sl_msft_20260706_1` @ 380.50 (under 07-06 low 381.33), order `a054da8d`, status `new`.
+- Lesson: "has an order id" != "is protected"; prose/summary checks get a hollow pass, only a forced table with tool-read cells binds. See [[constitution-enforce-via-step-not-column]], [[constitution-steps-not-prose]], [[alpaca-crypto-no-stop-market]].
 
-**1.45.0 — snapshot zeros + an MCP bypass, found by reading itrader's own
-transcript** (`[[futures-zeros-and-mcp-bypass]]`). Two unrelated things in
-one session. (a) `get_snapshot`/`get_snapshots` had `"s": 0.0, "t": ""`
-literally hardcoded for futures instead of reading `ticker.lastSize`/
-`lastTimestamp` — fixed; separately, `dailyBar` h/l/v were genuinely zero
-because the linked paper account lacks a CME futures market-data
-subscription (an IBKR account-config gap, not a code bug — not fixable
-here). (b) The agent, needing bulk bars, decided the broker MCP would dump
-too much JSON into context and instead curled the dashboard API's own
-`/bars` endpoint directly — an unsanctioned side channel on a
-dynamically-allocated port meant for the UI. Fix: added `get_bars_csv` (same
-pattern as the existing snapshot CSV tools) to remove the actual motivation,
-plus a constitution rule — broker/market data ONLY through declared broker
-MCP tools, sandbox may process a file a tool produced but never fetch data
-itself.
+**1.45.0 (ibkr.py 1.4.3, broker_server 0.8.2 -> 0.9.0): snapshot zeros + MCP bypass** `futures-zeros-and-mcp-bypass`
+- Found when owner asked "why does the futures snapshot show 0.0 / why is it looking for the API" after reading itrader's session transcript (jsonl at `~itrader/.claude/projects/-home-itrader--local-share-aitrader-run/*.jsonl`, readable via `sudo -u itrader`; trick: grep the quoted phrase, walk surrounding tool_use/tool_result).
+- Finding 1: `get_snapshots(asset_type=futures)` returned `latestTrade {p: <Friday close>, s: 0.0, t: ""}`, `dailyBar {h:0.0,l:0.0,v:0.0,t:""}` for MCL/MES/MGC/MNQ. Router correctly keeps futures on IBKR (`data_broker_types` defaults `["stock","crypto"]`). Cause A (code, fixed 1.4.3): `IBKRBroker.get_snapshot/get_snapshots` hardcoded `"s": 0.0, "t": ""`, never read `ticker.lastSize`/`lastTimestamp`/`time`; now ISO timestamps. Cause B (NOT code): dailyBar h/l/v genuinely 0 because `ticker.high/low/volume` returned "no data" sentinel (-1/NaN/None coerced to 0.0 by `px()`); code already falls back to `reqMarketDataType(3)`, so the IBKR account/gateway lacks even delayed CME futures market-data subscription (paper inherits linked live account's subscriptions, free opt-in); `last` survived via `ticker.close`. Owner must check IBKR Account Management; not fixable in code.
+- Finding 2: agent needed ~400 stock symbols x 90 days of bars for a crude-beta screen, reasoned MCP would dump enormous JSON, read `~/.local/state/aitrader/api_port` (dashboard FastAPI, own IBKR connection client_id 80, meant for UI "so it works alongside the autonomous agent"), curl'd `/openapi.json`, found `/bars`, pulled bars via Bash curl/requests, bypassing the declared broker MCP `get_bars`. Worked (same account) but an unsanctioned side channel on a dynamically allocated port. Motivation legitimate: `get_bars` lacked bulk/CSV mode unlike `get_all_snapshots`/`get_type_snapshots` ({path,count}).
+- Fix (owner chose fix + bulk tool + rule): new `get_bars_csv` (same args/routing as `get_bars`, long-format symbol,t,o,h,l,c,v to `state_dir/bars.csv`, returns `{path,count,symbols,columns,as_of}`); constitution 30,689 -> 31,427 B, bullet in "What you have": "BROKER/MARKET DATA — ONE PATH": data ONLY through declared broker MCP tools; sandbox may process a tool-produced file, never fetch; bulk via CSV tools; a tool that can't supply it makes the step NOT DONE, never a substituted path. NOT-DONE framing per `ask_gpt` review (prose-only rules get skipped; see [[constitution-minimal-experiment]] GATE-table history). Backup `prompts/constitution.md.backup-20260712-presandbox` per [[constitution-edit-protocol]].
+- Open: `ask_gpt` noted prompt text is weaker than capability control; consider blocking the sandbox from localhost/network services other than the tool transport (network namespace/firewall on Bash tool); not implemented, owner's decision. Related `market-schedule-broker-scoping` (same session: get_market_schedule showed forex/futures on Alpaca).
 
-**1.46.0, same session — the long-only guard**
-(`[[ibkr-long-only-guard-removed]]`). itrader's own transcript stated
-directly that every short-side candidate had been unactionable the whole
-time. Root cause: `verify_position_for_sell()`, ported verbatim from
-`/src/trader` and present since aitrader's first commit, silently raised on
-any sell with `held_qty <= 0` — called from all four order-placement
-methods. Not an IBKR account restriction; Alpaca's adapter has zero
-equivalent check. An undocumented `side="sell_short"` half-workaround
-existed but was wired into only one of four methods and never exposed in
-any tool docstring, so the agent had no way to discover it. This is the
-same class of failure CLAUDE.md §8 already names — inherited policy baked
-into infra contradicts "the agent owns ALL sizing/direction." Fix: deleted
-the guard and all four call sites; a short that genuinely can't fill (e.g.
-crypto, no margin mechanism at the venue) now surfaces as the broker's own
-rejection at order time, same as Alpaca always did.
+**1.46.0 (ibkr.py 1.4.3 -> 1.5.0): the long-only guard** `ibkr-long-only-guard-removed`
+- itrader's log: "shorting is blocked GLOBALLY on this adapter... This account is long-only... Every 'short side' candidate in my survey language has been unactionable this whole time." Owner asked IBKR vs our code: our code.
+- `ibkr.py::verify_position_for_sell()` called from `place_market_order/place_limit_order/place_stop_limit_order/place_stop_order` when `side == "sell"`: `if held_qty <= 0: raise ValueError(f"Cannot sell {qty} {symbol}: no open long position (held={held_qty}). Would create accidental short.")`. `alpaca.py` has ZERO equivalent (`docs/broker-data-feed.md` documented "No long-only enforcement" for Alpaca as known asymmetry; nobody connected it). Ported verbatim from /src/trader, present since first commit `391e472`.
+- Architecture: same class as OFFENSE/DEFENSE/PATIENCE posture machinery ([[constitution-minimal-experiment]]) and §8's `check_risk_limits`/`compute_order_prices`; contradicts §3 "agent owns ALL sizing". Constitution always assumed shorting ("longs AND the short side", "hedge, or short", `direction=down` on `rank_instruments`).
+- Undocumented half-workaround: `side="sell_short"` only referenced by `place_limit_order` (to BLOCK for crypto: "Short selling crypto is not supported on IBKR"); the other three never checked for it (passing it would skip the guard and go as a real SELL); constitution and tool docstrings only documented `buy`/`sell`. `place_bracket_order` never had the guard (5th inconsistency).
+- Fix: deleted guard, 4 call sites, crypto `sell_short` special case. Crypto short (Paxos/ZeroHash, no margin) is a REAL venue constraint, now surfaces as IBKR's rejection like Alpaca. `held_qty()`, `recover_portfolio()`, `get_forex_cash_positions()` unaffected. Docs updated: `docs/broker-ibkr.md`, `docs/broker-data-feed.md` (no longer an asymmetry). No constitution change needed.
 
-**1.47.0, same night — the shorting card, and why draft 1 was rejected**
-(`[[card-shorting-added]]`). Following the long-only-guard fix, the owner
-wanted the underlying fact (shorting works; here is the risk shape) recorded
-neutrally, separate from the incident narrative. First draft read as
-encouragement despite intending neutrality — "not riskier-by-policy," "mirror
-of a long," "stop discipline matters MORE" were all persuasive or
-prescriptive rather than factual, and one claim was flatly wrong (a stock
-short has uncapped loss vs. a long's ~100%-capped loss; a resting stop does
-not cap loss through a gap/halt/squeeze). `ask_gpt` review forced a rewrite
-to mechanics-and-exposures only, with the closing line made structural: the
-card records execution mechanics and short-specific exposures only, and does
-not alter selection/sizing/direction, which are defined elsewhere. This
-episode is why `constitution-edit-protocol` was broadened same night to cover
-every curated card under `prompts/ccmemory-seed/*.md`, not just
-`constitution.md` — a card is read with constitution-level authority, so
-sloppy framing in a small file biases behavior as much as a constitution
-edit would.
+**1.47.0: shorting card, and why draft 1 was rejected** `card-shorting-added`
+- Context: shorting was silently blocked for weeks; its rediscovery came via a leading owner question that visibly biased the running agent (see `futures-zeros-and-mcp-bypass`); journal entries, session transcripts and two memory notes were scrubbed (NOT to disable shorting, only to remove the biasing narrative). Owner wanted the FACT captured cleanly, same category as `card-crypto/forex/futures/options/leveraged-etp`.
+- Draft 1 problems (`ask_gpt` review): "not special, exotic, or riskier-by-policy" (persuasive); "mirror of a long, sized and stopped the same way" (inaccurate: borrow, dividends owed, gap-through-stop, no price ceiling; strayed into sizing/stop POLICY); "This isn't a reason to avoid shorting... stop discipline matters MORE" (prescription); event-gap/squeeze "shape test" paragraph (selection advice; removed); "same risk/reward arithmetic as a long" (false for stocks: ~100% cap on long vs uncapped short loss); crypto "CANNOT be shorted" narrowed to "via this account's configured Paxos/ZeroHash spot route". Added: borrow availability/rate can change, recall/margin change can force a cover, short seller owes dividends, a resting stop does not cap loss (gaps/halts/squeezes fill through), paper doesn't model these frictions.
+- Closing line (near-verbatim from review): "This card records execution mechanics and short-specific exposures only. It does not alter candidate selection, directional preference, sizing, or qualification standards, which are defined elsewhere."
+- Lives in `prompts/ccmemory-seed/card-shorting.md` (reaches instances via `make const`); also landed directly in itrader's LIVE `.ccmemory` (MEMORY.md updated, `index.db` cleared). atrader gets it at its next `make const` (owner deploy step per `deploys-are-owner-run`).
+- Triggered the standing rule: [[constitution-edit-protocol]] broadened to every curated card under `prompts/ccmemory-seed/*.md` (backup + `ask_gpt`/`ask_fable` review) because a card is read with constitution-level authority.
 
-**1.49.6, 2026-07-13 — legacy-format session-close parser**
-(`[[ibkr-session-close-modern-format-parse-bug]]`). itrader reported stock
-open 54 minutes past the real 16:00 ET close. `session_close_from_gateway`
-had its own bespoke slice-based parser assuming IBKR's legacy
-`YYYYMMDD:HHMM-HHMM` liquidHours format; IBKR's actual current format is
-`YYYYMMDD:HHMM-YYYYMMDD:HHMM` (a second date stamp on the close side), which
-made the slice parser read `20:26` out of a string meaning `16:00` — a
-4h26m overshoot matching the live symptom exactly. The sibling function for
-forex/futures (`class_windows_from_gateway`) already used a shared
-regex-based `parse_trading_hours` helper that handled the modern format
-correctly; `session_close_from_gateway` was older and was never migrated
-onto it when modern-format handling was added elsewhere. Fix: point both
-call sites at the same helper. Notable near-miss: the agent's own journal
-narrative that cycle correctly said "Post-close" despite the tool saying
-`stock: true` — a capable model silently routing around a broken fact is
-not a substitute for the fact being right, and a weaker model has no track
-record of catching that kind of implicit contradiction.
+**1.49.6 (ibkr.py 1.5.1), 2026-07-13: session-close modern-format parser** `ibkr-session-close-modern-format-parse-bug`
+- Owner: "its 4:25pm CT and it still shows equities open." Itrader's real `get_available_types` result: at 20:54:03 UTC (16:54 ET, 54 min past close) `{"stock": true}`. `extended_hours` never enabled for the instance (never passed at `IBKRBroker(...)` in `broker_server.py`, default False), so stock should flip false once session leaves `regular`.
+- Cause: `session_close_from_gateway` had its own slice parser assuming LEGACY `YYYYMMDD:HHMM-HHMM`; current IBKR is `YYYYMMDD:HHMM-YYYYMMDD:HHMM` (as handled by sibling `class_windows_from_gateway` via shared regex `parse_trading_hours`, per docs/broker-ibkr.md). Under modern shape `close_part = last_window.split("-")[1]` = `"20260713:1600"`, `int(close_part[:2]), int(close_part[2:4])` -> hh=20, mm=26 (from "2026") instead of 16:00. Reproduced: old = `2026-07-14T00:26:00Z` (20:26 ET) vs correct `2026-07-13T20:00:00Z`: 4h26m overshoot matching symptom. Two paths for one format, only one got the fix.
+- itrader's journal that cycle said "Post-close" despite `stock: true` (model discounted the wrong signal; IBKR would also reject/queue a regular-hours order outside RTH). A smart model routing around a broken fact is not a fix; weaker model (atrader/gemma) has no record of catching it (see `agent-must-be-guided-not-unguided`). Constitution step 2 exists so the model needn't re-derive session boundaries.
+- Fix: `session_close_from_gateway` now calls shared `parse_trading_hours(det.liquidHours, det.timeZoneId or "US/Eastern")`, finds the window whose local start-date matches `target_date`, returns `end_utc`; `None` (unmatched/CLOSED) preserved.
+- Verified via throwaway script in /tmp with synthetic modern-format string (old ~4.5h wrong, new correct; legacy still parses; CLOSED and unmatched -> None). Could NOT exercise live `reqContractDetailsAsync`: `ib_async` not installed in source checkout (optional extra, `--broker ibkr`, [[aitrader-ibkr-extra-ib-async]]). Deploy owner-run, not deployed at writing. Post-deploy: watch `get_available_types` cross 16:00 ET and flip `stock` false; check `get_market_session()` returns `extended` then; glance that `class_windows_from_gateway` (untouched) behaves identically.
 
-**1.53.0 — missing `outsideRth` on stop/market orders, and an unaudited
-venue "fact"** (`[[outside-rth-missing-on-stop-and-market-orders]]`). The
-constitution asserted as settled venue fact that "futures stops rest
-`presubmitted` and DO NOT FIRE," sourced to a 1.36.2 changelog bullet
-(2026-07-09) whose *Why* justified only the stock-side fix riding alongside
-it — the futures half had no diagnosis, no order id, no observation, and
-was carried forward as fact for two weeks. General lesson: a claim that
-rides along in a *Changed* bullet whose *Why* covers a different bug is
-unaudited; check whether the *Why* actually covers what's being asserted.
-The plausible mechanism: `place_stop_order`/`place_market_order` had no
-`outside_rth` parameter at all (unlike `place_limit_order`/
-`place_stop_limit_order`, which had it but defaulted False) — every stop or
-market order ever sent used IBKR's default `outsideRth=False`, and IBKR
-evaluates a resting stop's trigger only during the contract's RTH. On a
-~23h futures contract with ~6.75h RTH the stop is inert most of its life;
-on stocks the same code path is invisible because stocks barely trade
-outside RTH. The self-managed-exit mitigation ("market out yourself") shared
-the same defect via `place_market_order`. Fix: `resolve_outside_rth()` —
-`None` (AUTO) → True for futures/forex, False otherwise, explicit value
-wins — applied to all four order methods. Filed UNVERIFIED pending a live
-A/B test (paired stop with the flag set vs. unset, on the same tape, plus a
-market-order flatten) because a plausible fix for an unaudited claim is
-still not a confirmed one — the constitution's self-managed-exit rule for
-futures stays in force until that test runs and is recorded.
+**1.53.0**: missing `outsideRth` on stop/market orders (futures stops "don't fire") — see [[compiled-ibkr-outside-rth-futures-stop-fix]].
 
-## Recurring failure mode across all of the above
+## Recurring failure mode
 
-Every incident here is inherited-or-unexamined code, not a fresh design
-mistake: a guard (`verify_position_for_sell`), a parser
-(`session_close_from_gateway`), a missing kwarg (`outside_rth`), a hardcoded
-stub (snapshot `s`/`t`), or an unaudited changelog claim, sat untouched until
-a live symptom or a direct owner read of a transcript surfaced it. None of
-these were caught by test coverage before they were caught by production
-behavior. The standing countermeasure that came out of this arc is
-`constitution-edit-protocol` (backup + higher-order-model review before
-landing any prompt-level claim), because the same session that fixed
-1.46.0/1.47.0 showed that a wrong "fact," once written down with
-constitution-level authority, is read and acted on exactly like a true one.
+Every incident is inherited-or-unexamined code, not fresh design: a guard (`verify_position_for_sell`), a parser (`session_close_from_gateway`), a missing kwarg (`outside_rth`), a hardcoded stub (snapshot `s`/`t`), a drifted version string, or an unaudited changelog claim sat untouched until a live symptom or an owner read of a transcript surfaced it; none caught by tests first. Standing countermeasure: [[constitution-edit-protocol]] (backup + higher-order-model review before landing any prompt-level claim), since a wrong "fact" written with constitution-level authority is acted on like a true one.

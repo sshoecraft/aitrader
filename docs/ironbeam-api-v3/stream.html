@@ -1,0 +1,1510 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Streaming API - Ironbeam API v3</title>
+  <style>
+    /* An anchor jump (sidebar, inbound #anchor) put the target heading under the sticky top bar.
+       Leave room for it, as the docs page itself does. */
+    html { scroll-padding-top: 60px; }
+    body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; background: #ffffff; }
+    /* When embedded in an iframe inside the main docs page, the parent already shows the top toolbar — hide ours. */
+    body.embedded .topbar { display: none; }
+    .topbar { display:flex; align-items:center; gap:14px; padding:12px 22px; background:#0f172a; color:#e5e7eb; position:sticky; top:0; z-index:5; box-shadow:0 1px 0 rgba(0,0,0,0.06); }
+    .topbar a, .topbar a:visited { color:#67e8f9; text-decoration:none; font-weight:500; }
+    .topbar a:hover { text-decoration:underline; }
+    .brand { font-weight:600; font-size:16px; flex:1; }
+    /* Left section sidebar + content — the same navigation role Scalar's sidebar plays on the REST tab. */
+    .layout { display:flex; align-items:flex-start; }
+    #sideNav { position:sticky; top:49px; flex:0 0 250px; width:250px; max-height:calc(100vh - 49px); overflow-y:auto; box-sizing:border-box; padding:18px 10px 40px 18px; background:#f8fafc; border-right:1px solid #e2e8f0; }
+    body.embedded #sideNav { top:0; max-height:100vh; }
+    .navTitle { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; margin:0 0 10px 6px; }
+    #sideNav a { display:block; padding:5px 8px; border-radius:6px; color:#334155; text-decoration:none; font-size:13.5px; line-height:1.35; }
+    #sideNav a:hover { background:#eef2f7; color:#0f172a; }
+    #sideNav a.h3 { padding-left:22px; font-size:12.5px; color:#64748b; }
+    #sideNav a.active { background:#e0f2fe; color:#0369a1; font-weight:600; }
+    @media (max-width: 900px) { #sideNav { display:none; } }
+    .container { max-width: 920px; margin: 28px auto 80px; padding: 0 26px; flex:1 1 auto; min-width:0; }
+    .container h1 { border-bottom:1px solid #e5e7eb; padding-bottom:8px; margin-top: 0; }
+    .container h2 { border-bottom:1px solid #f1f5f9; padding-bottom:6px; margin-top: 36px; }
+    .container h3 { margin-top: 28px; }
+    .container code { background:#f1f5f9; padding:2px 5px; border-radius:4px; font-size:0.92em; }
+    .container pre { background:#0f172a; color:#e5e7eb; padding:14px 16px; border-radius:8px; overflow:auto; font-size:13.5px; line-height:1.45; }
+    .container pre code { background:transparent; color:inherit; padding:0; font-size:inherit; }
+    .container table { border-collapse: collapse; width:100%; margin: 14px 0 22px; }
+    .container th, .container td { border:1px solid #e5e7eb; padding:7px 10px; text-align:left; vertical-align: top; }
+    .container th { background:#f8fafc; font-weight:600; }
+    .container blockquote { border-left:4px solid #cbd5e1; margin:16px 0; padding:6px 16px; color:#475569; background:#f8fafc; }
+    .container hr { border:none; border-top:1px solid #e5e7eb; margin: 28px 0; }
+    .container a { color:#0ea5e9; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Ironbeam API v3 - Streaming API</div>
+    <a href="/v3/docs?view=rest">&larr; Back to API docs</a>
+    <a href="/v3/stream/spec" target="_blank">Stream spec (JSON)</a>
+  </div>
+  <div class="layout">
+    <nav id="sideNav" aria-label="Sections">
+      <div class="navTitle">On this page</div>
+      <div id="navItems"></div>
+    </nav>
+    <div class="container" id="docsBody">Loading...</div>
+  </div>
+  <script id="streamingDocsMarkdown" type="text/markdown"># Streaming API
+
+The Ironbeam streaming API is a single bidirectional WebSocket connection over which you can subscribe to real-time data: order book depth, quotes, trades (time & sales), account balances, account positions, order state updates, OHLCV indicator bars, live values of any catalog technical indicator (SMA, RSI, MACD, ...), and live option analytics (greeks, implied vol, and the fitted volatility surface). One connection can multiplex any combination of these feeds. Market-data feeds (depth, quotes, trades) are batched: updates that reach the server together are sent together, as soon as each batch arrives, not on a fixed timer; account-scoped feeds (balances, positions, order updates) and indicator bars are emitted immediately, per upstream event.
+
+This page documents:
+
+1. How to connect and authenticate.
+2. The control-frame protocol (subscribe / unsubscribe / ping / list / errors / acknowledgements).
+3. The shape of every data frame you will receive on each channel, with a worked example.
+
+If you only read one section, read **Connecting** — the auth and reconnect rules apply to every channel.
+
+---
+
+## Connecting
+
+### Endpoint
+
+~~~
+wss://api.ironbeamapi.com/stream
+~~~
+
+There is no separate port and no separate path per channel — every feed is multiplexed over `/stream`. If your onboarding materials name a dedicated host, use that host instead.
+
+The machine-readable stream spec is at [`GET /v3/stream/spec`](/v3/stream/spec) (public; no token needed). It lists every feed with its parameters and example frames, plus `wsPath`, the WebSocket path for the deployment you are talking to (`/stream`). Note the `/v3` prefix: the spec is at `/v3/stream/spec`, but the WebSocket itself is at `/stream`. `wsPath` is a path from the host root, not from the REST base URL: connect to `wss://api.ironbeamapi.com/stream`, never `wss://api.ironbeamapi.com/v3/stream` (that address serves documentation only), even if your REST calls use a `/v3` prefix. Build the URL as `wss://<host>` followed by `wsPath`.
+
+### Authentication
+
+Every connection requires a JWT bearer token issued by the REST login endpoint (`POST /v3/auth/login`). The token carries your `sub` (userId), an `accessLevel` (which the server maps to a role: `CLIENT`, `BROKER`, `ADMIN`, `SUPER`; a token without the claim defaults to `CLIENT`, and unprivileged tokens can map to `NONE`/`INVALID`), and an `exp` (expiry). The role appears verbatim in the hello frame's `role` field.
+
+If you don't have a token yet, log in first and capture the `token` field from the response:
+
+~~~bash
+TOKEN=$(curl -s -X POST https://api.ironbeamapi.com/v3/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"apikey":"YOUR_API_KEY"}' | jq -r .token)
+~~~
+
+See [Getting Started](getting-started.md) for the full login walkthrough (credential forms, token refresh, logout).
+
+You have two ways to present the token:
+
+**1. `Authorization: Bearer <jwt>` header.** This is the preferred method for any non-browser client (Node.js, Python, Go, Java, etc.) — the token never appears in URLs, server logs, or proxy access logs.
+
+**2. `?token=<jwt>` query parameter.** Browser WebSocket APIs deliberately do not let you set custom request headers on the upgrade request, so this is the *only* option for in-browser JavaScript. URL-encode the token if it contains characters that need escaping (standard JWTs are URL-safe base64 + dots, so usually no encoding is needed).
+
+**At connection time**, if the token is missing, malformed, expired, revoked, or the user is disabled, the server closes the socket immediately with a `VIOLATED_POLICY` (1008) close code. You will never get a "soft" auth-failed message — a failed *connection attempt* terminates the connection. (This is about opening a socket. An already-open socket is not closed just because its token later expires — see **Token expiry while connected** below.)
+
+**Token expiry while connected.** A token is valid for 7 days on Ironbeam's deployments. If it expires while your WebSocket is already open, **expiry alone does not close the connection or interrupt existing subscriptions.** Continue to handle connection failures and reconcile after recovery as described below.
+
+What changes is that you cannot *widen* your access with a credential that has run out:
+
+- Feeds you already subscribed to — **keep streaming**, indefinitely.
+- `unsubscribe` and cleanup — **still honoured**.
+- A **new** `subscribe` — **rejected** with an error frame, while the socket stays open:
+  `{"operation":"error","status":"ERROR","message":"Authentication expired; reconnect required","code":"AUTH_EXPIRED"}`.
+  To add a subscription, log in again over REST and open a new WebSocket with the fresh token.
+- Opening a **new** WebSocket with the expired token — **refused** as soon as it opens (close code 1008, `Invalid or expired token`, before any `hello`).
+
+The rule in one line: **expiry limits getting access and widening it; it never interrupts a stream that is already running.**
+
+**Authorisation changes.** The server checks account state every 250 ms by default and begins closing your
+sockets when you log out (`POST /v3/auth/logout`), your password is changed, an administrator revokes your
+sessions or forces you off, or your account is disabled or blacklisted. A healthy connection normally closes
+promptly. If its close is stalled behind unread data, the server terminates it at the second heartbeat check
+(within about 30 seconds at the default cadence); its session slot is released after cleanup.
+
+These closes use code 1008 with a reason that starts with `Session revoked`, for example `Session revoked: logout`,
+`Session revoked: token_version_changed`, `Session revoked: blacklisted` or `Session revoked: Admin forced logoff`.
+Which suffix you see depends on where the change was made, so match on the prefix. A reconnect while your account
+is disabled or blacklisted is refused with 1008 `Access disabled`.
+
+So a client that connects once and simply keeps reading does not need to do anything on a timer. Re-authenticate when you need to *add* a subscription, or after any 1008 close — not merely because time has passed.
+
+**Concurrent session cap.** The server enforces a per-user limit of concurrent WebSocket sessions (default 3). A closing connection continues to count until its subscriptions and client resources are released. A connection beyond the cap will be closed with `VIOLATED_POLICY` and the reason phrase `Max concurrent sessions exceeded (N)`.
+
+**Connection rate.** Opening connections also has a separate per-user rate limit across that user's tokens.
+The defaults allow a burst of 12 opens, replenished at one open per second; deployment settings can change
+these values. This protects recovery capacity without limiting how long an admitted connection can stay open.
+A refused open receives close code **1013** with `Connection rate limit; retry after N ms`, before any `hello`
+or subscriptions. Wait at least that many milliseconds, then reconnect with backoff and jitter. Changing your
+token does not reset the limit. A 1013 can also mean server connection capacity is temporarily full; follow the same
+retry guidance. This is a WebSocket close reason, not an HTTP `Retry-After` header.
+Send subscriptions only after `hello`. If you send earlier, a refusal may arrive as **1006** with no reason;
+back off the same way.
+
+### Connection lifecycle
+
+~~~
+Client                                 Server
+------                                 ------
+   --- upgrade GET /stream --------->
+       Authorization: Bearer <jwt>
+   <----------- 101 Switching ---------
+                                       (validate JWT, revocation, rate limit,
+                                        session cap; on failure: close 1008,
+                                        1011 or 1013, no hello)
+   <----------- hello frame -----------
+   --- subscribe (any channel) ----->
+   <------- subscribed ack ------------
+   <------- data frames (batched) -----
+                ...
+   <-------- RFC6455 ping (every 15s) -
+   --- RFC6455 pong --------------->
+                ...
+   --- unsubscribe ----------------->
+   <------- unsubscribed ack ----------
+   --- close ---------------------->
+~~~
+
+Authentication is not checked during the WebSocket upgrade. A connection with a missing, invalid, expired or revoked token is accepted (101) and then closed with a close code before any `hello`. Only the `hello` frame proves you are connected and authenticated.
+
+**Hello frame.** Once authentication and both connection limits allow admission, the server sends *exactly one* hello frame before any other traffic:
+
+~~~json
+{
+  "operation": "hello",
+  "status": "OK",
+  "message": "OK",
+  "userId": "alice",
+  "role": "CLIENT",
+  "tv": 1,
+  "serverTimeMs": 1766010267905
+}
+~~~
+
+`tv` is your login's token version number; you can ignore it. Ignore any other fields you do not use.
+
+Use `serverTimeMs` to estimate clock skew between you and the server.
+
+**Heartbeat / ping-pong.** The server is the active party on heartbeat:
+
+- Every 15 seconds the server sends an **RFC 6455 ping frame** (a control frame, not a JSON message).
+- Standard WebSocket libraries auto-respond with a **pong frame** at the protocol level. You do not need to write any code for this.
+- If you answer pings yourself, the pong must carry the ping's payload unchanged; unsolicited pongs do not count.
+- If an outstanding ping remains unwritten or unanswered for 45 seconds, the server aborts that connection
+  promptly; the client observes an abnormal close (1006). A stalled connection does not delay heartbeat checks
+  for other users. Heartbeat scheduling delays
+  do not count against a connection whose previous ping was answered.
+- A 2-minute idle timeout is a fallback if the heartbeat machinery fails.
+
+You may *additionally* send an application-level ping if you want to verify that JSON message processing (not just the TCP/TLS layer) is responsive:
+
+~~~json
+{ "operation": "ping" }
+~~~
+
+The server replies:
+
+~~~json
+{ "operation": "pong", "t": 1766010267905 }
+~~~
+
+**Disconnection causes.** Common close codes you should handle:
+
+| Code | Reason | What you should do |
+|---|---|---|
+| 1000 (normal) | Clean close (you called `.close()`) | Nothing — you initiated it. |
+| 1001 (going away) | Server shutdown / restart | Reconnect with backoff. |
+| 1008 (policy) | Auth failure, token revoked, session cap exceeded, access disabled, or your risk permission changed (admin-risk feed) | Inspect the reason phrase. `Missing token` / `Invalid or expired token` / `Token revoked` / `Session revoked: ...` → log in again over REST, then reconnect with the new token. `Access disabled` → your access is disabled; logging in again will not help. Contact support. Do not retry automatically; reconnect only after it has been restored. `Max concurrent sessions exceeded (N)` → close one of your other connections first, and do NOT reconnect in a tight loop. `Risk authorization changed; reconnect` → reconnect and resubscribe to see your new scope. (`AUTH_EXPIRED` is an error-frame code sent while the socket stays open, never a close reason.) |
+| 1011 (server error) | Unexpected internal error | Reconnect with backoff. |
+| 1012 (service restart) | The admin-risk data source reset during subscription setup or its initial snapshot; you may have received no acknowledgement or only part of the snapshot. | Discard any partial snapshot, reconnect with backoff and re-subscribe. |
+| 1013 (try again later) | Connection opens exceeded the user rate or available admission capacity | Wait at least the `retry after N ms` value in the close reason, then use backoff and jitter. No `hello` or subscriptions were established. Sending before `hello` may hide the reason behind 1006. |
+| 1006 (abnormal) | Network loss, an unwritten/unanswered heartbeat ping, an overloaded connection, or a liquidation, analytics or indicator update that could not be queued or produced. A refusal can also appear this way if you send before `hello`. A revocation can also arrive as 1006 if you were behind on reading. Your reconnect will then be refused with 1008 `Token revoked` or `Access disabled`. | Reconnect with backoff, wait for `hello`, then re-subscribe and reconcile. If overload recurs, read frames faster or subscribe to less; repeated production failures need server investigation. |
+
+Large account and order snapshots do not increase the independent outstanding-send limit for depth, quotes
+and trades. If a connection exceeds that limit, it is disconnected (1006); reconnect with backoff and
+re-subscribe. Repeating the same positions or balances subscription on an already subscribed connection
+is a no-op. New subscribers receive current state, with rapid joins sharing snapshot requests.
+
+### Reconnection guidance
+
+**The server keeps no per-user subscription state across connections.** When the socket closes (for any reason), every subscription on that session is torn down. The next time you connect, you must re-send every `subscribe` frame.
+
+Recommended reconnect procedure:
+
+1. Track every active subscription locally — channel name plus its arguments.
+2. On disconnect, exponential-backoff reconnect (start at ~1 s, cap at ~30 s, jitter). On a 1013 refusal, honor any longer wait in its close reason.
+3. After receiving the `hello` frame on the new connection, re-send each `subscribe` from your local set.
+4. Be aware that snapshot frames (depth, quotes, balances, positions, indicator history) will arrive again — your client should be idempotent with respect to receiving a fresh snapshot mid-stream.
+
+Account frames (balances, positions, order updates, admin risk) are never skipped because a connection is slow. A connection that falls too far behind for the server to queue more is closed instead; reconnect, re-subscribe and use the fresh snapshot. Initial order, position and balance snapshots have additional queue allowance to accommodate large books, including several subscriptions on one connection. Continued updates and repeated snapshots remain subject to slow-consumer limits, so keep reading promptly and handle reconnects. For `orderUpdates`, re-subscribe with `sendPrior=true` (or reconcile with `GET /order/updates`) to learn orders that finished while you were disconnected.
+
+Liquidation progress (including its final `end`), option analytics (including `BLANKED`) and indicator values
+also terminate the connection if a frame cannot be queued or produced; they never silently skip such a frame
+and continue as if delivery succeeded. Reconnect and re-subscribe to restore current analytics and indicator
+state. Liquidation progress is a live feed, not a durable event replay: read
+`GET /risk/liquidationRuns/{runId}` to reconcile a run, especially if its final event was not received. A
+disconnect does not mean the liquidation failed, and is not a reason to start another liquidation.
+
+### Complete example: JavaScript
+
+~~~js
+// Browser-friendly: query-param auth (browsers can't set Authorization on WS upgrade)
+const jwt = await loginAndGetJwt();              // your auth helper — POST /v3/auth/login, see the Authentication section
+const url = `wss://api.ironbeamapi.com/stream?token=${encodeURIComponent(jwt)}`;
+const ws  = new WebSocket(url);
+
+const subscriptions = new Set(); // remember what we subscribed to
+
+ws.addEventListener('open', () => {
+  console.log('socket open — waiting for hello');
+});
+
+ws.addEventListener('message', (evt) => {
+  const frame = JSON.parse(evt.data);
+
+  switch (frame.operation) {
+    case 'hello':
+      console.log(`auth OK as ${frame.userId} (${frame.role})`);
+      const sub = { operation: 'subscribe', feed: 'quotes', symbols: ['ES.Z26'] };
+      ws.send(JSON.stringify(sub));
+      subscriptions.add(JSON.stringify(sub));
+      break;
+
+    case 'subscribed':
+    case 'unsubscribed':
+      console.log(`${frame.operation} ${frame.feed} (count=${frame.count ?? '-'})`);
+      break;
+
+    case 'pong':
+      // application-level ping reply, if you sent one
+      break;
+
+    case 'error':
+      console.error(`server error: ${frame.message} (${frame.code ?? ''})`);
+      break;
+
+    default:
+      // Data frames have feed-specific top-level keys
+      if (frame.Quotes)   handleQuotes(frame.Quotes);
+      if (frame.Depths)   handleDepths(frame.Depths);
+      if (frame.Trades)   handleTrades(frame.Trades);
+      if (frame.balances) handleBalances(frame.balances);
+  }
+});
+
+ws.addEventListener('close', (evt) => {
+  console.log(`closed: code=${evt.code} reason=${evt.reason}`);
+  // Reconnect with backoff and re-send subscriptions on the new socket.
+});
+~~~
+
+### Complete example: Python
+
+~~~python
+import asyncio, json, websockets
+
+JWT = "eyJhbGciOi..."   # from POST /v3/auth/login — see the Authentication section
+URL = "wss://api.ironbeamapi.com/stream"
+
+async def main():
+    # Server-side clients should use the Authorization header, not ?token=
+    async with websockets.connect(
+        URL,
+        # websockets >= 14; on older versions use extra_headers= instead
+        additional_headers=[("Authorization", f"Bearer {JWT}")],
+        ping_interval=None,        # let the SERVER drive heartbeat
+    ) as ws:
+        # First frame is always "hello"
+        hello = json.loads(await ws.recv())
+        assert hello["operation"] == "hello", hello
+        print(f"connected as {hello['userId']} role={hello['role']}")
+
+        await ws.send(json.dumps({
+            "operation": "subscribe",
+            "feed":      "depth",
+            "symbols":   ["ES.Z26", "NQ.Z26"],
+        }))
+
+        async for raw in ws:
+            frame = json.loads(raw)
+            op = frame.get("operation")
+
+            if op == "subscribed":
+                print(f"ack: {frame['feed']} count={frame.get('count')}")
+            elif op == "error":
+                print(f"ERROR: {frame['message']}")
+            elif "Depths" in frame:
+                for d in frame["Depths"]:
+                    print(f"{d['exchSym']} bids={len(d.get('bids', []))} "
+                          f"asks={len(d.get('asks', []))}")
+            else:
+                print("frame:", frame)
+
+asyncio.run(main())
+~~~
+
+---
+
+## Common Frames
+
+Every control frame is a single-line JSON text message.
+
+### Subscribe
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "<feedName>",
+  "...feed-specific args...": ""
+}
+~~~
+
+`feed` is one of: `depth`, `quotes` (alias `quote`), `trades` (alias `trade`), `balances`, `positions`, `orderUpdates` (aliases `order_updates`, `orders`), `indicators` (alias `indicator`), `optionAnalytics` (alias `option_analytics`), `liquidations` (alias `liquidation_runs`: live progress of the liquidation and flatten runs you started; see [Channel: liquidations](#channel-liquidations)), and, for broker logins with the `can_view_risk` permission, `adminrisk` (alias `admin_risk`; see [Channel: adminrisk](#channel-adminrisk-brokers)). Feed and operation names are not case-sensitive.
+
+The `indicators`/`indicator` feed has **two modes**, selected by the subscribe payload: a plain bar-spec subscribe (symbol + bar configuration) streams OHLCV bars, documented in the Channel: indicators section of this guide; a subscribe carrying an `indicator` name or a `formula` key instead streams live values of a catalog indicator (see the callout below).
+
+> **The `optionAnalytics` feed** streams live option greeks, implied volatility, and the fitted (SSVI) volatility surface for a single option contract. Subscribe with `symbol`, plus optionally `greeks` (an array of greek names such as `["delta","gamma"]`, or `"ALL"`, the default; unrecognized names are ignored, and if none is recognized all are sent), `includeSurface` and `includeMinVarDelta` (both default `false`). The ack is `{operation, feed, status, message, indicatorId, symbol}`; capture `indicatorId` for per-id unsubscribe. Each user may hold 50 `optionAnalytics` subscriptions; the next subscribe gets a structured `SUBSCRIPTION_LIMIT` error with `feed: "optionAnalytics"`. This cap is separate from the 100 indicator subscriptions. These subscriptions do not appear in `list`. If the analytics stop being computable after values have been sent (for example, the option's price is too stale to solve an implied volatility), the server sends one frame with `"status": "BLANKED"` and no `impliedVol`, `greeks`, `minVarDelta` or `surface`: clear the values you are showing. Frames with `"status": "OK"` resume when values return. Frame fields are described in the [Option Analytics API guide](option-analytics-api.md#streaming-the-optionanalytics-feed).
+
+> **The generic `indicator` feed** streams live values of any indicator in the platform's built-in catalog (SMA, RSI, MACD, ATR, ...) — pick one by `indicator` name plus its parameters, or pass a raw `formula` for full control. Discover what's available with `GET /market/indicators`, compute a one-shot value with `GET /market/indicator`, and see the dedicated [Indicators API guide](indicators-api.md) for the subscribe/ack/value-frame shapes. Like `optionAnalytics`, the ack carries a server-generated `indicatorId` to capture for per-id unsubscribe, plus `valueNames` listing exactly which value fields each update frame will carry.
+
+### Subscribed acknowledgement
+
+~~~json
+{
+  "operation": "subscribed",
+  "feed": "depth",
+  "status": "OK",
+  "message": "OK",
+  "count": 2
+}
+~~~
+
+The ack shape varies by feed family:
+
+- **Symbol feeds** (`depth`/`quotes`/`trades`): `{operation, feed, status, message, count}` — `count` is the number of symbols processed. Account-feed and indicator acks carry no `count`; the `liquidations` and `adminrisk` acks carry `count: 1`.
+- **Account feeds** (`balances`/`positions`/`orderUpdates`): `{operation, feed, accountId, status, message}` — no `count`. `accountId` echoes the requested scope (a specific id, or `"ALL"`).
+- **`indicators`** (bar mode): `{operation, feed, status, message, indicatorId, symbol, barType, kind, valueNames, valueTypes}` — no `count`. Capture `indicatorId`; correlate the ack to your request by its `symbol` + `barType`. The `symbol` is the canonical form (e.g. `XCME:ES.Z26`) whatever spelling you sent, so subscribe with the exchange-qualified symbol to match it directly. `kind` is `"bars"` for OHLCV subscriptions and `"optionGreeks"` when a `greeks` selector was passed.
+- **Generic catalog indicators**: acked with `feed: "indicator"` and `kind: "indicator"`, plus `indicatorId`, the built `formula`, the resolved `indicator` name (when you subscribed by name), the `symbol` (when given: in its canonical form when the indicator is fed the symbol's bars, otherwise as sent), and `valueNames`. See the [Indicators API guide](indicators-api.md) for a worked example.
+- **`liquidations`** and **`adminrisk`**: `{operation, feed, status, message, count}`, with `count` always 1.
+
+### Unsubscribe and unsubscribed
+
+~~~json
+{ "operation": "unsubscribe", "feed": "depth", "symbols": ["ES.Z26"] }
+~~~
+
+~~~json
+{ "operation": "unsubscribed", "feed": "depth", "status": "OK", "message": "OK", "count": 1 }
+~~~
+
+Unsubscribe forms per feed family:
+
+- **Symbol feeds:** pass `symbols` with the symbols to drop, in either form and any case. Each is resolved as on subscribe. If it no longer names an instrument (for example the contract stopped being listed), it still drops the subscription it names: the symbol as `list` shows it, or its part after the exchange (`ES.Z26` for `XCME:ES.Z26`). If you hold that symbol on two exchanges, use the exchange-qualified form: a symbol-only unsubscribe gets `Ambiguous symbol` while both are listed, and also once neither is, and drops neither; if only one of them is still listed, it resolves to that one and drops it. Anything else gets an error frame (for example `Unknown symbol: CME:ES.Z26` while you hold `XCME:ES.Z26`) and drops nothing for that symbol; as on subscribe, a `symbols` array is processed in order and stops at the first failure.
+- **Balances / positions:** pass the same `accountId` scope you subscribed with — a specific id releases that account's subscription, omitted/`"ALL"` releases an ALL subscription. A mismatched scope (e.g. unsubscribing with no accountId while subscribed to a specific account) is acked `OK` but releases **nothing** — the frames keep flowing. Echo your subscribe exactly.
+- **`orderUpdates`:** `{"operation":"unsubscribe","feed":"orderUpdates"}` — any `accountId` in the message is ignored; the unsubscribe always clears the session's entire orderUpdates subscription (single-account or ALL).
+- **`indicators`** (either alias): pass the `indicatorId` from the subscribe ack to drop one subscription — the same form works for OHLCV bars, greeks-on-bars, and generic catalog indicators. The ack is `{"operation":"unsubscribed","feed":"indicators","status":"OK","message":"OK","indicatorId":"..."}` (always `indicators`, plural). An id this feed does not hold for you (mistyped, already gone, or an `optionAnalytics` id) is also acked `OK` and drops nothing; check with `list`. Omit `indicatorId` to drop **all** of the session's `indicators`-feed subscriptions at once (this does not touch `optionAnalytics`).
+- **`optionAnalytics`:** `{"operation":"unsubscribe","feed":"optionAnalytics","indicatorId":"OA_..."}` drops one subscription; omit `indicatorId` to drop all of the session's `optionAnalytics` subscriptions. An unknown id is acked `OK` and drops nothing.
+
+### List (session subscription inventory)
+
+~~~json
+{ "operation": "list" }
+~~~
+
+The server replies with this session's subscriptions on every feed except `optionAnalytics`, plus the per-user caps:
+
+~~~json
+{
+  "operation": "list", "status": "OK",
+  "feeds": {
+    "depth":        { "symbols": ["XCME:ES.Z26"], "limit": 20 },
+    "quotes":       { "symbols": [], "limit": 1000 },
+    "trades":       { "symbols": [], "limit": 1000 },
+    "indicators":   { "ids": ["Bars_2f8a91c4-..."], "limit": 100 },
+    "balances":     { "accountId": "ALL" },
+    "positions":    { "accountId": null },
+    "orderUpdates": { "accountId": "1234567890" },
+    "liquidations": { "subscribed": false }
+  }
+}
+~~~
+
+Account-feed entries show `accountId` as a specific id, the string `"ALL"`, or `null` when not subscribed. This is the way to recover a lost `indicatorId` (e.g. a missed ack) without tearing down all indicator subscriptions, and the way to verify your **effective** subscription scope after a resubscribe (see the per-channel notes — a conflicting resubscribe is acked `OK` but does not change scope). `optionAnalytics` subscriptions are not listed: keep the `indicatorId` from each `optionAnalytics` ack, or drop them all with `{"operation":"unsubscribe","feed":"optionAnalytics"}`. The response may include additional administrative entries; ignore keys you don't recognize.
+
+### Ping / pong
+
+Application-level (optional):
+
+~~~json
+{ "operation": "ping" }
+~~~
+
+Reply:
+
+~~~json
+{ "operation": "pong", "t": 1766010267905 }
+~~~
+
+### Error frame
+
+~~~json
+{
+  "operation": "error",
+  "status": "ERROR",
+  "message": "Unknown symbol: FOO.BAR"
+}
+~~~
+
+`code` is present on some errors: `AUTH_EXPIRED` (your token expired; open a new connection with a fresh token to subscribe), `SUBSCRIPTION_LIMIT` (a per-user cap; see below), `ACCESS_DENIED` (your login's role does not allow the `adminrisk` or `liquidations` feed) and `UPSTREAM_UNAVAILABLE` (the `liquidations` feed could not be started; retry later). `ACCESS_DENIED` and `UPSTREAM_UNAVAILABLE` errors also carry `feed`. Branch on `code` when it is present rather than on `message`. Common error messages:
+
+- `Bad JSON` — your text frame did not parse as JSON.
+- `Missing op` / `Missing feed` / `Missing symbols` — required field omitted. (An omitted `accountId` on account feeds is **not** an error — it subscribes ALL; see the channel sections.)
+- `Unknown op` / `Unknown feed: X` / `Unknown symbol: X`.
+- `Ambiguous symbol: ES.Z26 (please use exchange-qualified format, e.g. XCME:ES.Z26)`.
+- `Symbol ES.Z26 cannot be looked up right now because the security definition service is not responding. Retry shortly.` — a symbol given without an exchange could not be looked up. The connection and your other subscriptions stay open; retry after a short delay. An unsubscribe that names one symbol you hold (as `list` shows it, or its part after the exchange) still goes through; one you hold on two exchanges needs the exchange-qualified form.
+- `Invalid accountId` — `orderUpdates` only, when a specific (non-ALL) accountId fails validation.
+- `Bad message` — your text frame was valid JSON but not a JSON object.
+- `Forbidden: account not permitted` — `balances`, `positions` or `orderUpdates` named an account you are not permitted on. No ack follows.
+- `Server unavailable` / `Server unavailable for symbol resolution` — a service this connection needs was not available when it opened (for `Server unavailable`: your trading session, so account feeds, indicators and option analytics cannot be served on it). The socket stays open, but requests that need that service keep failing on this connection: close it and reconnect with backoff; retrying on the same connection will not help.
+- `Cannot resolve user group/subgroup for ALL subscription` / `User group/subgroup missing; cannot subscribe ALL` — an ALL `balances` or `positions` subscribe could not determine your accounts. Retry, or subscribe to a specific account.
+- `balances subscribe failed`, `positions subscribe failed`, `orderUpdates subscribe failed` (or `... unsubscribe failed`) — an unexpected server error. Retry.
+- `Invalid orderState (expected ACTIVE, COMPLETE, or ALL)`.
+- `Provide either 'formula' or an 'indicator' name (see GET /market/indicators).` / `Unknown indicator 'X'. See GET /market/indicators for the available names.` — generic catalog-indicator subscribes (parameter-validation messages from the same builder as `GET /market/indicator` are also possible).
+- `Forbidden` — the session's role/permissions don't allow the feed.
+- `Authentication expired; reconnect required` (with `code: "AUTH_EXPIRED"`).
+- `Indicators subscribe failed` / `OptionAnalytics subscribe failed` — the subscription was not started. For `indicators` bars this includes a `barType`, `eventUnit` or `priceUnit` that is not one of the listed values. Check the parameters, then retry.
+- `Missing symbol for indicator subscribe` / `Missing symbol for optionAnalytics subscribe` — `symbol` was omitted.
+- `Could not run indicator: ...` — a generic catalog-indicator subscribe could not be started. This includes the indicator cap: `Could not run indicator: Max indicators per user exceeded (100)`, sent without a `code`.
+- `Subscribe/unsubscribe failed` — a `depth`, `quotes` or `trades` request could not be completed; retry.
+
+**Subscription-limit errors are structured.** When a per-user cap is hit (depth 20, quotes 1000, trades 1000, indicators 100, optionAnalytics 50 by default), the error frame carries machine-readable fields so you can branch on `code` instead of parsing the message text (one exception: a subscribe by `indicator` name or `formula` over the indicator cap gets the plain `Could not run indicator: ...` error above):
+
+~~~json
+{
+  "operation": "error", "status": "ERROR",
+  "code": "SUBSCRIPTION_LIMIT",
+  "feed": "indicators", "symbol": "XCME:ES.Z26", "limit": 100,
+  "message": "Max indicators per user exceeded (100)"
+}
+~~~
+
+Errors are **non-fatal**: receiving an error does not close the socket.
+
+**Partial success on multi-symbol subscribes.** A symbols-array subscribe is processed in order and stops at the first failure: symbols processed **before** the failing one remain subscribed and streaming, one error frame is sent, and no `subscribed` ack follows. Do not treat error-without-ack as "nothing subscribed" — re-sync with `{"operation":"list"}` or unsubscribe and retry.
+
+### The snapshot + delta pattern
+
+Symbol/account-scoped feeds (`depth`, `quotes`, `balances`, `positions`) follow the same "snapshot then deltas" pattern:
+
+1. On the *first* subscribe to a given key on this session, the server sends an initial snapshot frame containing the full current state.
+2. After the snapshot: for `depth` and `quotes`, the server diffs incoming upstream updates against cached state and sends only the fields that *actually* changed. A `balances` frame carries the account's complete balance records every time, so replace them. A `positions` frame carries only the positions that changed, each as a complete position, so merge them by `accountId` + `positionId` (see [Channel: positions](#channel-positions)).
+3. For `depth` and `quotes`, updates are sent as soon as each batch arrives from the market-data source, not on a fixed timer. Several changes to the same field between two frames are merged, so you receive the latest value. A frame carries at most 50 depth symbols or 200 quote symbols; larger sets are split across frames. Balances and positions frames are emitted immediately, per upstream event — no batching interval.
+
+`trades` is an event stream, sent the same way (as each batch arrives, up to 500 trades per frame); prints are never merged — each trade is its own row. `orderUpdates` carries order state records, including initial replay and recovery corrections during an active stream. Apply them as order state, not incremental fills; replaying a record must not count its fills twice. See that channel's `sendPrior` notes.
+
+> **Balances and positions:** each new subscriber receives the available account snapshot, including when another session already follows the account. After an outage, an open socket alone does not establish that this data is current; reconcile with `GET /account/balances` and `GET /account/positions` as services recover. The server asks for the current values again when the connection over which it receives them recovers, when the account service restarts, and when the account service re-initializes its accounts (for example at the start of a trading day), so expect restated values then. After such a connection interruption, those two GETs do not answer from the values the server held before it: an account's values are read from the account service until fresh ones have arrived (a read made while the connection is still down, or while the account service is known to be unavailable, gets `503` with `Retry-After` at once). A value that was already on its way when the connection dropped can still be served briefly after it returns, until the restated values arrive; reconcile again once they have.
+
+### Symbol formats
+
+Anywhere a symbol is accepted you can use either form:
+
+- **Symbol only:** `ES.Z26` — the common case. The server resolves it to the matching exchange. Cross-listings of the same root on multiple exchanges are rare; if you do hit one, you'll get an `Ambiguous symbol` error and can resubmit with the exchange prefix.
+- **Exchange-qualified:** `XCME:ES.Z26` — explicit and never ambiguous. The prefix is the instrument's own exchange, the part before the colon in its `exchSym`: usually an ISO 10383 MIC code (`XCME`, `XCBT`, `XCEC`, `XNYM`, …). `CME` and `ICE` are market-data sources, not exchanges, so `CME:ES.Z26` names no instrument. The [Symbol Format Guide](symbol-format-guide.md) has the full story; most users won't need to type one. A subscribe to `depth`, `quotes`, `trades` or `optionAnalytics`, or to `indicators` bars or greeks, checks both forms: a symbol that names no instrument gets `Unknown symbol: X` (only the symbol-only form can be `Ambiguous symbol`). The same error can also mean the instrument's definition could not be looked up at that moment: if you are sure the symbol exists, retry later, and contact support if it persists. Symbols are case-insensitive; frames, `list` and the `indicators` and `optionAnalytics` acks carry the canonical form, e.g. `XCME:ES.Z26`, whatever spelling you subscribed with. An option spread such as `+1:ES.H26.C6700-1:ES.H26.C7000` counts as symbol-only: its colons separate legs. Unsubscribing is covered under [Unsubscribe and unsubscribed](#unsubscribe-and-unsubscribed), and the named `indicator` form in the [Indicators API guide](indicators-api.md). `POST /order/place` and `GET /market/quotes`, `/market/depth`, `/market/trades`, `/market/optionAnalytics`, `/market/optionVolSurface`, `/reference/securityMargin`, `/reference/securityStatus`, `/search/options`, `/search/optionSeries` and `/search/optionSpreads` resolve symbols the same way; the [Symbol Format Guide](symbol-format-guide.md#1-anatomy-of-an-ironbeam-symbol) notes the endpoints that treat a symbol differently.
+
+The trailing letter+digits in `ES.Z26` is the contract month: a single letter (one of 12 — `F`=Jan, `G`=Feb, `H`=Mar, `J`=Apr, `K`=May, `M`=Jun, `N`=Jul, `Q`=Aug, `U`=Sep, `V`=Oct, `X`=Nov, `Z`=Dec) followed by a 2-digit year. See the [Symbol Format Guide](symbol-format-guide.md) for the full grammar including options and spreads.
+
+---
+
+## Channel: depth
+
+**Purpose.** Streams the order book (price levels with size, order count, and implied size/orders) for one or more symbols. Use this to render a depth-of-market ladder, run book-imbalance analytics, or feed a market-making engine. If you only need top-of-book best bid/ask, use `quotes` instead.
+
+### Subscribe payload
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "depth",
+  "symbols": [
+    "XCME:ES.Z26",
+    "XCME:EX3.V26.W3.P7850"
+  ]
+}
+~~~
+
+Single-symbol shorthand:
+
+~~~json
+{ "operation": "subscribe", "feed": "depth", "symbol": "XCME:ES.Z26" }
+~~~
+
+### Subscribe parameter reference
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `feed` | string | yes | Must be `"depth"`. |
+| `symbols` | string[] | yes (or `symbol`) | Symbol-only or exchange-qualified. Batching ≤10 per message is recommended; only the per-user cap is enforced. |
+| `symbol` | string | yes (or `symbols`) | Single-symbol shorthand. |
+
+### Initial snapshot frame
+
+This snapshot and the delta below were captured on 2026-10-12 using the subscription above. These captured frames show the option; the same subscription also produced frames for the future. Prices and times vary.
+
+~~~json
+{
+  "Depths": [
+    {
+      "exchSym": "XCME:EX3.V26.W3.P7850",
+      "isSnapshot": true,
+      "bids": [
+        {
+          "level": 0,
+          "time": 1791835723709,
+          "price": 31.75,
+          "orderCount": 2,
+          "size": 66
+        }
+      ],
+      "asks": [
+        {
+          "level": 0,
+          "time": 1791835728660,
+          "price": 32.75,
+          "orderCount": 2,
+          "size": 66
+        }
+      ]
+    }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+Field meanings on each level:
+
+- `level` — 0 is the best (top of book), 1 is one level worse, etc.
+- `price` — level price.
+- `size` — **outright (non-implied)** contracts at this level; add `impliedSize` for the total.
+- `orderCount` — number of resting outright orders at this level.
+- `impliedSize` / `impliedOrderCount` — the exchange-implied portion (synthetic from inter-month spreads, etc.).
+- `time` — source timestamp for this level (UTC epoch milliseconds). At level 0, it records the latest best-level change, including size or order count. At deeper levels, it accompanies price observations.
+- `timeNs` — the same source timestamp in UTC epoch nanoseconds when that precision is available; see [Nanosecond timestamps](#nanosecond-timestamps).
+
+There is no `side` field — side is conveyed by which array (`bids` vs `asks`) a level appears in.
+
+At level 0, a size or order-count change can advance `time` while the price stays the same;
+the delta repeats `price` with the newer timestamp. This differs from quote `bidTime` and
+`askTime`, which record best-price changes. Level-0 depth `time` can therefore be newer than
+the corresponding quote timestamp even when both show the same price. See [Judging quote age](#judging-quote-age).
+
+### Delta frame
+
+After the snapshot, deltas contain changed levels and fields. A new timestamp includes its
+associated `price`, even when that numeric price is unchanged:
+
+~~~json
+{
+  "Depths": [
+    {
+      "exchSym": "XCME:EX3.V26.W3.P7850",
+      "asks": [
+        {
+          "level": 0,
+          "time": 1791835752560,
+          "price": 33.5
+        }
+      ]
+    }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+Deltas are keyed by `level` **within** the containing `bids`/`asks` array — merge each row into your book at that level and side.
+When `price` is present, replace its companion `time` and `timeNs` as well; an omitted timestamp
+means unavailable for that observation, so clear an older cached timestamp even if the numeric price is unchanged.
+A row without `price` keeps the previous price and its timestamps. Other omitted delta fields remain unchanged.
+
+**Snapshots say so.** A snapshot frame carries `"isSnapshot": true`; deltas never do. On a snapshot, **replace** your
+book for that symbol - levels it does not contain are gone; an empty snapshot (no `bids`, no `asks`) means an empty
+book. Snapshots arrive when you subscribe, and again mid-stream whenever the book is rebuilt (for example after the
+market-data service restarts or resynchronises) - merging a rebuilt book instead of replacing would leave levels that
+no longer exist. The flag belongs to each entry in `Depths`, not to the outer frame. For example, this
+clears both sides of one symbol:
+
+~~~json
+{ "Depths": [{ "exchSym": "XCME:ES.Z26", "isSnapshot": true }] }
+~~~
+
+### Notes / gotchas
+
+- **Batch ≤10 symbols per subscribe message** (recommended; not enforced — the per-user cap is the hard limit).
+- **Per-user cap: 20 symbols by default**, shared across REST and WebSocket and across all your connections. A symbol holds its slot while any of your connections subscribes to it, and for about two minutes after its last use (allow up to 2¼ minutes): after you unsubscribe or disconnect, and after each `GET /market/depth` for it. Unsubscribing therefore does not make room at once; a different symbol subscribed straight afterwards can still get `SUBSCRIPTION_LIMIT` (on REST, `429`). Re-subscribing a symbol that still holds its slot does not use another one.
+- **No fixed timer.** Each batch from the market-data source is sent as soon as it arrives; several changes to one level between two frames are merged into the latest values. Up to 50 symbols per frame.
+- **Re-subscribing to a symbol you already have** leaves upstream state unchanged and re-delivers a fresh snapshot to your session.
+- **Reconnection.** All subscriptions are dropped on disconnect.
+
+---
+
+## Channel: quotes
+
+**Purpose.** Top-of-book best bid/ask + last trade + session OHLC + cumulative volume + settlement, all for one or more symbols. Use this for tickers, watchlists, P&L marking.
+
+### Subscribe payload
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "quotes",
+  "symbols": [
+    "XCME:ES.Z26",
+    "XCME:EX3.V26.W3.P7850"
+  ]
+}
+~~~
+
+### Initial snapshot frame
+
+This snapshot and the delta below were captured on 2026-10-12 using the subscription above. These captured frames show the option; the same subscription also produced frames for the future. Prices and times vary.
+
+~~~json
+{
+  "Quotes": [
+    {
+      "exchSym": "XCME:EX3.V26.W3.P7850",
+      "last": 32,
+      "lastSize": 1,
+      "change": -5,
+      "open": 31.75,
+      "high": 34,
+      "low": 28.25,
+      "aggressorSide": 2,
+      "tickDirection": 0,
+      "settlementPrice": 37,
+      "settlementDate": 20261009,
+      "settlementSendTime": 1791576739461,
+      "previousSettlementPrice": 66.75,
+      "previousSettlementDate": 20261008,
+      "settlementChange": -29.75,
+      "highBid": 37.25,
+      "lowAsk": 26.25,
+      "bid": 32,
+      "bidTime": 1791835242687,
+      "bidSize": 24,
+      "impliedBidOrderCount": 0,
+      "impliedBidSize": 0,
+      "ask": 33,
+      "askTime": 1791835242241,
+      "askSize": 66,
+      "impliedAskSize": 0,
+      "impliedAskOrderCount": 0,
+      "tradeTime": 1791822500807,
+      "tradeDate": 20261012,
+      "securityStatus": "OPEN",
+      "securityStatusTime": 1791756000000,
+      "sessionDate": 20261012,
+      "openInterest": 41,
+      "totalVolume": 20
+    }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+The snapshot includes every populated field in the current quote. Field reference:
+
+- `exchSym` — the canonical exchange-qualified symbol; identifies the row
+- `last`, `lastSize` — price and size of the most recent trade; `tradeTime` — its exchange time (UTC epoch milliseconds)
+- `change` — `last` minus the settlement price it is measured from (normally the previous session's settlement)
+- `open`, `high`, `low` — the session's opening, highest and lowest trade prices; `highBid`, `lowAsk` — the session's highest bid and lowest ask
+- `bid`, `ask` — best bid and best ask prices
+- `bidSize`, `askSize` — totals at best bid/ask (outright + implied)
+- `impliedBidSize`, `impliedBidOrderCount`, `impliedAskSize`, `impliedAskOrderCount` — the implied portions
+- `bidTime`, `askTime` — source exchange times of the most recent best-bid / best-ask price change (UTC epoch milliseconds); size-only changes do not advance them
+- `bidTimeNs`, `askTimeNs` — the same instants in epoch **nanoseconds**, present only when the exchange supplies that precision (see *Nanosecond timestamps* below)
+- `settlementPrice` — the most recently published settlement, for the session in `settlementDate`; `previousSettlementPrice` (dated `previousSettlementDate`) is the settlement before it; `settlementChange` = `settlementPrice` − `previousSettlementPrice`; `settlementSendTime` — when the settlement was published (UTC epoch milliseconds)
+- `totalVolume` — contracts traded in the session; `openInterest`, `blockVolume`, `exchangeForSwapsVolume`, `exchangeForPhysicalVolume`
+- `tickDirection` — **numeric** on this feed: `0` = plus tick, `1` = same, `2` = minus tick, `255` = invalid
+- `aggressorSide` — `1` = buy, `2` = sell, `0` = not reported
+- `tradeDate`, `sessionDate`, `settlementDate`, `previousSettlementDate` — dates as **integers** in `yyyymmdd` form (e.g. `20261012`). The `trades` feed sends `tradeDate` as a string
+- `securityStatus` — the instrument's trading state: `OPEN`, `PRE_OPEN`, `OPENING_ROTATION`, `PRE_CROSS`, `CROSS`, `NO_CANCEL`, `PRE_CLOSE`, `POST_CLOSE`, `CLOSE`, `CLOSED`, `TRADING_HALT`, `PRICE_INDICATION`, `NO_CHANGE`, `EXPIRED` or `UNKNOWN`; `securityStatusTime` — when it last changed (UTC epoch milliseconds)
+
+### Nanosecond timestamps
+
+Where the exchange publishes its own timestamp with nanosecond precision, it is returned in an
+additional field alongside the millisecond one:
+
+| millisecond field | nanosecond field | where |
+|---|---|---|
+| `bidTime` | `bidTimeNs` | quote frames |
+| `askTime` | `askTimeNs` | quote frames |
+| `time` | `timeNs` | each level of a depth frame |
+
+These are epoch nanoseconds, as numbers. The captured examples above and below contain millisecond timestamps only; no nanosecond source timestamp was present in those captures.
+
+Timestamp fields are omitted when unavailable. The nanosecond fields are additive; use the
+millisecond fields when that precision is sufficient.
+
+**A nanosecond field appears only when the exchange actually supplied that precision.** It is never
+produced by scaling the millisecond value up by a million. Absence means only that this update
+has no nanosecond timestamp.
+
+When present, **integer division** of `fieldNs` by `1000000` gives `field`. Epoch nanoseconds
+exceed JavaScript `Number`'s exact integer range. A lossless JSON parser is required to retain
+all digits; converting an already rounded `Number` to `BigInt` cannot recover them.
+
+Nanosecond units do not make these server receipt times or guarantee a venue clock's accuracy.
+
+### Delta frame
+
+After snapshot, only fields that *actually* moved:
+
+~~~json
+{
+  "Quotes": [
+    {
+      "exchSym": "XCME:EX3.V26.W3.P7850",
+      "ask": 34,
+      "askTime": 1791835244789
+    }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+`exchSym` identifies the row to update. Apply the named fields over your local cache. For each
+side, treat its price and timestamps as one observation: when `bid` is present, replace the bid
+and its `bidTime` / `bidTimeNs`, marking any omitted timestamp unavailable; apply the same rule
+to `ask`. When the price is absent, keep that side's existing price and timestamps. This prevents
+an old timestamp being attached to a new price whose source supplied no timestamp.
+
+### Judging quote age
+
+`bidTime` and `askTime` tell you when each best price last changed at the source. A size-only
+update leaves that time unchanged. `tradeTime` is the last trade time and can also be old in a
+quiet contract. Subtract a side's timestamp from a synchronized local clock to measure time
+since that price change. This does not measure transport latency or prove the subscription
+is healthy: track frame receipt and connection health separately.
+
+The [depth channel's level-0 `time`](#channel-depth) also records size and order-count changes
+at the best level. It can be newer than `bidTime` or `askTime` while the displayed price is the
+same; use each timestamp according to its field definition.
+
+The same field definitions apply to [`GET /market/quotes`](/v3/docs?view=rest) snapshots (see that endpoint in the REST API reference). Use
+[Option expiration](symbol-format-guide.md#option-expiration) for a contract's expiration;
+quote timestamps are market observations, not expiration metadata.
+
+### Notes / gotchas
+
+- **Batch ≤10 symbols per subscribe message** (recommended; not enforced). Per-user cap default 1000, counted the same way as depth (REST `GET /market/quotes` included; a slot is held for about two minutes after its last use).
+- **No fixed timer.** Each batch is sent as soon as it arrives. Up to 200 symbol-quotes per frame.
+- **Quotes do not show every trade.** `last` and `lastSize` show the most recent trade when the frame is built. Several trades between two frames appear as one value, and a trade at the same price and size as the one before it does not repeat `last` or `lastSize` at all; only the fields that changed (for example `totalVolume` and `tradeTime`) are sent. To see every print, subscribe to `trades`.
+- **No quote yet.** If the market-data service has no quote for the symbol when you subscribe (for example while it is restarting or still loading), the subscription is kept, and its snapshot and updates start once a quote exists, usually within a minute.
+
+---
+
+## Channel: trades
+
+**Purpose.** Time-and-sales — every individual trade print for a symbol, including investigation/cancel events. Use this for tape readers, accurate VWAP, footprint charts.
+
+### Subscribe payload
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "trades",
+  "symbols": ["ES.Z26", "NQ.Z26"]
+}
+~~~
+
+### Trade frame
+
+There is **no snapshot for trades** — the stream begins at the first trade after subscribe. Each frame contains an array of one or more trades:
+
+~~~json
+{
+  "Trades": [
+    {
+      "exchSym": "XCME:ES.Z26",
+      "price": 5399.75,
+      "change": 0.0,
+      "size": 3,
+      "sequenceNumber": 123456789,
+      "sendTime": 1766010267905,
+      "tickDirection": "PLUS",
+      "aggressorSide": 1,
+      "tradeDate": "20251217",
+      "tradeId": "12345",
+      "totalVolume": 100234
+    }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+Field meanings:
+
+- `exchSym` — the canonical exchange-qualified symbol.
+- `price`, `size` — the print.
+- `change` — price change from the previous settlement price.
+- `sequenceNumber` — monotonic per symbol from the exchange.
+- `sendTime` — exchange time, UTC epoch milliseconds.
+- `tickDirection` — string on this feed: `PLUS`, `SAME`, `MINUS`, or `INVALID` when not reported.
+- `aggressorSide` — `1` = buyer aggressed (lifted offer), `2` = seller aggressed (hit bid), `0` = not reported.
+- `tradeDate` — `yyyymmdd` as a **string** (the quotes feed sends dates as integers).
+- `tradeId` — exchange-assigned id, as a string.
+- `totalVolume` — cumulative session volume *after* this trade.
+- `blockTradeType` — `NORMAL`, `EFP`, `EFS`, `OFF_EXCHANGE`, `NG`, `CCX` or `EFR`; `INVALID` when the exchange supplied no classification.
+- `systemTradeType` — `SYSTEM` or `CRACK` for system-priced prints; `INVALID` otherwise.
+- `canceled`, `investigationStatus` — an ordinary print carries `"canceled": false` and `"investigationStatus": "NORMAL"`. `canceled: true` means the print with that `tradeId` was busted: remove it from your tape and volume totals, and do not count the row as a new trade. An `investigationStatus` of `INVESTIGATING` (under review) or `COMPLETED` (review finished) flags the print with that `tradeId`. A correction row can omit `sequenceNumber`, `change`, `totalVolume`, `tradeDate`, `tickDirection`, `aggressorSide` and `systemTradeType`; match it to the original print by `tradeId`.
+
+### Notes / gotchas
+
+- **No snapshot.** If you need recent history, fetch via REST first.
+- **Per-user cap default 1000 symbols**, counted the same way as depth (REST `GET /market/trades` included; a slot is held for about two minutes after its last use).
+- **No fixed timer.** Each batch is sent as soon as it arrives. Up to 500 trades per frame; prints are never merged.
+- **Investigated/canceled trades** are republished as regular `Trades` rows.
+
+---
+
+## Channel: balances
+
+**Purpose.** Real-time account balance updates: cash, margin, equity, working balance, P&L.
+
+### Subscribe payload
+
+Single account:
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "balances",
+  "accountId": "1234567890"
+}
+~~~
+
+All accounts you can see:
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "balances",
+  "accountId": "ALL"
+}
+~~~
+
+If `accountId` is omitted or blank, the server treats it as `"ALL"`.
+
+### Subscribe parameter reference
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `feed` | string | yes | — | `"balances"`. |
+| `accountId` | string | no | `"ALL"` | A specific account id, or `"ALL"`. For a broker login (role `BROKER` or above), ALL covers every account in your book (your group and subgroup). For any other login, it covers only the accounts you can trade. Naming an account you are not permitted on returns the error frame `Forbidden: account not permitted`, and no ack follows. |
+
+### Single-account vs ALL
+
+- **Shared subscriptions**: several sessions can follow the same account, or the same ALL scope; one session unsubscribing never stops another session's stream.
+- **ALL frames** include an `accountId` field so the client can route each update to the right account.
+- **Every ALL subscribe gets a snapshot**, even when another connection already holds the same (group, subgroup). Other connections on that scope may see those accounts restated at that moment; treat restated values as idempotent.
+- **Faster REST reads**: while an ALL subscription covers an account, `GET /account/balances?accountId=X` for that account is answered from the streamed values. `GET /account/balances?accountId=ALL` is also answered from recently received values while such calls keep coming; after a period with no such call the server stops holding them, and the next call reads them afresh.
+
+### Snapshot + update frame
+
+Both snapshot and updates use the same shape produced by `GET /account/balances`:
+
+~~~json
+{
+  "balances": [
+    {
+      "accountId": "1234567890",
+      "currencyCode": "USD",
+      "balanceType": "CURRENT_OPEN",
+      "cashBalance": 250000.00,
+      "cashBalanceAvailable": 225000.00,
+      "openTradeEquity": 1450.00,
+      "totalEquity": 251450.00,
+      "netLiquidity": 251450.00,
+      "netLiquidityAvailable": 225000.00,
+      "marginInfo": {
+        "marginO":   { "initialTotalMargin": 25000.00, "maintenanceTotalMargin": 22500.00, "isEstimated": false, "asOfTime": 1766010267905 },
+        "marginOW":  { "initialTotalMargin": 25000.00, "maintenanceTotalMargin": 22500.00, "isEstimated": false, "asOfTime": 1766010267905 },
+        "marginOWI": { "initialTotalMargin": 25000.00, "maintenanceTotalMargin": 22500.00, "isEstimated": false, "asOfTime": 1766010267905 }
+      }
+    }
+  ],
+  "status": "OK",
+  "message": "OK"
+}
+~~~
+
+The exact set of fields depends on the broker/clearing config — consult the `Balance` schema on `GET /account/balances` in the API reference. Margin detail lives inside the nested `marginInfo` object (not flat fields on the balance record).
+
+### Notes / gotchas
+
+- Repeating the same subscription on a connection is acknowledged but does nothing; to force a fresh snapshot, unsubscribe and then subscribe again (or reconnect).
+- **Single-account-or-ALL per session** (mutually exclusive). A resubscribe in a different mode (or for a different account) is **ignored — but still acked `OK`** with the requested accountId echoed. The ack is not proof of a scope change; to change scope, unsubscribe first, then subscribe fresh (verify with `{"operation":"list"}`).
+- **Event-driven update cadence** — frames only when balances change; no batching interval.
+- **Reconnect:** re-subscribe on the new connection to receive the available account snapshot, then reconcile as services recover.
+- **Unsubscribe must echo your subscribe scope** (see Common Frames) — a mismatched scope is acked `OK` but releases nothing.
+
+---
+
+## Channel: positions
+
+**Purpose.** Real-time open positions with quantity, avg price, and per-position P&L. Used to drive position blotters and risk views.
+
+### Subscribe payload
+
+Single account:
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "positions",
+  "accountId": "1234567890"
+}
+~~~
+
+All accounts you can see:
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "positions",
+  "accountId": "ALL"
+}
+~~~
+
+If `accountId` is omitted or blank, the server treats it as `"ALL"`.
+
+### Subscribe parameter reference
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `feed` | string | yes | — | `"positions"`. |
+| `accountId` | string | no | `"ALL"` | A specific account id, or `"ALL"`. For a broker login (role `BROKER` or above), ALL covers every account in your book (your group and subgroup). For any other login, it covers only the accounts you can trade. Naming an account you are not permitted on returns the error frame `Forbidden: account not permitted`, and no ack follows. |
+
+### Single-account vs ALL
+
+- **Shared subscriptions**: several sessions can follow the same account, or the same ALL scope; one session unsubscribing never stops another session's stream.
+- **Frame shape is the same** for single-account and ALL — frames always carry a `positions[]` wrapper of per-account entries. In ALL mode, several accountIds can appear across frames and within a single frame.
+- **Every ALL subscribe gets a snapshot**, even when another connection already holds the same (group, subgroup). Other connections on that scope may see those positions restated at that moment; treat restated values as idempotent.
+- **Faster REST reads**: while an ALL subscription covers an account, `GET /account/positions?accountId=X` for that account is answered from the streamed values. `GET /account/positions?accountId=ALL` is also answered from recently received values while such calls keep coming; after a period with no such call the server stops holding them, and the next call reads them afresh.
+
+### Snapshot + update frame
+
+~~~json
+{
+  "positions": [
+    {
+      "accountId": "1234567890",
+      "positions": [
+        {
+          "positionId": "4711",
+          "exchSym": "XCME:ES.Z26",
+          "accountId": "1234567890",
+          "currencyCode": "USD",
+          "quantity": 3.0,
+          "side": "LONG",
+          "price": 5398.50,
+          "dateOpened": "20260713",
+          "unrealizedPL": 375.00
+        }
+      ]
+    }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+Field notes: `positionId` is a **string**; `quantity` is the **absolute** position size with direction in `side` (`"LONG"` / `"SHORT"`), and is a decimal number (for example 3.0): parse it as a number, not an integer; `price` is the average entry price; `unrealizedPL` is the open P&L. `accountId` appears both on the wrapper entry and inside each position object.
+
+A position frame with `quantity: 0` (and no `side` field) means the position closed — emitted so your client can remove it from its cache. Subsequent snapshots will not include closed positions.
+
+**Applying position frames.** A frame lists only the positions that changed, not the account's whole book, and one frame can carry entries for several accounts. Merge each position into your view by `accountId` + `positionId`: replace it, or remove it when `quantity` is 0. Never replace an account's list with one frame's contents. Snapshot frames (on subscribe, and restatements after the server recovers) have the same shape and are merged the same way. After a reconnect, or after you unsubscribe and subscribe again, clear your positions for every account that subscription covers before applying the new snapshot (or reconcile with `GET /account/positions`): a position that closed while you were not subscribed gets no `quantity: 0` frame.
+
+### Notes / gotchas
+
+- Repeating the same subscription on a connection is acknowledged but does nothing; to force a fresh snapshot, unsubscribe and then subscribe again (or reconnect).
+- **An account with no open positions sends no snapshot frame.** Silence after the `subscribed` ack does not mean the snapshot is still coming. To confirm that an account is flat, read `GET /account/positions`.
+- **Single-account-or-ALL per session** (mutually exclusive). Same resubscribe rule as balances: a conflicting resubscribe is ignored but still acked `OK` — unsubscribe first to change scope.
+- **Event-driven update cadence** — no batching interval.
+- **Flatten events are emitted.** When a position closes (for example, selling 1 contract against a 1-lot long leaves you flat), the feed delivers one final frame for that position with `quantity: 0` and no `side` field. After that the position id no longer appears in subsequent frames. This holds whether the upstream signals the close with an explicit `quantity=0` edit or with a reset that omits the symbol from the new set — both paths surface to the client as the same flat frame. If the connection cannot accept a position frame, the server aborts it; the client observes an abnormal close (1006). Reconnect with backoff, re-subscribe, and reconcile with `GET /account/positions` before treating the local position view as current. Retain periodic reconciliation to detect gaps outside the client connection.
+
+---
+
+## Channel: orderUpdates
+
+**Purpose.** Streams **order state** in real time. Use this to drive an order blotter, monitor parent/child algorithm state, build an execution timeline, or confirm fills and rejections.
+
+The feed is named `orderUpdates`; the aliases `order_updates` and `orders` are also accepted.
+
+### Subscribe payload
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "orderUpdates",
+  "accountId": "ALL",
+  "sendPrior": true,
+  "orderState": "ALL"
+}
+~~~
+
+### Subscribe parameter reference
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `feed` | string | yes | — | `"orderUpdates"`. |
+| `accountId` | string | no | `"ALL"` | Either a specific account id you are permitted on, or the literal `"ALL"` (default) to receive a merged feed across every account you are permitted on. If omitted or blank, behaves as `"ALL"`. A value that fails the account-id format check is rejected with `Invalid accountId`. An account you are not permitted on is rejected with `Forbidden: account not permitted`. No ack follows either error. |
+| `sendPrior` | boolean | no | `true` | Controls the **scope** of the initial replay: `true` includes completed/terminal orders, `false` replays currently-working orders only. An initial replay happens either way — see `sendPrior` semantics below. |
+| `orderState` | enum string | no | `"ALL"` | Which orders you want. **`ALL` is what most integrations want — leave this out.** `ACTIVE` = orders still working. `COMPLETE` = orders that are finished and no longer working. **`COMPLETE` does not mean "filled"** — see the note below. An unrecognized value is rejected with `Invalid orderState`. |
+
+### Single-account vs ALL
+
+The `accountId=ALL` mode is the typical default — most apps want to surface every order the user can see, then group/filter client-side. Specify a specific `accountId` only when you want the server to filter the stream for you (e.g. an account-switcher UI that opens one stream per visible account). When `accountId=ALL` is used, each **leg** carries its own `accountId` (`orders[i].legs[j].accountId`) — route per-leg; the record level identifies the owner via `trader` and `accountsToTrade[]`, not an `accountId` key.
+
+**What ALL covers:** every account you are permissioned to trade. One ALL client unsubscribing never affects other sessions following the same accounts.
+
+**Coverage stays current.** Accounts you gain *after* your ALL subscribe join the stream automatically, normally within a few seconds of the change. If the server misses the change notice, a periodic check adds the account within about 5 minutes. A newly-joined account's existing order states are replayed as ordinary frames (without a `PRIORS_COMPLETE` marker), so tolerate mid-stream state replays for accounts you haven't seen before.
+
+**ALL setup is asynchronous.** The `subscribed` ack acknowledges *receipt* — the per-account upstream streams come up in the background moments later. If nothing arrives when you expected priors, check your effective state with `{"operation":"list"}` and resubscribe if needed.
+
+**Broker users.** A BROKER can place orders both *as themselves* and *for sub-accounts under their book*. ALL covers both: frames arrive for orders placed *by* the broker and for orders placed *on* accounts in the broker's book, without the client enumerating accounts by hand. Regular self-traders see no difference (their userId and account coincide).
+
+### `sendPrior` semantics
+
+An initial replay of order states happens on every subscribe, whether it starts the account's stream on the server or joins one that is already running; `sendPrior` controls its **scope** — `true` includes completed/terminal orders (populate a full blotter), `false` replays currently-working orders only. When the replay for an account finishes, you'll see a marker:
+
+~~~json
+{ "status": "OK", "message": "PRIORS_COMPLETE", "orders": [] }
+~~~
+
+Marker rules to build against:
+
+- **Single-account mode:** one `PRIORS_COMPLETE` after that account's replay.
+- **`ALL` mode:** one `PRIORS_COMPLETE` **per covered account** — a broker with N visible accounts sees up to N+1 markers (accounts plus their own userId key). The markers do not identify their accounts. Neither the first marker nor a quiet period proves that all accounts are complete; reconcile using `GET /order/updates`.
+- **Shared streams:** a session that joins an account stream already active on the server (kept active by another session, or by your own recent `GET /order/updates` calls) gets the same replay, from the server's current view of the account and scoped by its own `sendPrior` and `orderState`, then its own marker. The marker is `PRIORS_COMPLETE` only when that view is verified (and, for `sendPrior=true`, includes completed orders); otherwise it is `PRIORS_FAILED`. When the only reason is that the shared stream carries no completed orders (it was opened with `sendPrior=false`), no recovery follows: read completed orders with `GET /order/updates` (`orderState=COMPLETE` or `ALL`). A replayed order can arrive again as a live frame, so apply frames as state. Replay frames and the marker can arrive before the `subscribed` ack. An account added to an `ALL` subscription later is replayed without a marker, but like every covered account it can still cause a `PRIORS_FAILED` later (see below).
+- **`PRIORS_FAILED`** can replace `PRIORS_COMPLETE` or arrive later on an active stream. It means the account's replay or current view could not be verified; it does **not** mean the account has no orders. The marker still has `status: "OK"` and `orders: []`, so inspect `message` and keep your existing orders marked unverified. The server retries recovery and publishes ordinary order frames when successful; it does not guarantee another `PRIORS_COMPLETE`. Reconcile using `GET /order/updates` as the service recovers. A `503` or a missing order is not proof that an order never existed. A read the trading service does not answer in full gets a `503`, never a shorter list, but a `200` can still lag: a single-account read can be answered from the server's cache (see section 7.1 of the [Reconciliation Guide](reconciliation-guide.md)), and a frame sent after the read was built can reach you before its response. An order a read missed that then appears on the stream is live. An order the server stops tracking, however, gets no final frame. After a `PRIORS_FAILED`, treat an order you hold as working as no longer tracked only when it is missing from two reads made a few seconds apart, each without `limit` and with `orderState=ALL` (the default), and no frame for it arrived after you sent the first. No longer tracked means the server will send nothing more for it; it does not show whether the order was canceled or executed, so check `GET /account/fills` and your positions before acting on it (for example, before placing it again). Among other cases, `PRIORS_FAILED` is sent on an active stream when:
+  - **an account is reset** while the server holds orders for it, or has not yet verified its view of them (see *After an account reset* below);
+  - **a re-read of the account finds that the trading service no longer has an order that had been sent as working.** Such an order is noticed only when the server re-reads the account (after a connection gap, a trading-service restart, a failed replay or an account reset), not when it disappears. It gets no further frame and is no longer listed by `GET /order/updates`.
+- **Markers can repeat and arrive in any order.** More than one can arrive for the same subscription, and a `PRIORS_FAILED` can even come before the replay and be followed by `PRIORS_COMPLETE`, which does not cancel it. Apply every frame as order state, treat each `PRIORS_FAILED` as a reason to reconcile, and debounce those reconciles: when the account service starts, one can arrive for each covered account. Markers do not identify an account, so an `ALL` subscriber cannot use them to establish completeness per account; on a `PRIORS_FAILED` it should reconcile its whole scope (`GET /order/updates?accountId=ALL`).
+- **After a connection gap** the server re-reads each account and sends the orders that changed as ordinary frames. A `sendPrior=false` stream also receives orders that were placed and finished inside the gap, but not orders that had already finished before the server began following the account. A working order the trading service no longer has any record of gets no final frame: it is dropped from `GET /order/updates`, and open streams receive `PRIORS_FAILED` (see above). While the connection over which the server receives order changes is down, `GET /order/updates` and `GET /order/{orderId}` answer `503` with `Retry-After`; once it is back, until an account has been re-read, `GET /order/updates` for it is answered from the trading service directly rather than from the server's cache.
+- **After an account reset** (including a demo-account reset) open streams that may hold the account's orders first receive `PRIORS_FAILED`. The server then re-reads the account and sends, as ordinary frames, its working orders plus completed orders, whatever `sendPrior` you asked for: at least every order completed since the server began following the account. That can be earlier than your own subscription, so expect repeats of states you already have and completed orders you never saw, and apply them as state (your `orderState` filter still applies). Until that re-read finishes, `GET /order/updates` is answered from the trading service directly. Orders the reset removed still get no final frame; reconcile as described under `PRIORS_FAILED` above.
+
+### Order update frame
+
+Each frame carries the same envelope shape produced by `GET /order/updates` — an outer `orders[]` array of order records, where each record contains envelope-level fields and a `legs[]` array of legs.
+
+~~~json
+{
+  "status": "OK",
+  "message": "OK",
+  "orders": [
+    {
+      "orderType": "ORDER",
+      "orderId": "234234",
+      "trader": "1234567893",
+      "accountsToTrade": ["1234567890"],
+      "updateTime": "2026-07-19T23:32:02.353000000Z",
+      "legs": [
+        {
+          "role": "MAIN",
+          "isTrail": false,
+          "legId": "987654321",
+          "accountId": "1234567890",
+          "exchSym": "XCME:ES.Z26",
+          "side": "BUY",
+          "kind": "LIMIT",
+          "duration": "DAY",
+          "quantity": 5.0,
+          "limitPrice": 5398.50,
+          "filledQuantity": 2,
+          "avgFillPrice": 5398.50,
+          "status": "PARTIALLY_FILLED",
+          "updateTime": "2026-07-19T23:32:02.353000000Z",
+          "fills": [
+            { "exchSym": "XCME:ES.Z26", "fillTime": "2026-07-19T23:32:02.100000000Z", "sessionDate": "2026-07-19", "fillQuantity": 1, "fillPrice": 5398.50 },
+            { "exchSym": "XCME:ES.Z26", "fillTime": "2026-07-19T23:32:02.250000000Z", "sessionDate": "2026-07-19", "fillQuantity": 1, "fillPrice": 5398.50 }
+          ]
+        }
+      ]
+    }
+  ]
+}
+~~~
+
+Optional keys (`positions`, `positionsAccount`, a leg's `fills`) are **absent** when there is nothing to report — an empty array is never emitted. Test for presence before dereferencing.
+
+A leg's `quantity` is a decimal number (for example 5.0); parse it as a number, not an integer.
+
+> **Wire-shape notes (2026-07-21 cleanup).**
+> * Timestamp fields (`updateTime`, leg `updateTime`, `fillTime`) are RFC 3339
+>   strings in one uniform format with a fixed 9-digit fraction. The pre-cleanup
+>   wire emitted raw epoch integers on mixed units (nanos for order/fill/position
+>   timestamps — which silently truncate in JavaScript past 2^53 − 1 — and millis
+>   for the leg). The leg `updateTime` source has millisecond resolution, so its
+>   sub-millisecond digits are always zero.
+> * Each fill carries a `sessionDate` (ISO `yyyy-MM-dd`) taken from the order
+>   leg's most recent update. For DAY orders this is the fill's session —
+>   resolving the fillTime-vs-session ambiguity around session close; for
+>   multi-session (GTC) orders, earlier-session fills carry the latest
+>   session's date.
+> * A rejected or canceled leg carries a `statusMsg` when the exchange or
+>   engine supplied a reason — usually a human-readable sentence, occasionally
+>   a short code-like token. Absent on happy-path legs.
+> * Records echo any client-supplied `clOrdId` from `/order/place` — use it to
+>   re-associate orders after a reconnect (see the
+>   [Reconciliation Guide](reconciliation-guide.md)).
+> * The inner list of legs is named `legs`, and the leg identifier is `legId`.
+>   Both were emitted alongside legacy keys `orders` and `subOrderId` until
+>   2026-08-18; those legacy keys have been removed. Note the outer frame
+>   envelope is still `orders` — it is a list of order records, not legs.
+> * `positionsAccount` is emitted only for the POSITION_ORDER /
+>   POSITION_STOP_LOSS / POSITION_TAKE_PROFIT order types. Previously it could
+>   appear (populated — the key was always omitted when empty) on any order
+>   type that had received account-position data; other order types no longer
+>   emit it at all.
+
+### Notes / gotchas
+
+- **One `orderUpdates` subscription per session.** A resubscribe does **not** change scope: a conflicting resubscribe (different account, or ALL↔specific) is ignored — yet still acked `OK` — and a same-scope resubscribe is an idempotent no-op that also ignores a changed `sendPrior`/`orderState`. To change anything, unsubscribe first, then subscribe fresh.
+- **Handle both `PRIORS_COMPLETE` and `PRIORS_FAILED`.** Continue processing incoming order state after either marker. Keep an unverified view marked as such and reconcile it; do not wait for a later `PRIORS_COMPLETE`, which is not guaranteed. `PRIORS_FAILED` can also arrive mid-stream, more than once (for example after an account reset). See the marker rules under `sendPrior` semantics.
+- **Reconnect:** re-subscribe on the new connection to repopulate state (`sendPrior=true` for the full blotter including terminal orders).
+- **Acknowledgement echo:** the `subscribed` ack frame includes an `accountId` field echoing the **requested** scope (`"ALL"` or the specific id) — it is not proof the scope took effect (see the resubscribe rule above). Verify effective scope with `{"operation":"list"}`.
+- **`fills[]` lives at the LEG level**, not the record level — it is on each entry inside `legs[]`, not on the outer record. A common parsing mistake is to look for `orders[i].fills` and conclude fills are missing; the correct path is `orders[i].legs[j].fills`. Each fill carries `exchSym`, `fillQuantity`, `fillPrice`, `fillTime`, and (when the session is known) `sessionDate`. Aggregated totals (`filledQuantity`, `avgFillPrice`) sit on the leg next to `fills[]`.
+- **If you want fills, do not set `orderState` at all.** This is the single most common mistake on this feed, so it is worth being blunt about.
+
+  `orderState` filters *which order frames* you are sent, and **`COMPLETE` does not mean "filled"**. A frame passes `COMPLETE` only when every leg of the order has finished: `FILLED`, `CANCELED`, `REJECTED`, `EXPIRED` or `ORDER_NOT_FOUND`. So `COMPLETE` sends nothing while any leg is still working: no fills as they happen on an order that is still working, and nothing for an order whose entry has filled and left you holding a position while its stop-loss or take-profit leg is still working or waiting to trigger. You see such an order only once its last leg has finished. If you subscribe with `orderState:"COMPLETE"` expecting fill notifications, you can watch your balances and positions move while `orderUpdates` stays silent until the whole order has finished.
+
+  Use the default (leave `orderState` out):
+
+  ~~~json
+  {"operation":"subscribe","feed":"orderUpdates","accountId":"ALL"}
+  ~~~
+
+  (`sendPrior` defaults to `true`, so the initial replay also includes completed orders; send `"sendPrior":false` only if you want that initial replay to contain working orders alone.)
+
+  Fills arrive inside the order legs as `fills[]` — there is no separate "fills" feed to subscribe to.
+
+- **`orderState=ACTIVE` stops sending an order once every leg has finished.** A frame passes `ACTIVE` only while at least one leg of the order is still working. So you do see an entry leg's fill while the order's stop-loss or take-profit leg is still working, but never the update that finishes the order, such as the FILLED frame of a plain order or a bracket's final exit update. If you filter to `ACTIVE` you will see the order while it works and then nothing when it completes. The same filter applies to REST `GET /order/updates?orderState=ACTIVE` for consistency. For an "active blotter" plus fill notifications, subscribe once with the default `ALL` and drive both views from that one stream, rather than opening two filtered subscriptions.
+- **WebSocket and REST `GET /order/updates` deliver identical fill data** — same conversion code, same JSON shape. If you see fills on REST but not on WS for the same order, check `orderState` on your subscribe message first.
+
+---
+
+## Channel: indicators
+
+**Purpose.** Server-computed OHLCV bars for a symbol with configurable bar type, interval, and history depth. Use this to drive charts, technical indicators, backtest replay.
+
+> **Two modes.** This section documents the **bar mode**: a plain bar-spec subscribe like the one below streams OHLCV bars (optionally with a `greeks` selector to stream option greeks on that bar cadence instead). If the subscribe message carries an `indicator` name or a `formula` key, the server instead streams live values of a **catalog indicator** (SMA, RSI, MACD, ...) — that mode's subscribe/ack/value-frame shapes are documented in the [Indicators API guide](indicators-api.md), and its subscriptions share this channel's per-user cap and `indicatorId`-based unsubscribe.
+
+This channel's `subscribed` ack returns server-generated metadata you must capture (`indicatorId`) — as do the generic `indicator` and `optionAnalytics` feeds, which follow the same pattern.
+
+### Subscribe payload
+
+~~~json
+{
+  "operation": "subscribe",
+  "feed": "indicators",
+  "symbol": "ES.Z26",
+  "barType": "TIME",
+  "eventAmt": 1,
+  "eventUnit": "MINUTE",
+  "barsToLoad": 500,
+  "wantsProvisional": false
+}
+~~~
+
+### Subscribe parameter reference
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `feed` | string | yes | — | `"indicators"`. |
+| `symbol` | string | yes | — | Symbol-only or exchange-qualified. |
+| `barType` | enum string | no | `TIME` | `TIME`, `TICK`, `VOLUME`, `RANGE`, `HEIKIN_ASHI`, `RENKO`, `KAGI`, `LINE_BREAK`, `POINT_FIGURE`. |
+| `eventAmt` | number | no | `1` | With `eventUnit` defines bar size (e.g. 5/MINUTE = 5-min bars). |
+| `eventUnit` | enum string | no | event-count | `TICK`, `MINUTE`, `HOUR`, `DAY`. **Always pass this for `TIME`/`HEIKIN_ASHI` bars** — when omitted, the engine falls back to event-count pacing, so a "TIME" subscribe without `eventUnit` does not produce time-based bars. |
+| `priceAmt` | number | no | `1` | Used by range-based bar types. |
+| `priceUnit` | enum string | no | `POINTS` | `POINTS`, `PRICEPCT`, `TICK`, `MINUTE`, `HOUR`, `DAY`. |
+| `barsToLoad` | integer | no | `500` | Historical bars before live updates. In bars mode, values from 1 to 21 are raised to 22; 0 or a negative value means the default. With `greeks`, the default is 30. |
+| `wantsProvisional` | boolean | no | `false` | If `true`, the currently-forming bar is also streamed before it closes. |
+| `greeks` | string[] or `"ALL"` | no | — | Option contracts only. Switches this subscription from bars to option greeks (ack `kind: "optionGreeks"`; `["delta","gamma"]` selects specific greeks, `"ALL"` = all of them). Greeks are computed on time bars, not on the `barType` you send; see [Option greeks on bars](#option-greeks-on-bars). |
+
+### `barType` × parameter cheat sheet
+
+| Bar type | Driven by | Use `eventAmt`/`eventUnit` for | Use `priceAmt`/`priceUnit` for |
+|---|---|---|---|
+| `TIME` | wall-clock | bar duration | — |
+| `TICK` | trade count | ticks per bar | — |
+| `VOLUME` | contracts | volume per bar | — |
+| `RANGE` | price movement | — | range size |
+| `HEIKIN_ASHI` | wall-clock smoothed | bar duration | — |
+| `RENKO` | price movement | — | brick size |
+| `KAGI` | price reversal | — | reversal size |
+| `LINE_BREAK` | close-vs-extreme | line count | — |
+| `POINT_FIGURE` | price movement | `eventAmt` = reversal box count (default 1; classic P&F uses 3; `eventUnit` ignored) | box size |
+
+### Subscribed acknowledgement
+
+~~~json
+{
+  "operation": "subscribed",
+  "feed": "indicators",
+  "status": "OK",
+  "message": "OK",
+  "indicatorId": "Bars_2f8a91c4-7d3e-4b6a-9c01-5e8f2a7d4b19",
+  "symbol": "XCME:ES.Z26",
+  "barType": "TIME",
+  "kind": "bars",
+  "valueNames": ["date", "open", "high", "low", "close", "volume", "tradeCount", "delta"],
+  "valueTypes": ["date", "number", "number", "number", "number", "number", "number", "number"]
+}
+~~~
+
+`valueNames` / `valueTypes` describe the columns in each bar row (note compact wire keys below).
+The ack carries the `symbol` in its canonical form (e.g. `XCME:ES.Z26`), whatever spelling you
+sent, and the `barType` you subscribed with. `kind` tells you what this
+`indicatorId` will stream: `"bars"` for OHLCV subscriptions, `"optionGreeks"` when a `greeks`
+selector was passed, `"indicator"` for generic catalog-indicator subscriptions.
+
+> **Correlate acks by content, not by arrival order.** If you send several subscribes in quick
+> succession (e.g. re-establishing subscriptions after a reconnect), data frames belonging to an
+> earlier subscription may arrive *between* the acks of later ones. Match each ack to your request
+> using its canonical `symbol` + `barType` (and record its `indicatorId`), never by "this ack is the
+> next frame after my request". Bar frames also carry `indicatorId` + `symbol`, so frame routing
+> never depends on ordering.
+
+### Bar snapshot frame
+
+Historical bars arrive as one or more snapshot frames (`isSnapshot=true`):
+
+~~~json
+{
+  "indicatorId": "Bars_2f8a91c4-7d3e-4b6a-9c01-5e8f2a7d4b19",
+  "symbol": "XCME:ES.Z26",
+  "barType": "TIME",
+  "isSnapshot": true,
+  "provisional": false,
+  "bars": [
+    { "t": 1766009400000, "o": 5398.25, "h": 5400.00, "l": 5397.50, "c": 5399.75, "v": 1234, "tc": 567, "d": 42 },
+    { "t": 1766009460000, "o": 5399.75, "h": 5400.50, "l": 5399.25, "c": 5400.25, "v": 980,  "tc": 412, "d": 18 }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+Frames carry the `symbol` in the same canonical form as the ack (e.g. `XCME:ES.Z26`), not the spelling you subscribed with. Demux frames on `indicatorId`.
+
+Bar row keys (compact for bandwidth):
+
+| Key | Meaning | Type |
+|---|---|---|
+| `t` | bar **end/completion** time, epoch ms (time-based bars: the bar-close boundary; event-driven bars: the time of the last trade in the bar) | long |
+| `o` | open | number |
+| `h` | high | number |
+| `l` | low | number |
+| `c` | close | number |
+| `v` | volume | long |
+| `tc` | trade count | long |
+| `d` | delta (signed buy-vs-sell volume) | number |
+| `p` | provisional flag (true on in-progress bars) | bool |
+
+Any of `o`/`h`/`l`/`c`/`v`/`tc`/`d` may be absent — omitted means "no value", not zero.
+
+### Bar live update frame
+
+After history loads, live frames have `isSnapshot: false`. If `wantsProvisional: true`, you'll *also* see in-progress updates:
+
+~~~json
+{
+  "indicatorId": "Bars_2f8a91c4-7d3e-4b6a-9c01-5e8f2a7d4b19",
+  "symbol": "XCME:ES.Z26",
+  "barType": "TIME",
+  "isSnapshot": false,
+  "provisional": true,
+  "bars": [
+    { "t": 1766009580000, "o": 5400.75, "h": 5401.25, "l": 5400.50, "c": 5401.00, "v": 145, "tc": 68, "p": true }
+  ],
+  "status": "OK",
+  "message": ""
+}
+~~~
+
+The frame-level `provisional` flag only tells you that the update this frame belongs to includes a provisional row. A frame can carry finalized rows and the forming row together, so decide row by row with `p`.
+
+**Provisional `t` values are in-progress update times, not the final bar time.** Successive provisional frames for the same forming bar carry increasing `t` values; the finalized (non-provisional) bar arrives with its own completion-time `t`. Treat the single `p: true` bar per indicator as "the forming bar": replace your previous provisional regardless of `t`, and drop it when the finalized bar arrives.
+
+### Option greeks on bars
+
+With `greeks`, the subscription streams option greeks instead of bars:
+
+- Greeks are computed on time bars of the option: `eventAmt` (default 1) × `eventUnit` (`MINUTE` by default, `HOUR` or `DAY`; `TICK` is treated as `MINUTE`). `barType`, `priceAmt` and `priceUnit` do not change the calculation, but if you send them they must be valid values; the ack and frames echo the `barType` you sent (`TIME` if omitted). `barsToLoad` defaults to 30.
+- `greeks` names (any case): `delta`, `gamma`, `theta`, `vega`, `rho`, `vanna`, `vomma`, `charm`, `dualDelta`, `dualGamma`, `dualVanna`, `dualCharm`, `crossGamma`, `lambda`, `vegaBleed`. Send an array of names, or a single name as a string. `"ALL"`, `true` or an empty array streams all of them. Unrecognized names are ignored; if none is recognized, all are streamed. Any `greeks` value other than `null` turns this mode on. **Always include `delta` when you list greeks:** frames are triggered by `delta`, so a list without it (for example `["gamma"]`) produces no frames. The ack's `valueNames` lists the greeks you will receive, plus `impliedVol`.
+- There are no history frames. Each frame carries the latest values and is sent when `delta` changes or a new bar forms. `asOf` is the time of the bar the values were computed on (for a bar still forming, its latest update time), in UTC epoch milliseconds; `provisional` is `true` while that bar is still forming (values from a forming bar are sent only with `wantsProvisional: true`). `impliedVol` is included whenever it can be computed; a greek that cannot be computed is left out of `greeks`. When the greeks cannot be computed at all, no frame is sent; this mode does not send a `BLANKED` frame, so judge staleness by `asOf`.
+
+~~~json
+{
+  "indicatorId": "Opt_9e14c2a7-5d3b-4c8a-8f01-6a2e7d4b1902",
+  "symbol": "XCME:ES.U27.C7550",
+  "barType": "TIME",
+  "asOf": 1766009460000,
+  "provisional": false,
+  "impliedVol": 0.1417,
+  "greeks": { "delta": 0.5213, "gamma": 0.0021, "theta": -0.8734, "vega": 1.2045 },
+  "status": "OK"
+}
+~~~
+
+### Unsubscribe payload
+
+You **must** pass the `indicatorId` from the subscribe ack:
+
+~~~json
+{
+  "operation": "unsubscribe",
+  "feed": "indicators",
+  "indicatorId": "Bars_2f8a91c4-7d3e-4b6a-9c01-5e8f2a7d4b19"
+}
+~~~
+
+If you omit `indicatorId`, the server unsubscribes *all* indicator subscriptions on the current session.
+
+### Notes / gotchas
+
+- **Per-user cap default 100** distinct active indicator subscriptions. Hitting it produces the structured `SUBSCRIPTION_LIMIT` error (see Error frame).
+- **One indicator per subscribe** — for 5 different bar configurations on the same symbol, send 5 separate subscribe messages. **Indicator subscribes are NOT idempotent:** repeating an identical subscribe creates a second subscription with a new `indicatorId` (doubling your frames and consuming the cap) — unsubscribe duplicates by id.
+- **Bar history can be large.** A `barsToLoad: 5000` request will arrive as multiple frames of up to 200 bars each.
+- **Provisional updates arrive on a ~500 ms cadence** per indicator (not per-tick); finalized event-driven bars can burst with trade activity. Throttle rendering rather than re-drawing every frame.
+- **Server-generated `indicatorId`** is opaque — don't try to parse it.
+- **Errors after the connection is open.** If your token has expired, a new subscribe is refused with the `AUTH_EXPIRED` error frame and the socket stays open (see **Token expiry while connected**). A revoked session is closed with code 1008 (see **Authorisation changes**). If a service this connection needs was not available when it opened, indicator and option-analytics subscribes get an error frame with `message` `Server unavailable`; the socket stays open, but this connection will keep refusing them, so close it and reconnect with backoff.
+
+---
+
+## Channel: liquidations
+
+**Purpose.** Live progress of the liquidation runs you started, with `POST /order/flatten` or (brokers) `POST /risk/liquidateAccounts`. `POST /risk/liquidateAccounts` answers once the work has been accepted and started. `POST /order/flatten` waits for the flatten only for a limited time and can answer while it is still working. This feed reports each account as it finishes. Any trading login (role `CLIENT` or above) may subscribe. You only ever receive your own runs; there is no parameter for anyone else's.
+
+The feed is named `liquidations`; the alias `liquidation_runs` is also accepted.
+
+### Subscribe, ack and unsubscribe
+
+Subscribe (no parameters): `{"operation":"subscribe","feed":"liquidations"}`. Ack: `{"operation":"subscribed","feed":"liquidations","status":"OK","message":"OK","count":1}`. Unsubscribe: `{"operation":"unsubscribe","feed":"liquidations"}`. `list` always includes `"liquidations": {"subscribed": true|false}`.
+
+### Frames
+
+Every frame carries `"feed":"liquidations"`, an `operation`, the `runId` and `requestedBy`:
+
+- `begin`: a run started. Carries `targeted` (the number of accounts it will work on), `total` (how many accounts the run holds so far; this can be 0 on `begin`), `startedAt` (ISO-8601 UTC) and `targets` (`groups[]`, `accounts[]`).
+- `progress`: the counts `completed`, `total`, `succeeded`, `failed`, `pending` and `inProgress`. Sent at most about once a second.
+- `accounts`: `accounts[]` of `{accountId, status}`, up to 500 per frame. `status` is `PENDING`, `IN_PROGRESS`, `SUCCEEDED` or `FAILED`. `FAILED` means the account did not end up flat on its own and someone needs to look at it.
+- `end`: the run is finished, and nothing more is sent for this `runId`. Carries `completedAt`, `durationMs`, `counts` (`total`, `completed`, `pending`, `inProgress`, `succeeded`, `failed`), `run` (the same run object as `GET /risk/liquidationRuns/{runId}`), `succeededAccounts[]` and `failedAccounts[]`.
+
+### Notes / gotchas
+
+- **No snapshot.** Frames start with the next change. On connect or reconnect, read `GET /risk/liquidationRuns` first. A run that is already under way appears on the feed from its next `accounts` or `progress` frame.
+- **Missed frames are not replayed.** If a frame cannot be delivered, the connection is closed (1006). Reconnect, resubscribe, and confirm the outcome with `GET /risk/liquidationRuns/{runId}`. A disconnect does not mean the liquidation failed. Never start another liquidation because of one.
+- **Errors carry `feed`.** `{"operation":"error","feed":"liquidations","status":"ERROR","message":"Access denied","code":"ACCESS_DENIED"}` means your login has no trading role. `"message":"Liquidation run feed is unavailable"` with `"code":"UPSTREAM_UNAVAILABLE"` means the feed could not be started; retry later. No ack follows either error.
+
+---
+
+## Channel: adminrisk (brokers)
+
+For broker logins (role `BROKER` or above) that also hold the risk-viewing permission (`can_view_risk`). It streams live risk rows for every account you may view. Subscribe: `{"operation":"subscribe","feed":"adminrisk","snapshot":true}`. `snapshot` defaults to true; set it to false to receive live updates only. Frames: `{"feed":"adminrisk","operation":"snapshot","batchIndex":0,"batchCount":8,"accounts":[...]}` (the initial snapshot, in one or more batches), `{"feed":"adminrisk","operation":"update","accounts":[...]}` (changes, batched about every 100 ms) and `{"feed":"adminrisk","operation":"reset"}` (discard every stored row and rebuild from the snapshot that follows). Key rows by `accountId` plus `subAccount`, and apply them in arrival order. The row fields and examples are in [`GET /v3/stream/spec`](/v3/stream/spec). Without the permission you get the error `Forbidden: missing permission can_view_risk`. Below `BROKER` you get `Access denied: BROKER or higher required` with code `ACCESS_DENIED`. If your permission or account scope changes while you are subscribed, you receive a reset, or the connection is closed with 1008 `Risk authorization changed; reconnect`. If the risk data source restarts during your subscribe or snapshot, the connection is closed with 1012 `Risk source changed; reconnect`. Either close ends every subscription on the connection: discard any partial snapshot, reconnect and resubscribe. Unsubscribe with `{"operation":"unsubscribe","feed":"adminrisk"}`. `list` shows `"adminrisk": {"subscribed": true, "upstreamActive": true}`; `upstreamActive: false` means the server's risk source is not connected and no updates will arrive.
+
+---
+
+## Channel-error semantics (all feeds)
+
+A subscribe request that fails role/permission checks receives a single error frame (`message` beginning `Forbidden`, or, on the `adminrisk` and `liquidations` feeds, `Access denied` with `code: "ACCESS_DENIED"`) and no `subscribed` ack — the two do not both fire. Prior to July 2026 such a request could produce both the error frame AND a spurious `subscribed` ack; clients written against that behavior should treat the ack as advisory and gate on absence of a preceding error frame. Note this all-or-nothing rule applies to the *pre-processing* checks (auth, role, permission); see the Error-frame section for the partial-success behavior of multi-symbol subscribes, and the per-channel notes for account-feed resubscribes that are ignored-but-acked.
+
+---
+
+## Quick reference: feed shape summary
+
+| Feed | Scope | Snapshot? | Update model | Top-level frame key | Per-user cap |
+|---|---|---|---|---|---|
+| `depth` | symbol | yes | snapshot + delta-of-changed-fields | `Depths` | 20 symbols |
+| `quotes` | symbol | yes | snapshot + delta-of-changed-fields | `Quotes` | 1000 symbols |
+| `trades` | symbol | no | event stream | `Trades` | 1000 symbols |
+| `balances` | account | yes | full balance set on each change | `balances` | 1 per session |
+| `positions` | account | yes | changed positions only; merge by `accountId` + `positionId` | `positions` | 1 per session |
+| `orderUpdates` | account | initial replay (`sendPrior` widens scope) | per order update | `orders` | 1 per session |
+| `indicators` (bar mode) | symbol + bar config | yes (history) | bar updates with `isSnapshot` flag | `bars` | 100 indicators |
+| `indicators` (greeks mode) | option symbol + bar config | no history (latest value once computed) | greek/IV set per change (de-duplicated) | `greeks`, demuxed by per-frame `indicatorId` | shares the 100-indicator cap |
+| `indicator` (generic catalog mode) | symbol + indicator name/params, or a `formula` | yes (initial value once computed) | value updates as the indicator recomputes | `value`/`values`, demuxed by per-frame `indicatorId` | shares the 100-indicator cap |
+| `optionAnalytics` | option symbol | yes (initial value once computed) | full greek/IV/surface set per change (de-duplicated) | flat frame, demuxed by per-frame `indicatorId` | 50 subscriptions |
+| `liquidations` | your own liquidation runs | no | `begin` / `progress` / `accounts` / `end` per run | `feed: "liquidations"` + `operation` | 1 per session |
+| `adminrisk` | every account your broker login may view | yes (unless you send `"snapshot": false`) | `snapshot` / `update` rows; `reset` means rebuild | `feed: "adminrisk"` + `operation` | 1 per session |
+
+All of these feeds multiplex over a single `/stream` connection. Open one socket, subscribe to whichever you need, demux on inbound frames by their distinguishing top-level key.
+</script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  <script>
+    (function () {
+      // Hide our own toolbar when this page is rendered inside the main /v3/docs iframe —
+      // the parent already shows a toolbar and we don't want a doubled one.
+      try { if (window.self !== window.top) document.body.classList.add("embedded"); } catch (e) {}
+      var raw = document.getElementById("streamingDocsMarkdown").textContent;
+      // Rewrite cross-guide links "(other-guide.md)" -> "(/v3/guides?name=other-guide)", carrying
+      // through an optional "#anchor" — same rule as the guides page.
+      raw = raw.replace(/\(([a-z0-9\-]+)\.md(#[a-z0-9\-]*)?\)/g, "(/v3/guides?name=$1$2)");
+      var html = window.marked.parse(raw, { gfm: true, breaks: false });
+      document.getElementById("docsBody").innerHTML = html;
+      // A /v3/docs link followed inside the docs page's Streaming frame loaded the whole docs page
+      // inside the frame (a second top bar). Open those links in the full window instead.
+      document.querySelectorAll('#docsBody a[href^="/v3/docs"]').forEach(function (a) { a.target = "_top"; });
+      // marked@12 emits no heading ids — assign GitHub-style slugs (same rule as the guides page)
+      // so the sidebar links and inbound "#anchor" links resolve.
+      var seen = {};
+      document.querySelectorAll("#docsBody h1,#docsBody h2,#docsBody h3,#docsBody h4,#docsBody h5,#docsBody h6").forEach(function (h) {
+        if (h.id) return;
+        var base = h.textContent.toLowerCase().replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
+        var id = base, n = 1;
+        while (id && seen[id]) { id = base + "-" + (n++); }
+        if (id) { seen[id] = true; h.id = id; }
+      });
+      // Build the section sidebar from h2/h3 headings.
+      var nav = document.getElementById("navItems");
+      var heads = Array.prototype.slice.call(document.querySelectorAll("#docsBody h2, #docsBody h3"));
+      heads.forEach(function (h) {
+        var a = document.createElement("a");
+        a.textContent = h.textContent;
+        a.href = "#" + h.id;
+        if (h.tagName === "H3") { a.className = "h3"; }
+        a.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          h.scrollIntoView({ behavior: "smooth", block: "start" });
+          history.replaceState(null, "", "#" + h.id);
+        });
+        nav.appendChild(a);
+      });
+      // Scrollspy: highlight the section currently at the top of the viewport.
+      var links = nav.getElementsByTagName("a");
+      function spy() {
+        var cur = 0;
+        for (var i = 0; i < heads.length; i++) {
+          if (heads[i].getBoundingClientRect().top <= 90) { cur = i; } else { break; }
+        }
+        for (var j = 0; j < links.length; j++) {
+          links[j].classList.toggle("active", j === cur);
+        }
+      }
+      if (heads.length > 0) {
+        window.addEventListener("scroll", spy, { passive: true });
+        spy();
+      }
+      // Honour a #hash we may have been loaded with, now that heading ids exist.
+      if (location.hash) {
+        var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        if (target) { target.scrollIntoView(); }
+      }
+    })();
+  </script>
+</body>
+</html>
