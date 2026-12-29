@@ -5,6 +5,17 @@
     [memory]
     listen    = "127.0.0.1:2496"                  # aitrader-memory's HTTP API (loopback)
     state_dir = "~/.local/state/aitrader/memory"  # memory.db and the service's cursors
+    situations = "aitrader_smallcaps.situations"  # optional: the app's module that defines
+                                                  # its trader's situations (situations.py)
+    count_from = "2026-12-16T19:38:00+00:00"      # optional: count only trades opened from here
+
+count_from: the trader's record (its records by situation, its stop-move
+counts, its trades in a stock at the gate) counts only the closed trades
+opened at or after this moment (ISO, with its offset). What the system did
+before a fundamental change to it says nothing about how it trades now. Its
+trades before stay in the account's fills, and their experiences, the
+trader's own words, stay in the store and can still be recalled. Empty: every
+trade counts.
 
 The table's presence turns memory on for an instance: without it
 aitrader-memory refuses to start, `docker/agent-run` registers no hooks, and
@@ -20,7 +31,23 @@ from aitrader.broker import config as broker_config
 DEFAULTS = {
     "listen": "127.0.0.1:2496",
     "state_dir": "~/.local/state/aitrader/memory",
+    "situations": "",
+    "count_from": "",
 }
+
+
+def parse_count_from(value, path):
+    """count_from as an aware datetime, or None for every trade."""
+    if not value:
+        return None
+    from datetime import datetime
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(f"{path} [memory]: count_from {value!r} is not an ISO time") from None
+    if at.tzinfo is None:
+        raise ValueError(f"{path} [memory]: count_from {value!r} has no offset (write ...+00:00)")
+    return at
 
 
 def load(path=None):
@@ -38,6 +65,7 @@ def load(path=None):
             raise ValueError(f"{path} [memory]: unknown keys {sorted(unknown)}")
         memory = {**DEFAULTS, **section}
         memory["state_dir"] = os.path.expanduser(memory["state_dir"])
+        memory["count_from"] = parse_count_from(memory["count_from"], path)
     control_db = None
     if "control" in data:
         from aitrader.control import config as control_config

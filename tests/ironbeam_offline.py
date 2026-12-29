@@ -143,6 +143,8 @@ def main():
     v2_brackets()
     v3_orders()
     stream_ticks()
+    ledger_against_listing()
+    bars_two_passes()
     config()
 
     print(f"\n{'ALL PASS' if FAILED == 0 else f'{FAILED} FAILED'}")
@@ -326,6 +328,39 @@ def v3_orders():
           and ib.owner("901", {"clOrdId": "someone-else"}) is None)
     check("the clOrdId carries client id and order_ref", ib.client_tag(trader, "breakout") == "ai30:breakout")
 
+    print("\nv3 exits on the position (oca_group):")
+    leg = {"role": "POSITION_STOP_LOSS", "legId": "L-950", "exchSym": "XCME:MES.H27", "side": "SELL", "quantity": 2.0,
+           "kind": "STOP", "stopPrice": 7306.75, "duration": "DAY", "status": "NEW", "filledQuantity": 0}
+    stop = {"orderId": "950", "orderType": "POSITION_STOP_LOSS", "clOrdId": "ai30:cp:9:stop", "legs": [leg]}
+    rows = w.leg_rows(stop)
+    check("one standing alone is one row under its own id", [r["orderId"] for r in rows] == ["950"], str(rows))
+    check("and says it is linked to the position", ib.trade_dict(rows[0], {}, 30).get("linked_exit") is True
+          and "linked_exit" not in ib.trade_dict(w.leg_rows(V3_FAST)[0], {}, 30))
+    sent, position = [], [2.0]
+    saved = ib.held, ib.place_v3, ib.POSITION_WAIT_SEC, ib.SESSION
+    ib.held, ib.POSITION_WAIT_SEC = (lambda symbol: position[0]), 0.0
+    ib.place_v3 = lambda order: sent.append(order) or "951"
+    ib.SESSION = type("S", (), {"account": staticmethod(lambda: "1")})()
+
+    def exit_order(action, quantity, kind, limit=None, stop=None):
+        return ib.place_exit_v3(trader, "XCME:MES.H27", action, quantity, kind, limit, stop, "cp:9:x")
+    try:
+        exit_order("SELL", 2, "STP", stop=7306.75)
+        exit_order("SELL", 2, "LMT", limit=7427.25)
+        check("a stop and a target go out as exits on the position, at absolute prices",
+              [(o["orderType"], o["legs"][0].get("stopPrice"), o["legs"][0].get("limitPrice")) for o in sent]
+              == [("POSITION_STOP_LOSS", 7306.75, None), ("POSITION_TAKE_PROFIT", None, 7427.25)], str(sent))
+        check("one on the wrong side of the position is refused",
+              refused(exit_order, "BUY", 2, "STP", stop=7500.0) is not None)
+        check("one for more than is held is refused", refused(exit_order, "SELL", 3, "STP", stop=7306.75) is not None)
+        position[0] = 3.0
+        check("an entry that filled again meanwhile does not refuse the stop", exit_order("SELL", 2, "STP", stop=7306.75))
+        position[0] = 0.0
+        check("with no position it is refused", refused(exit_order, "SELL", 2, "STP", stop=7306.75) is not None)
+        check("a stop-limit is refused", refused(exit_order, "SELL", 2, "STP LMT", limit=1.0, stop=1.0) is not None)
+    finally:
+        ib.held, ib.place_v3, ib.POSITION_WAIT_SEC, ib.SESSION = saved
+
     print("\nv3 bracket exits measured from the entry:")
     check("long: stop below, target above", ib.exit_offsets("BUY", 6000.0, 5990.0, 6020.0) == (10.0, 20.0))
     check("short: stop above, target below", ib.exit_offsets("SELL", 6000.0, 6010.0, 5970.0) == (10.0, 30.0))
@@ -344,6 +379,163 @@ def v3_orders():
     c = ib.contract_of({"exchSym": "XCME:MES.Z26", "securityType": "FUT", "pointValue": 5.0})
     check("v3 with no v2 definition: dollars per point from value / price", c.get("multiplier") == 5.0, str(c))
     ib.API = "v2"
+
+
+ACCT = "51431106-"
+
+
+def fill(update_id, order, sym, side, qty, price, ordered, total, when):
+    return {"orderUpdateId": update_id, "orderId": ACCT + order, "exchSym": sym, "side": side,
+            "fillQuantity": qty, "fillPrice": price, "quantity": ordered, "fillTotalQuantity": total,
+            "fillDate": when, "timeOrderEvent": 0}
+
+
+# The demo account's fills, 2026-12-14..17, as broker.db and fills.json kept
+# them. The 6A sell came twice, 17 ms apart under two ids, on an order for 1;
+# Ironbeam's raw records of 12-15 were not kept, so the repeat's running total
+# (fillTotalQuantity 1, the same execution reported again) is reconstructed.
+FILLS_DEC = [
+    fill("10347961797201766463-61703", "831835381391709", "XCME:6J.H27", "SELL", 1.0, 0.0062295, 1.0, 1.0,
+         "2026-12-14T08:32:00+00:00"),
+    fill("e-m6e-sell", "831835381391708", "XCME:M6E.H27", "SELL", 3.0, 1.0792, 3.0, 3.0, "2026-12-14T14:44:58+00:00"),
+    fill("10347961797201766463-152171", "831835381391712", "XCME:MES.H27", "SELL", 1.0, 7049.0, 1.0, 1.0,
+         "2026-12-14T21:00:00+00:00"),
+    fill("10347961797201766463-367931", "831944030663178", "XCME:6A.H27", "SELL", 1.0, 0.6438, 1.0, 1.0,
+         "2026-12-15T01:00:40.426+00:00"),
+    fill("10336961797029220621-212171", "831944030663178", "XCME:6A.H27", "SELL", 1.0, 0.6438, 1.0, 1.0,
+         "2026-12-15T01:00:40.443+00:00"),
+    fill("10347961797201766463-818837", "832042680704041", "XCME:MES.H27", "BUY", 1.0, 7015.0, 1.0, 1.0,
+         "2026-12-16T09:12:49+00:00"),
+    fill("10375491797455875627-247682", "832150860147013", "XCME:6A.H27", "BUY", 1.0, 0.641, 1.0, 1.0,
+         "2026-12-17T09:24:57+00:00"),
+    fill("10375491797455875627-260915", "3127736", "XCME:6J.H27", "BUY", 2.0, 0.0062245, 2.0, 2.0,
+         "2026-12-17T12:23:45+00:00"),
+    fill("e-m6e-buy", "3128663", "XCME:M6E.H27", "BUY", 2.0, 1.0741, 2.0, 2.0, "2026-12-17T12:23:48+00:00"),
+    fill("e-6j-sell", "3128810", "XCME:6J.H27", "SELL", 1.0, 0.00622, 1.0, 1.0, "2026-12-17T12:23:54+00:00"),
+]
+
+# GET /account/positions on the demo account, 2026-12-17 12:37 UTC
+# (tests/ironbeam_raw_account.py demo --v3), the account id left out.
+LISTED_DEC17 = {"positions": [
+    {"exchSym": "XCME:6A.H27", "positionId": "487291024164189", "quantity": 1.0, "price": 0.6438,
+     "dateOpened": "20261215", "side": "SHORT", "unrealizedPL": 165.0},
+    {"exchSym": "XCME:6A.H27", "positionId": "487146740080302", "quantity": 1.0, "price": 0.6438,
+     "dateOpened": "20261215", "side": "SHORT", "unrealizedPL": 165.0},
+    {"exchSym": "XCME:M6E.H27", "positionId": "487330618380194", "quantity": 1.0, "price": 1.0792,
+     "dateOpened": "20261214", "side": "SHORT", "unrealizedPL": 53.75},
+    {"exchSym": "XCME:M6E.H27", "positionId": "487238612104994", "quantity": 3.0, "price": 1.0792,
+     "dateOpened": "20261214", "side": "SHORT", "unrealizedPL": 161.25},
+    {"exchSym": "XCME:6J.H27", "positionId": "487238612104979", "quantity": 1.0, "price": 0.0062295,
+     "dateOpened": "20261214", "side": "SHORT", "unrealizedPL": -37.5},
+    {"exchSym": "XCME:MES.H27", "positionId": "487238612105017", "quantity": 1.0, "price": 7049.0,
+     "dateOpened": "20261214", "side": "SHORT", "unrealizedPL": -377.5},
+]}
+
+
+class ListingWire:
+    """WIRE for positions and fills only, answering from the records above."""
+
+    def __init__(self, listed, fills=()):
+        self.listed = listed
+        self.pending = list(fills)
+
+    def positions(self):
+        return self.listed
+
+    def fills(self):
+        out, self.pending = self.pending, []
+        return out
+
+
+def ledger_against_listing():
+    import asyncio
+    print("\nfill ledger and the listed positions (demo account, 2026-12-14..17):")
+    book()
+    saved = ib.WIRE, ib.contracts_for, ib.quotes_for
+    try:
+        ib.contracts_for = lambda symbols: {s: ib.contract_of({}, s) for s in symbols if s}
+        ib.quotes_for = lambda symbols: {}
+        ib.WIRE = ListingWire(LISTED_DEC17, FILLS_DEC)
+        ib.FILLS = ib.FillLedger(os.path.join(tempfile.mkdtemp(prefix="ironbeam-offline-"), "fills.json"))
+        ib.FILLS.state["seeded"] = True
+        ib.FILLS.sync()
+        led = ib.FILLS.state
+        check("the 6A sell reported twice is kept once; the repeat is set aside",
+              [d["exec_id"] for d in led["duplicates"]] == ["10336961797029220621-212171"]
+              and len([r for r in led["fills"] if "6A" in r["contract"].get("exch_sym", "")]) == 2,
+              str(led["duplicates"]))
+        check("fills net: 6A, 6J and MES flat, M6E short 1",
+              ib.fills_net("XCME:6A.H27") == 0 and ib.fills_net("XCME:6J.H27") == 0
+              and ib.fills_net("XCME:MES.H27") == 0 and ib.fills_net("XCME:M6E.H27") == -1,
+              str({k: v["qty"] for k, v in led["basis"].items()}))
+
+        partial = ib.FillLedger(os.path.join(tempfile.mkdtemp(prefix="ironbeam-offline-"), "fills.json"))
+        partial.state["seeded"] = True
+        partial.take([fill("p1", "77", "XCME:MNQ.Z26", "SELL", 1.0, 26591.5, 2.0, 1.0, "2026-12-07T13:45:45+00:00"),
+                      fill("p2", "77", "XCME:MNQ.Z26", "SELL", 1.0, 26591.25, 2.0, 2.0, "2026-12-07T13:45:46+00:00")])
+        check("an order for 2 filled as 1 and 1 keeps both fills",
+              not partial.state["duplicates"] and partial.state["basis"]["XCME:MNQ.Z26"]["qty"] == -2.0,
+              str(partial.state["basis"]))
+        partial.take([fill("p3", "78", "XCME:MNQ.Z26", "BUY", 2.0, 26600.0, 2.0, None, "2026-12-08T02:09:23+00:00"),
+                      fill("p4", "78", "XCME:MNQ.Z26", "BUY", 2.0, 26600.0, 2.0, None, "2026-12-08T02:09:23+00:00")])
+        check("with no running total, a fill past the order's quantity is set aside",
+              [d["exec_id"] for d in partial.state["duplicates"]] == ["p4"]
+              and partial.state["basis"]["XCME:MNQ.Z26"]["qty"] == 0.0, str(partial.state["basis"]))
+
+        rows = asyncio.run(ib.positions(ib.Conn("trader", 30)))
+        check("every listed position comes with its position_id and date_opened",
+              len(rows) == 6 and all(r.get("position_id") and r.get("date_opened") for r in rows),
+              str([(r.get("position_id"), r.get("date_opened")) for r in rows]))
+        check("the rows are the listing, nothing added beside it",
+              not any("listed_total" in r or "fills_net" in r for r in rows), str(rows[0]))
+        net = {s: ib.fills_net(s) for s in ("XCME:6A.H27", "XCME:M6E.H27", "XCME:6J.H27", "XCME:MES.H27")}
+        check("reading positions brings the basis to the listing: 6A -2, M6E -4, 6J -1, MES -1",
+              net == {"XCME:6A.H27": -2.0, "XCME:M6E.H27": -4.0, "XCME:6J.H27": -1.0, "XCME:MES.H27": -1.0}, str(net))
+        moved = {r["exch_sym"]: (r["basis_qty"], r["listed_qty"]) for r in led["reconciled"]}
+        check("each contract moved is kept under reconciled with both numbers",
+              moved == {"XCME:6A.H27": (0.0, -2.0), "XCME:M6E.H27": (-1.0, -4.0),
+                        "XCME:6J.H27": (0.0, -1.0), "XCME:MES.H27": (0.0, -1.0)}, str(moved))
+        check("the seeded basis takes the rows' price",
+              led["basis"]["XCME:M6E.H27"]["avg"] == 1.0792 and led["basis"]["XCME:MES.H27"]["avg"] == 7049.0,
+              str(led["basis"]))
+        asyncio.run(ib.positions(ib.Conn("trader", 30)))
+        check("a second read with the listing unchanged moves nothing", len(led["reconciled"]) == 4)
+
+        check("close_position sizes from the listing: 6J short 1",
+              ib.close_size("XCME:6J.H27", None) == (-1.0, 1.0))
+        check("M6E listed as 3 and 1 closes as 4", ib.close_size("XCME:M6E.H27", None) == (-4.0, 4.0))
+        check("with quantity given it closes that much", ib.close_size("XCME:M6E.H27", 1.0) == (-4.0, 1.0))
+
+        # 2026-12-17 13:14-13:16 UTC: the trader bought back every listed
+        # position, and Ironbeam listed nothing after (no margin, open equity 0).
+        ib.WIRE = ListingWire({"positions": []}, [
+            fill("10375491797455875627-262529", "3187802", "XCME:MES.H27", "BUY", 1.0, 7124.75, 1.0, 1.0,
+                 "2026-12-17T13:14:11+00:00"),
+            fill("10375491797455875627-262550", "3187907", "XCME:6J.H27", "BUY", 1.0, 0.006248, 1.0, 1.0,
+                 "2026-12-17T13:14:12+00:00"),
+            fill("10375491797455875627-262562", "3187988", "XCME:6A.H27", "BUY", 2.0, 0.64295, 2.0, 2.0,
+                 "2026-12-17T13:14:13+00:00"),
+            fill("10375491797455875627-262739", "3129437", "XCME:M6E.H27", "BUY", 1.0, 1.076, 1.0, 1.0,
+                 "2026-12-17T13:16:40.456+00:00"),
+            fill("10375491797455875627-262742", "3187721", "XCME:M6E.H27", "BUY", 3.0, 1.076, 3.0, 3.0,
+                 "2026-12-17T13:16:40.458+00:00")])
+        rows = asyncio.run(ib.positions(ib.Conn("trader", 30)))
+        buybacks = {"10375491797455875627-" + n for n in ("262529", "262550", "262562", "262739", "262742")}
+        closing = [r for r in led["fills"] if r["exec_id"] in buybacks]
+        check("the buy-backs close the listed shorts: each has a realized P&L",
+              len(closing) == 5 and all(r.get("realized_pnl") is not None for r in closing),
+              str([(r["exec_id"], r.get("realized_pnl")) for r in closing]))
+        mes = next((r for r in closing if r["exec_id"].endswith("262529")), {})
+        point = float((mes.get("contract") or {}).get("multiplier") or 1.0)
+        check("MES short from the listing's 7049, bought at 7124.75: -75.75 a point, less the commission",
+              mes.get("realized_pnl") == round(-(7124.75 - 7049.0) * point - mes.get("commission", 0.0), 2), str(mes))
+        check("then nothing listed, the basis flat, and nothing reconciled",
+              rows == [] and not any(ib.fills_net(s) for s in net) and len(led["reconciled"]) == 4,
+              str({s: ib.fills_net(s) for s in net}))
+        check("close_position on a contract not listed is refused",
+              refused(ib.close_size, "XCME:MES.H27", None) is not None)
+    finally:
+        ib.WIRE, ib.contracts_for, ib.quotes_for = saved
 
 
 def config():
@@ -374,6 +566,62 @@ def config():
     be = ib.Backend({**base, "environment": "demo"}, state, lambda k, d: None)
     check("api left out is v2, as before", ib.API == "v2" and ib.SESSION.base == "https://demo.ironbeamapi.com/v2"
           and be.tools["cancel_order"] is ib.cancel_order and ib.REF is None)
+
+
+class ReplayedSocket:
+    """A v3 stream that hands back recorded frames, then nothing (each recv
+    times out), as a socket gone quiet does."""
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.sent = []
+
+    def send(self, text):
+        self.sent.append(text)
+
+    def recv(self, timeout=None):
+        if self.frames:
+            return self.frames.pop(0)
+        raise TimeoutError
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def bars_two_passes():
+    """Ironbeam's own frames of a 1,500-bar 15-minute read of MCL F27
+    (tests/ironbeam_v3_probe.py --stream-bars --load 1500 --dump, 2026-12-17):
+    the history comes as two passes over the same bars, each with some of
+    their fields (c,d,o,v and c,h,l,tc). Every bar must come out whole."""
+    import json
+    print("\nv3 bars sent in two passes (MCL F27, 15 minutes, 1,500 bars):")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data",
+                        "ironbeam-bars-MCLF27-15min-two-pass-20261217.jsonl")
+    with open(path, encoding="utf-8") as fh:
+        frames = [line for line in fh if line.strip()]
+    passes = {}
+    for f in frames:
+        for b in json.loads(f).get("bars") or []:
+            passes.setdefault(",".join(sorted(b)), set()).add(b["t"])
+    check("the recording holds two passes with different fields over the same bars",
+          len(passes) == 2 and len(set.intersection(*passes.values())) >= 1400, str({k: len(v) for k, v in passes.items()}))
+    saved = ib.open_v3_socket
+    try:
+        ib.open_v3_socket = lambda: ReplayedSocket(frames)
+        rows = ib.bars_v3("XNYM:MCL.F27", ib.BAR_TYPES["15 mins"], 1500)
+    finally:
+        ib.open_v3_socket = saved
+    whole = [r for r in rows.values() if all(r.get(k) is not None for k in ("open", "high", "low", "close", "volume"))]
+    check("every bar has open, high, low, close and volume (merged, not the last pass's alone)",
+          len(rows) >= 1400 and len(whole) == len(rows), f"{len(whole)} whole of {len(rows)}")
+    first = json.loads(frames[1])["bars"][0] if len(frames) > 1 else {}
+    row = rows.get(first.get("t")) or {}
+    check("a bar's values are Ironbeam's own", all(row.get(name) == ib.num(first[key])
+                                                   for key, name in ib.FIELDS_V3.items() if key in first and key != "tc"),
+          str((first, row)))
 
 
 if __name__ == "__main__":

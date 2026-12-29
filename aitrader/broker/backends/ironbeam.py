@@ -140,6 +140,11 @@ BAR_UNITS_V3 = {"MINUTE": "MINUTE", "HOUR": "HOUR", "DAILY": "DAY"}
 # shows for them.
 EXIT_ROLES = {"SL": "STOP_LOSS", "TP": "TAKE_PROFIT"}
 ROLE_SUFFIX = {"STOP_LOSS": "SL", "TAKE_PROFIT": "TP", "POSITION_STOP_LOSS": "SL", "POSITION_TAKE_PROFIT": "TP"}
+# An exit that closes the whole position, by its order type here: Ironbeam
+# keeps it at the position's size and cancels it when the position is flat.
+POSITION_EXITS = {"STP": "POSITION_STOP_LOSS", "LMT": "POSITION_TAKE_PROFIT"}
+# How long a position may take to show the fill an exit is placed for.
+POSITION_WAIT_SEC = 6.0
 DURATION_UNITS = {"S": 1, "D": 86400, "W": 7 * 86400, "M": 31 * 86400, "Y": 366 * 86400}
 
 # Set by Backend.
@@ -603,6 +608,8 @@ def trade_dict(o, contracts, mine_id=None):
          "avg_fill_price": num(o.get("fillPrice")) or None,
          "parent_id": short_id(o.get("parentOrderId")) if o.get("parentOrderId") else None,
          "linked": [{"order_id": short_id(c)} for c in (o.get("childOrders") or [])] or None}
+    if str(o.get("orderType3") or "") in POSITION_EXITS.values():
+        d["linked_exit"] = True
     if mine_id is not None:
         d["mine"] = bool(stored) and stored["client_id"] == mine_id
     err = o.get("orderError") or {}
@@ -669,6 +676,25 @@ def signed(p):
 
 def held(exch_sym):
     return sum(signed(p) for p in position_rows() if p.get("exchSym") == exch_sym)
+
+
+def fills_net(exch_sym):
+    """The position the fill ledger's basis holds in one contract."""
+    return float((FILLS.state["basis"].get(exch_sym) or {}).get("qty") or 0.0)
+
+
+def close_size(symbol, quantity):
+    """(position, quantity to close) for close_position: the whole position
+    Ironbeam lists, or quantity capped at it. The listing is the account
+    (FillLedger.reconcile): on 2026-12-17 a close sized from it bought 2 6J
+    while the fill ledger put the short at 1, and the listing was right."""
+    position = held(symbol)
+    if not position:
+        raise ToolError(f"no position in {symbol}")
+    qty = abs(position) if quantity is None else min(float(quantity), abs(position))
+    if qty <= 0:
+        raise ToolError("quantity must be positive")
+    return position, qty
 
 
 def order_body(symbol, action, quantity, order_type, limit_price=None, stop_price=None, tif="DAY"):
@@ -953,9 +979,12 @@ class V3:
             # fillDate is the ORDER's time: a stop placed at 08:41:20 CST that
             # filled at 09:18:32 carried fillDate 08:41:20 (demo, 2026-11-23).
             when = epoch_ms(f.get("timeOrderEvent")) or num(f.get("fillDate"))
+            ordered, total = num(f.get("quantity")), num(f.get("fillTotalQuantity"))
             out.append({"orderUpdateId": f.get("orderUpdateId"), "orderId": self.legs.get(leg, leg),
                         "exchSym": f.get("exchSym"), "side": f.get("side"),
                         "fillQuantity": abs(num(f.get("fillQuantity")) or 0.0), "fillPrice": num(f.get("fillPrice")),
+                        "quantity": None if ordered is None else abs(ordered),
+                        "fillTotalQuantity": None if total is None else abs(total),
                         "fillDate": ms_iso(when) if when else None, "timeOrderEvent": when or 0})
         return out
 
@@ -995,6 +1024,8 @@ class V3:
         stored = owner(oid, o) or {}
         bracket = stored.get("bracket")
         entry = self.row(main, oid, None, o)
+        if "MAIN" not in legs:
+            return [entry]          # an exit standing alone on the position: one order, one row
         exits = []
         for role, suffix in (("STOP_LOSS", "SL"), ("TAKE_PROFIT", "TP")):
             leg = legs.get(role) or legs.get(f"POSITION_{role}")
@@ -1115,7 +1146,18 @@ class FillLedger:
     with realized P&L by average cost. Ironbeam's fills endpoint takes no
     date range and its depth is undocumented, so every fill seen is kept
     here (35 days). The cost basis starts from the account's positions the
-    first time this runs; fills from before then have no realized P&L."""
+    first time this runs; fills from before then have no realized P&L.
+
+    A fill that adds nothing to its order is a repeated report, not an
+    execution: its fillTotalQuantity is not above what the order has already
+    filled, or it would take the order past its quantity. Ironbeam reported
+    one 6A sell twice under two ids (2026-12-15, an order for 1). Such a
+    report is kept under "duplicates" and left out of the fills and the
+    basis.
+
+    Ironbeam's listed positions are the account, and the basis follows them
+    (`reconcile`): the demo account's fills did not add up to its book
+    (2026-12-14..17), and the book was what settled."""
 
     KEEP_DAYS = 35
 
@@ -1126,10 +1168,60 @@ class FillLedger:
         if os.path.exists(path):
             with open(path) as f:
                 self.state = json.load(f)
+        self.state.setdefault("filled", {})
+        self.state.setdefault("duplicates", [])
+        self.state.setdefault("reconciled", [])
+
+    def reconcile(self, rows):
+        """Bring the basis to the positions Ironbeam lists (`rows`, as
+        position_rows gives them); the entries it changed.
+
+        Ironbeam's book is the account. On the demo account its fills did
+        not add up to it: a close was booked to cash while the position it
+        closed stayed listed and marked, and a later opposite fill closed it
+        again (MES, closed at 7015 on 2026-12-16, listed short until bought
+        on 12-17). The listing was what settled. At 2026-12-17 13:14 UTC the
+        trader bought back every listed position: net liquidity went from
+        51,028.75 (cash 51,285, open equity -256.25) to 51,005 in cash with
+        nothing listed and no margin, while the basis held four longs that
+        were not there. A realized P&L figured against such a basis is
+        wrong, so each contract whose basis differs from the listing is
+        seeded again from it (its net quantity, the rows' average price),
+        logged, and kept under "reconciled" with both numbers.
+
+        A listing read a moment before it shows a fill just taken is seeded
+        back and set right at the next read; a fill between the two would
+        be figured against the older position."""
+        with self.lock:
+            listed = {}
+            for p in rows:
+                q = signed(p)
+                if q:
+                    net, size, cost = listed.get(p["exchSym"], (0.0, 0.0, 0.0))
+                    listed[p["exchSym"]] = (net + q, size + abs(q), cost + abs(q) * (num(p.get("price")) or 0.0))
+            basis = AverageCost(self.state["basis"])
+            held_by_basis = {s for s, b in self.state["basis"].items() if b.get("qty")}
+            moved = []
+            for s in sorted(set(listed) | held_by_basis):
+                net, size, cost = listed.get(s, (0.0, 0.0, 0.0))
+                had = float((self.state["basis"].get(s) or {}).get("qty") or 0.0)
+                if abs(net - had) <= 1e-9:
+                    continue
+                basis.seed(s, net, cost / size if size else 0.0)
+                entry = {"time": now_iso(), "exch_sym": s, "basis_qty": had, "listed_qty": net}
+                self.state["reconciled"].append(entry)
+                moved.append(entry)
+                log.warning("fill ledger basis for %s was %+g, Ironbeam lists %+g: seeded from the listing",
+                            s, had, net)
+            if moved:
+                self.save()
+            return moved
 
     def save(self):
         cutoff = (dt.datetime.now(UTC) - dt.timedelta(days=self.KEEP_DAYS)).isoformat()
         self.state["fills"] = [r for r in self.state["fills"] if (r.get("time") or "") >= cutoff]
+        self.state["duplicates"] = [r for r in self.state["duplicates"] if (r.get("time") or "") >= cutoff]
+        self.state["reconciled"] = [r for r in self.state["reconciled"] if (r.get("time") or "") >= cutoff]
         tmp = f"{self.path}.tmp"
         with open(tmp, "w") as f:
             json.dump(self.state, f)
@@ -1144,8 +1236,26 @@ class FillLedger:
         basis = AverageCost(self.state["basis"])
         new = []
         for f in fresh:
-            c = contracts.get(f.get("exchSym")) or contract_of({}, f.get("exchSym"))
             qty = num(f.get("fillQuantity"))
+            order = f.get("orderId")
+            before = self.state["filled"].get(order, 0.0) if order else 0.0
+            total = num(f.get("fillTotalQuantity"))
+            ordered = num(f.get("quantity"))
+            if order and ((total is not None and total <= before)
+                          or (ordered is not None and before + qty > ordered + 1e-9)):
+                when = f.get("fillDate") or ms_iso(f.get("timeOrderEvent")) or now_iso()
+                self.state["seen"][f["orderUpdateId"]] = when
+                self.state["duplicates"].append({
+                    "exec_id": f["orderUpdateId"], "time": when, "exch_sym": f.get("exchSym"),
+                    "order_id": short_id(order), "side": f.get("side"), "shares": qty,
+                    "price": num(f.get("fillPrice")), "order_quantity": ordered,
+                    "fill_total_quantity": total, "already_filled": before})
+                log.warning("fill %s on order %s adds nothing to it (already filled %s of %s, total %s): "
+                            "kept as a repeated report", f["orderUpdateId"], order, before, ordered, total)
+                continue
+            if order:
+                self.state["filled"][order] = total if total is not None else before + qty
+            c = contracts.get(f.get("exchSym")) or contract_of({}, f.get("exchSym"))
             price = num(f.get("fillPrice"))
             side = "BOT" if str(f.get("side") or "").upper() == "BUY" else "SLD"
             commission = commission_for(c, qty)
@@ -1483,24 +1593,31 @@ def quotes_for(symbols):
 
 
 async def positions(conn) -> list:
-    """Every position: quantity (negative short), average cost per contract
-    (multiplier included), market price and value, unrealized P&L."""
+    """Every position Ironbeam lists: quantity (negative short), average cost
+    per contract (multiplier included), market price and value, unrealized
+    P&L, and Ironbeam's position_id and date_opened. The fill ledger's basis
+    is brought to this list on every read (FillLedger.reconcile)."""
     def go():
+        FILLS.sync()
         rows = [p for p in position_rows() if signed(p)]
-        symbols = [p["exchSym"] for p in rows]
+        FILLS.reconcile(rows)
+        symbols = list(dict.fromkeys(p["exchSym"] for p in rows))
         contracts = contracts_for(symbols)
         quotes = quotes_for(symbols) if symbols else {}
         out = []
         for p in rows:
-            c = contracts[p["exchSym"]]
+            s = p["exchSym"]
+            c = contracts[s]
             mult = float(c.get("multiplier") or 1.0)
             q = signed(p)
-            last = (quotes.get(p["exchSym"]) or {}).get("last")
+            last = (quotes.get(s) or {}).get("last")
             avg = num(p.get("price"))
-            out.append({"contract": c, "position": q,
-                        "avg_cost": None if avg is None else round(avg * mult, 4),
-                        "market_price": last, "market_value": None if last is None else round(q * last * mult, 2),
-                        "unrealized_pnl": num(p.get("unrealizedPL")), "realized_pnl": None})
+            row = {"contract": c, "position": q,
+                   "avg_cost": None if avg is None else round(avg * mult, 4),
+                   "market_price": last, "market_value": None if last is None else round(q * last * mult, 2),
+                   "unrealized_pnl": num(p.get("unrealizedPL")), "realized_pnl": None,
+                   "position_id": p.get("positionId"), "date_opened": p.get("dateOpened")}
+            out.append(row)
         return out
     return await run(go)
 
@@ -1732,6 +1849,8 @@ async def bars(conn, contract: dict, duration: str = "1 D", bar_size: str = "5 m
 
 
 BARS_V3 = threading.Lock()
+#: A v3 bar's fields, by Ironbeam's key, under the surface's names.
+FIELDS_V3 = {"o": "open", "h": "high", "l": "low", "c": "close", "v": "volume", "tc": "count"}
 
 
 def bars_v3(symbol, size, count):
@@ -1759,10 +1878,18 @@ def bars_v3(symbol, size, count):
                 raise ToolError(f"Ironbeam refused the bars: {msg.get('message')}")
             if indicator and msg.get("indicatorId") not in (None, indicator):
                 continue
+            # A bar's fields are merged across frames, never replaced: a large
+            # history comes as two passes over the same bars, each with some of
+            # the fields (2026-12-17, 15-minute MCL F27 at 1,500 bars: c,d,l,v
+            # in one pass, c,h,o,tc in the other). Replaced whole, every bar
+            # kept only the last pass's fields, and the others were stored
+            # missing (bars.db: high and close null on whole reads).
             for b in msg.get("bars") or []:
-                rows[b.get("t")] = {"time": ms_iso(b.get("t")), "open": num(b.get("o")), "high": num(b.get("h")),
-                                    "low": num(b.get("l")), "close": num(b.get("c")), "volume": num(b.get("v")),
-                                    "count": b.get("tc")}
+                given = FIELDS_V3.items()
+                row = rows.setdefault(b.get("t"), {"time": ms_iso(b.get("t")), **{name: None for _, name in given}})
+                for key, name in given:
+                    if b.get(key) is not None:
+                        row[name] = b.get(key) if name == "count" else num(b.get(key))
             if msg.get("bars") is not None:
                 if msg.get("isSnapshot") is False and rows:
                     break
@@ -2286,12 +2413,7 @@ async def close_position(conn, contract: dict, quantity: float | None = None, or
     never cancelled."""
     def go():
         symbol, _ = resolve(contract)
-        position = held(symbol)
-        if not position:
-            raise ToolError(f"no position in {symbol}")
-        qty = abs(position) if quantity is None else min(float(quantity), abs(position))
-        if qty <= 0:
-            raise ToolError("quantity must be positive")
+        position, qty = close_size(symbol, quantity)
         # Built, and so checked, before anything is cancelled: a refusal
         # after the cancels would leave the position without its stop.
         body = order_body(symbol, "SELL" if position > 0 else "BUY", qty, order_type, limit_price, None, tif)
@@ -2386,20 +2508,54 @@ def exit_offsets(action, ref, stop_loss, take_profit):
     return round(sl, 10), round(tp, 10)
 
 
+def place_exit_v3(conn, symbol, action, quantity, order_type, limit_price, stop_price, order_ref):
+    """An oca_group order: a stop or a limit that closes the whole position,
+    placed as Ironbeam's exit on the position. Any others on it are cancelled
+    by Ironbeam when one fills, and each is resized as the position changes
+    (tests/ironbeam_position_exits.py). It lasts the session, whatever tif
+    was asked."""
+    ot = str(order_type).upper().replace("_", " ")
+    price = {"STP": stop_price, "LMT": limit_price}.get(ot)
+    if ot not in POSITION_EXITS or price is None:
+        raise ToolError("oca_group at Ironbeam: a STP with stop_price or a LMT with limit_price, closing the whole "
+                        "position")
+    wanted = float(quantity or 0) * (-1 if str(action).upper() == "BUY" else 1)
+    deadline = time.time() + POSITION_WAIT_SEC
+
+    def covered(position):
+        # More is held than was asked when an entry filled again meanwhile.
+        return wanted and position * wanted > 0 and abs(position) >= abs(wanted)
+    position = held(symbol)
+    while not covered(position) and time.time() < deadline:
+        time.sleep(0.3)
+        position = held(symbol)
+    if not covered(position):
+        raise ToolError(f"oca_group at Ironbeam closes the whole position: {action} {quantity} was asked and the "
+                        f"position in {symbol} is {position:g}")
+    role = POSITION_EXITS[ot]
+    oid = place_v3({"orderType": role, "clOrdId": client_tag(conn, order_ref),
+                    "legs": [{"role": role, "accountId": SESSION.account(), "exchSym": symbol, "isTrail": False,
+                              ("stopPrice" if ot == "STP" else "limitPrice"): float(price)}]})
+    BOOK.add(oid, conn, order_ref)
+    return oid
+
+
 async def place_order_v3(conn, contract: dict, action: str, quantity: float | None = None, order_type: str = "LMT",
                          limit_price: float | None = None, stop_price: float | None = None,
                          trail_amount: float | None = None, trail_percent: float | None = None,
                          trail_stop_price: float | None = None, limit_offset: float | None = None,
                          tif: str = "DAY", good_till: str = "", outside_rth: bool = False,
                          oca_group: str = "", order_ref: str = "", cash_quantity: float | None = None) -> dict:
-    refuse_unsupported(trail_amount, trail_percent, trail_stop_price, limit_offset, good_till, oca_group,
-                       cash_quantity)
+    refuse_unsupported(trail_amount, trail_percent, trail_stop_price, limit_offset, good_till, "", cash_quantity)
 
     def go():
         symbol, note = resolve(contract)
-        oid = place_v3({"orderType": "FAST_ORDER", "clOrdId": client_tag(conn, order_ref),
-                        "legs": [main_leg(symbol, action, quantity, order_type, limit_price, stop_price, tif)]})
-        BOOK.add(oid, conn, order_ref)
+        if oca_group:
+            oid = place_exit_v3(conn, symbol, action, quantity, order_type, limit_price, stop_price, order_ref)
+        else:
+            oid = place_v3({"orderType": "FAST_ORDER", "clOrdId": client_tag(conn, order_ref),
+                            "legs": [main_leg(symbol, action, quantity, order_type, limit_price, stop_price, tif)]})
+            BOOK.add(oid, conn, order_ref)
         rows = rows_v3(oid)
         out = dicts(rows[:1], conn.client_id)[0] if rows else \
             {"order_id": short_id(oid), "perm_id": short_id(oid), "status": "Submitted",
@@ -2486,7 +2642,18 @@ async def modify_order_v3(conn, order_id: int | None = None, perm_id: int | None
         stored = owner(oid) or {}
         bracket = stored.get("bracket") if BOOK.get(oid) else None
         entry = by_id.get(oid)
-        if role is None:
+        standing = row.get("orderType3") if row.get("orderType3") in POSITION_EXITS.values() else None
+
+        def applied(r):
+            return ((limit_price is None or num(r.get("limitPrice")) == float(limit_price))
+                    and (stop_price is None or num(r.get("stopPrice")) == float(stop_price))
+                    and (quantity is None or num(r.get("quantity")) == float(quantity)))
+        if standing:
+            # Its size follows the position by itself; only its price is sent.
+            field, price = ("stopPrice", stop_price) if standing == "POSITION_STOP_LOSS" else ("limitPrice", limit_price)
+            legs = [] if price is None or num(row.get(field)) == float(price) else [{"role": standing,
+                                                                                    field: float(price)}]
+        elif role is None:
             leg = {"role": "MAIN"}
             if quantity is not None:
                 leg["quantity"] = int(quantity)
@@ -2503,11 +2670,6 @@ async def modify_order_v3(conn, order_id: int | None = None, perm_id: int | None
                     if r not in (bracket.get("disabled") or []):
                         legs.append({"role": r, "priceOffset": off})
                 BOOK.update(oid, bracket={**bracket, "ref": float(limit_price)})
-
-            def applied(r):
-                return ((limit_price is None or num(r.get("limitPrice")) == float(limit_price))
-                        and (stop_price is None or num(r.get("stopPrice")) == float(stop_price))
-                        and (quantity is None or num(r.get("quantity")) == float(quantity)))
         else:
             if quantity is not None:
                 raise ToolError("a bracket exit's size follows its entry: change the entry's quantity")
@@ -2535,7 +2697,8 @@ async def modify_order_v3(conn, order_id: int | None = None, perm_id: int | None
             def applied(r):
                 got = num(r.get("stopPrice") if role == "STOP_LOSS" else r.get("limitPrice"))
                 return got is not None and abs(got - price) < 1e-9
-        SESSION.request("PUT", "/order/modify", body={"orderId": oid, "legs": legs})
+        if legs:
+            SESSION.request("PUT", "/order/modify", body={"orderId": oid, "legs": legs})
         if role is not None and str(row.get("status")).upper() == "WAITING":
             # Not sent yet: Ironbeam holds the exit until the entry fills.
             out = dicts([r for r in rows_v3(oid) if r["orderId"] == sid] or [row], conn.client_id)[0]
@@ -2643,12 +2806,7 @@ async def close_position_v3(conn, contract: dict, quantity: float | None = None,
     first; others' are listed, never cancelled."""
     def go():
         symbol, _ = resolve(contract)
-        position = held(symbol)
-        if not position:
-            raise ToolError(f"no position in {symbol}")
-        qty = abs(position) if quantity is None else min(float(quantity), abs(position))
-        if qty <= 0:
-            raise ToolError("quantity must be positive")
+        position, qty = close_size(symbol, quantity)
         # Built, and so checked, before anything is cancelled: a refusal
         # after the cancels would leave the position without its stop.
         leg = main_leg(symbol, "SELL" if position > 0 else "BUY", qty, order_type, limit_price, None, tif)

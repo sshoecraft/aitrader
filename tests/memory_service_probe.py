@@ -11,10 +11,12 @@ FASTEMBED_CACHE_PATH, default under this repo's scratch: set it to reuse
 one). Then, as Claude Code would:
 
   - aitrader-memory-hook gets a PostToolUse payload for a `bars` call on the
-    instrument the instance traded most: it must print additionalContext
-    holding that instrument's memories;
+    instrument the instance traded most: observed, it prints nothing (memory
+    speaks only at the gate);
+  - a PreToolUse enter call goes through when the home has no situations
+    to hold it with, and when the service is down;
   - it gets UserPromptSubmit "begin" (kept: no) and an owner line (kept: yes);
-  - /health shows the writer caught up and the block waiting to be labelled.
+  - /health shows the writer caught up and nothing waiting to be labelled.
 """
 
 import json
@@ -105,9 +107,16 @@ def main():
                                 "tool_input": {"contract": {"instrument_id": iid}},
                                 "tool_response": "{\"count\": 0}", "session_id": "probe",
                                 "transcript_path": transcript, "tool_use_id": use_id})
-        context = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
-        check(f"PostToolUse on bars for {symbol} brings its memories", code == 0 and symbol in context,
-              context[:400])
+        check(f"PostToolUse on bars for {symbol} is observed and shows nothing (memory speaks at the gate)",
+              code == 0 and out == "", out[:400])
+        # This home configures no situations, so the gate has nothing to hold
+        # with: the call goes through (the gate itself: memory_decisions_probe).
+        enter = {"hook_event_name": "PreToolUse", "tool_name": "mcp__control__enter",
+                 "tool_input": {"contract": {"symbol": symbol}}, "session_id": "probe",
+                 "transcript_path": transcript, "tool_use_id": "toolu_probe_enter"}
+        out, code = hook(home, enter)
+        check("PreToolUse on enter with no situations configured lets the call through", code == 0 and out == "",
+              out[:400])
         out, code = hook(home, {"hook_event_name": "UserPromptSubmit", "prompt": "begin", "session_id": "probe"})
         check("ccloop's 'begin' prints nothing and exits 0", code == 0 and out == "")
         line = "Owner: stop trading GNLN after 10:00 ET, the spread is too wide by then."
@@ -118,7 +127,7 @@ def main():
                                 "session_id": "probe", "transcript_path": transcript, "tool_use_id": "x"})
         check("a read naming no broker instrument prints nothing", code == 0 and out == "", out)
         health = get("/health")
-        check("the block waits to be labelled", health.get("labels_waiting") == 1, health)
+        check("nothing waits to be labelled (no hold was made)", health.get("labels_waiting") == 0, health)
         with sqlite3.connect(os.path.join(state, "memory/memory.db")) as db:
             kept = db.execute("SELECT text, attribution, kind FROM memories WHERE kind = 'utterance'").fetchall()
         check("the owner line is stored verbatim as the user's utterance",
@@ -131,6 +140,9 @@ def main():
             env={**os.environ, "HOME": home, "PYTHONPATH": REPO}, timeout=30)
         check("with the service down the hook prints nothing and exits 0",
               stopped.returncode == 0 and stopped.stdout.strip() == "", stopped.stdout[:200])
+        out, code = hook(home, enter)
+        check("with the service down an enter call goes through (the gate prints nothing)", code == 0 and out == "",
+              out[:200])
     finally:
         if proc.poll() is None:
             proc.kill()

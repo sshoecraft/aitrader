@@ -26,6 +26,7 @@ import logging
 import math
 import os
 import time
+import weakref
 from zoneinfo import ZoneInfo
 
 from ib_async import (ComboLeg, Contract, ExecutionFilter, Order, RequestError,
@@ -35,6 +36,7 @@ from ib_async.order import OrderStatus
 from aitrader import __version__
 from aitrader.broker import BrokerError as ToolError
 from aitrader.broker.backends import session_hours
+from aitrader.broker.tools import CHANGES_ACCOUNT
 from aitrader.broker.backends.ibkr_connection import ClientIdInUse, IBKRConnection
 from aitrader.broker.backends.ibkr_contracts import (DEFAULT_EXCHANGE, SpecError, cache_until, clean,
                                                      contract_dict, last_trade_at, to_contract)
@@ -244,6 +246,14 @@ def ticker_ready(t):
     return True
 
 
+def ticker_whole(t):
+    """Whether everything a quote is asked for has come: for what trades on an
+    exchange, its last price and volume too."""
+    if t.contract.secType not in ("STK", "FUT", "CONTFUT"):
+        return ticker_ready(t)
+    return all(clean(x) is not None for x in (t.bid, t.ask, t.last, t.volume, t.close))
+
+
 def price(x, c):
     """IBKR sends -1 for "no bid / no ask" (an index has neither). Only a
     combo's net price can really be negative."""
@@ -276,22 +286,41 @@ def ticker_dict(t, errors):
     return {k: v for k, v in d.items() if v is not None}
 
 
+#: How long a quote waits, once every contract has some price, for the rest
+#: of its first ticks: the bid comes before the last and the volume. Of 40
+#: stocks asked again, 18 to 27 had both when the first price ended the wait
+#: (2026-12-18). One that has not traded never has them.
+WHOLE_SEC = 1.0
+
+
+def subscribe(ib, c, ticks):
+    """A market data subscription whose Ticker holds nothing yet. ib_async
+    keeps a Ticker per contract after its cancel, prices and all, and hands it
+    to the next request: JUNS was quoted at 08:45 with its price of 08:37,
+    marked live, in 1 ms (2026-12-18)."""
+    ib.wrapper.tickers.pop(hash(c), None)
+    return ib.reqMktData(c, ticks, False, False)
+
+
 async def sample(ib, contracts, timeout):
     """One pass: subscribe all, wait until each has a price (and greeks for an
     option) or an error, or timeout; cancel all. [(ticker, errors)]. A
     contract this connection holds a subscription to (watch) is read from
     that subscription and never cancelled here."""
     held = WATCHES.get(ib.client.clientId) or {}
-    taken = []
     with ErrorTrap(ib) as trap:
-        tickers = []
+        tickers, fresh = [], []
         for c in contracts:
             watched = held.get(c.conId)
             if watched is not None and watched["ticker"] is not None:
                 tickers.append(watched["ticker"])
                 continue
-            tickers.append(ib.reqMktData(c, generic_ticks(c), False, False))
-            taken.append(c)
+            t = subscribe(ib, c, generic_ticks(c))
+            # This call's alone: another request for the contract meanwhile
+            # gets a Ticker of its own, and each cancels its own line.
+            ib.wrapper.tickers.pop(hash(c), None)
+            tickers.append(t)
+            fresh.append(t)
         deadline = time.time() + timeout
         while time.time() < deadline:
             pending = [t for t in tickers
@@ -300,10 +329,15 @@ async def sample(ib, contracts, timeout):
             if not pending:
                 break
             await asyncio.sleep(0.1)
+        deadline = min(deadline, time.time() + WHOLE_SEC)
+        while time.time() < deadline and any(ticker_ready(t) and not ticker_whole(t) for t in fresh):
+            await asyncio.sleep(0.05)
         out = [(t, trap.by_con.get(t.contract.conId)) for t in tickers]
-    for c in taken:
+    for t in fresh:
         try:
-            ib.cancelMktData(c)
+            line = ib.wrapper.endTicker(t, "mktData")
+            if line:
+                ib.client.cancelMktData(line)
         except Exception:
             pass
     return out
@@ -317,7 +351,13 @@ async def snapshot(ib, contracts, timeout):
     for i, (t, errors) in enumerate(results):
         if errors and any(e["code"] == 101 for e in errors):
             [results[i]] = await sample(ib, [t.contract], timeout)
-    return [ticker_dict(t, errors) for t, errors in results]
+    out = []
+    for t, errors in results:
+        d = ticker_dict(t, errors)
+        if not ticker_ready(t) and not errors:
+            d["note"] = f"no price arrived within {timeout:g} s"
+        out.append(d)
+    return out
 
 
 # ── held subscriptions: the daemon's push stream ─────────────────────
@@ -356,7 +396,7 @@ def tick_dict(t):
 
 def hold(ib, entry):
     """Subscribe one watched contract on this IB(); its Ticker is kept."""
-    entry["ticker"] = ib.reqMktData(entry["contract"], watch_ticks(entry["contract"]), False, False)
+    entry["ticker"] = subscribe(ib, entry["contract"], watch_ticks(entry["contract"]))
 
 
 async def watch(conn, specs):
@@ -520,6 +560,32 @@ def rejection(trade, errors):
     return None
 
 
+# One lock for each IB(): a reconnect is a fresh one, with no request running.
+ASKING = weakref.WeakKeyDictionary()
+# IBKR lists the open orders in about a second. A request never answered must not
+# hold up the next one, and a change waits for its echo (8 s), for a request
+# already running and for its own inside call()'s 60 s.
+ALL_ORDERS_SEC = 20
+# What ib_async copies from IBKR's echo of an order it already holds. Any other
+# field keeps what was set here, and says nothing about IBKR.
+ECHOED = {"totalQuantity", "lmtPrice", "auxPrice"}
+
+
+async def all_open_orders(ib):
+    """Every client's open orders as IBKR lists them now, each once.
+
+    One request at a time: ib_async keeps one open-orders answer per
+    connection, so a second request sent while one is running takes that one's
+    answer, and the first never ends. An order is in an answer twice when an
+    echo of it arrives meanwhile: ib_async adds the echo to the answer."""
+    async with ASKING.setdefault(ib, asyncio.Lock()):
+        try:
+            trades = await asyncio.wait_for(ib.reqAllOpenOrdersAsync(), ALL_ORDERS_SEC)
+        except asyncio.TimeoutError:
+            raise ToolError(f"IBKR did not list the open orders within {ALL_ORDERS_SEC:g} s")
+    return list({id(t): t for t in trades}.values())
+
+
 async def find_order(ib, conn, order_id=None, perm_id=None):
     """(trade, None) for an open order this server placed, or (None, reason)."""
     if order_id is None and perm_id is None:
@@ -533,7 +599,7 @@ async def find_order(ib, conn, order_id=None, perm_id=None):
                               f"this server is client id {mine} and IBKR lets only the placing "
                               "client modify or cancel it")
             return t, None
-    others = await ib.reqAllOpenOrdersAsync()
+    others = await all_open_orders(ib)
     for t in others:
         if (perm_id is not None and t.order.permId == int(perm_id)) or \
                 (order_id is not None and t.order.orderId == int(order_id)):
@@ -593,6 +659,15 @@ async def account(conn) -> dict:
     return await call(conn, go)
 
 
+async def held_positions(ib) -> list:
+    """The account's positions, each contract once. While an order fills, IBKR
+    sends the position again at every fill, and the library puts each into the
+    answer still being gathered: UAMY, 2026-12-22, was ten rows from 1,600 down
+    to 400. The last of a contract is what is held."""
+    latest = {(p.account, p.contract.conId): p for p in await ib.reqPositionsAsync()}
+    return [p for p in latest.values() if p.position]
+
+
 async def positions(conn) -> list:
     """Every position in the account (all security types; shared with any
     other program on the account): quantity (negative = short), average cost
@@ -602,9 +677,7 @@ async def positions(conn) -> list:
         acct = account_id(ib)
         items = {p.contract.conId: p for p in ib.portfolio(acct)}
         rows = []
-        for p in await ib.reqPositionsAsync():
-            if not p.position:
-                continue
+        for p in await held_positions(ib):
             item = items.get(p.contract.conId)
             rows.append({"contract": contract_dict(p.contract), "position": num(p.position),
                          "avg_cost": num(p.avgCost, 4),
@@ -777,8 +850,9 @@ async def quote(conn, contracts: list[dict], timeout_sec: float = 4.0) -> list:
     open/high/low, prior close, volume, halted, and which data it is (live,
     delayed, frozen). Options and futures options add implied vol, greeks
     (delta, gamma, vega, theta, model price, underlying) and open interest;
-    futures add open interest. A contract the account has no data for comes
-    back with its IBKR error rather than prices.
+    futures add open interest. A contract the account has no data for, or
+    one of several IBKR does not know, comes back with its error rather than
+    prices; the others have theirs.
 
     Each item is a contract spec (see contract_details), e.g.
     {"symbol":"AAPL"}, {"symbol":"ES","sec_type":"FUT","exchange":"CME"}
@@ -791,15 +865,27 @@ async def quote(conn, contracts: list[dict], timeout_sec: float = 4.0) -> list:
         raise ToolError("at most 50 contracts per call (the login's quote lines are shared)")
 
     async def go(ib):
-        resolved, notes = [], []
-        for spec in contracts:
-            c, note = await resolve(ib, spec)
+        resolved, notes, unknown = [], [], {}
+        for n, spec in enumerate(contracts):
+            try:
+                c, note = await resolve(ib, spec)
+            except (ToolError, SpecError) as exc:
+                if len(contracts) == 1:
+                    raise
+                unknown[n] = exc
+                continue
             resolved.append(c)
             notes.append(note)
+        if not resolved:
+            raise ToolError("; ".join(str(e) for e in unknown.values()))
         rows = await snapshot(ib, resolved, timeout_sec)
         for row, note in zip(rows, notes):
             if note:
                 row["note"] = note
+        for n, exc in sorted(unknown.items()):
+            # As asked, without what would have the daemon keep it as known.
+            asked = {k: v for k, v in contracts[n].items() if k != "sec_type"} if isinstance(contracts[n], dict) else {}
+            rows.insert(n, {"contract": asked, "unresolved": True, "errors": [{"code": None, "message": str(exc)}]})
         return rows
     return await call(conn, go, timeout=timeout_sec + 60)
 
@@ -1027,7 +1113,16 @@ async def scanner(conn, scan_code: str, instrument: str = "STK",
         if market_cap_below is not None:
             sub.marketCapBelow = float(market_cap_below)
         tags = [TagValue(str(k), str(v)) for k, v in (filters or {}).items()]
-        data = await ib.reqScannerDataAsync(sub, [], tags)
+        # Not reqScannerDataAsync: it never drops its hold on the answer, about
+        # 110 kB a scan for the life of the connection (ib_async 2.1.0).
+        data = ib.reqScannerSubscription(sub, [], tags)
+        try:
+            await ib.wrapper.startReq(data.reqId, container=data)
+        finally:
+            ib.wrapper.endSubscription(data)
+            ib.wrapper._endReq(data.reqId)
+            if ib.isConnected():
+                ib.client.cancelScannerSubscription(data.reqId)
         return [{"rank": d.rank, "contract": contract_dict(d.contractDetails.contract),
                  "distance": d.distance or None, "projection": d.projection or None} for d in data]
     return await call(conn, go)
@@ -1471,6 +1566,18 @@ async def modify_order(conn, order_id: int | None = None, perm_id: int | None = 
                     if confirmed.is_set() and carries_change():
                         break
                     await asyncio.sleep(0.05)
+                if not (errs or trade.isDone() or (confirmed.is_set() and carries_change())) \
+                        and want.keys() <= ECHOED:
+                    # While an open-orders request runs, ib_async adds the echo
+                    # to its answer and emits no openOrderEvent (CRML,
+                    # 2026-12-23: a stop IBKR had moved was told as not moved).
+                    # IBKR's own list, asked for after the change was sent, puts
+                    # what it holds into trade.order.
+                    try:
+                        if any(t is trade for t in await all_open_orders(ib)) and carries_change():
+                            confirmed.set()
+                    except (ToolError, ConnectionError):
+                        pass        # not listed either: the change stays unconfirmed, and is told as that
                 errs = trap.by_req.get(o.orderId, [])
         finally:
             ib.openOrderEvent -= on_open
@@ -1524,7 +1631,7 @@ async def open_orders(conn, all_clients: bool = True) -> list:
     server's."""
     async def go(ib):
         if all_clients:
-            trades = await ib.reqAllOpenOrdersAsync()
+            trades = await all_open_orders(ib)
             seen = {(t.order.clientId, t.order.orderId, t.order.permId) for t in trades}
             # Only this connection's own orders are added from its cache: it is
             # sent status for those alone, so another client's order it once saw
@@ -1568,7 +1675,7 @@ async def get_order(conn, order_id: int | str | None = None, perm_id: int | str 
         for t in ib.trades():
             if match(t):
                 return trade_dict(t, conn.client_id)
-        for t in await ib.reqAllOpenOrdersAsync():
+        for t in await all_open_orders(ib):
             if match(t):
                 return trade_dict(t, conn.client_id)
         for t in await ib.reqCompletedOrdersAsync(False):
@@ -1626,7 +1733,7 @@ async def close_position(conn, contract: dict, quantity: float | None = None, or
     regular hours use order_type LMT with limit_price and outside_rth."""
     async def go(ib):
         c, _ = await resolve(ib, contract)
-        held = sum(p.position for p in await ib.reqPositionsAsync() if p.contract.conId == c.conId)
+        held = sum(p.position for p in await held_positions(ib) if p.contract.conId == c.conId)
         if not held:
             raise ToolError(f"no position in {contract_dict(c)}")
         qty = abs(held) if quantity is None else min(float(quantity), abs(held))
@@ -1643,9 +1750,19 @@ async def close_position(conn, contract: dict, quantity: float | None = None, or
         deadline = time.time() + 8
         while time.time() < deadline and not all(t.isDone() for t in mine):
             await asyncio.sleep(0.1)
-        others = [t for t in await ib.reqAllOpenOrdersAsync()
+        if not all(t.isDone() for t in mine):
+            # Sent beside one still working, the two could sell twice what is held.
+            raise ToolError(f"{sum(not t.isDone() for t in mine)} of your own orders on {contract_dict(c)} were still "
+                            f"working 8 s after their cancel was sent; the close was not sent")
+        others = [t for t in await all_open_orders(ib)
                   if t.contract.conId == c.conId and t.order.clientId != conn.client_id
                   and not t.isDone()]
+        # Read again: what was cancelled, or another program's order, can have
+        # filled since, and selling the first count would open a short.
+        left = sum(p.position for p in await held_positions(ib) if p.contract.conId == c.conId)
+        if left * held <= 0:
+            raise ToolError(f"the position in {contract_dict(c)} closed while this was being sent; nothing was sent")
+        order.totalQuantity = min(qty, abs(left))
         if c.secType in ("STK", "OPT"):
             c.exchange = "SMART"
         [trade], errors = await submit(ib, [(c, order)])
@@ -1670,7 +1787,7 @@ async def exercise_option(conn, contract: dict, quantity: int, lapse: bool = Fal
         c, _ = await resolve(ib, contract)
         if c.secType not in ("OPT", "FOP"):
             raise ToolError("exercise_option needs an OPT or FOP contract")
-        held = sum(p.position for p in await ib.reqPositionsAsync() if p.contract.conId == c.conId)
+        held = sum(p.position for p in await held_positions(ib) if p.contract.conId == c.conId)
         if held <= 0:
             raise ToolError(f"no long position in {contract_dict(c)} (held {held})")
         if int(quantity) > held:
@@ -1738,12 +1855,18 @@ class Backend:
             conn.on_drop.append(self.dropper(role, conn))
             self.conns[role] = conn
         BRACKET_CONN = self.conns["trader"]
-        BRACKET_CONN.on_connect.append(watch_brackets)
+        # Read for its market data alone (broker.toml [broker] data_backend),
+        # the account behind this Gateway is not this instance's: no bracket
+        # is completed on it and no order tool runs.
+        self.data_only = bool(cfg.get("data_only"))
+        if not self.data_only:
+            BRACKET_CONN.on_connect.append(watch_brackets)
 
     def watcher(self, role, conn):
         """Runs on every (re)connect: report the link up and forward order
-        status changes and executions as events. A reconnect is a fresh IB(),
-        so the handlers are attached each time."""
+        status changes, executions, and each execution's commission report (a
+        message of its own after it, with the P&L) as events. A reconnect is a
+        fresh IB(), so the handlers are attached each time."""
         def on_connect(ib):
             self.emit("connection", {"role": role, "connection": conn.client_id, "state": "up",
                                      "reconnects": conn.reconnects})
@@ -1752,16 +1875,24 @@ class Backend:
                 self.emit("order_status", {"role": role, "connection": conn.client_id,
                                            "order": trade_dict(trade, conn.client_id)})
 
-            def on_exec(trade, fill):
+            def fill_row(fill):
                 e = fill.execution
-                self.emit("fill", {"role": role, "connection": conn.client_id, "exec_id": e.execId,
-                                   "time": iso(fill.time or e.time), "contract": contract_dict(fill.contract),
-                                   "side": e.side, "shares": num(e.shares), "price": num(e.price),
-                                   "order_id": e.orderId, "perm_id": e.permId, "client_id": e.clientId,
-                                   "order_ref": e.orderRef or None})
+                return {"role": role, "connection": conn.client_id, "exec_id": e.execId,
+                        "time": iso(fill.time or e.time), "contract": contract_dict(fill.contract),
+                        "side": e.side, "shares": num(e.shares), "price": num(e.price),
+                        "order_id": e.orderId, "perm_id": e.permId, "client_id": e.clientId,
+                        "order_ref": e.orderRef or None}
+
+            def on_exec(trade, fill):
+                self.emit("fill", fill_row(fill))
+
+            def on_report(trade, fill, report):
+                self.emit("fill_report", {**fill_row(fill), "commission": num(report.commission),
+                                          "realized_pnl": num(report.realizedPNL, 2)})
 
             ib.orderStatusEvent += on_status
             ib.execDetailsEvent += on_exec
+            ib.commissionReportEvent += on_report
         return on_connect
 
     def ticker(self, role, conn):
@@ -1831,6 +1962,8 @@ class Backend:
         """Run a tool on the role's connection, or on the connection holding
         client_id when this backend holds it (an order is modified or
         cancelled on the connection that placed it)."""
+        if self.data_only and tool in CHANGES_ACCOUNT:
+            raise ToolError(f"{tool}: IBKR is this instance's market data only; no order is sent there")
         fn = TOOLS[tool]
         conn = self.by_client(client_id) if client_id is not None else None
         return await fn(conn or self.connection(role), **args)

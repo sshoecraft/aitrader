@@ -112,6 +112,13 @@ host's `~/aitrader`, mounted at `/home/aitrader`):
   model as a software engineer finishing a task, and a run given only "grow
   the account" built a deterministic trading script and stopped. ccloop still
   appends its own relay prompt (`--append-system-prompt-file`).
+- **Claude Code updates itself.** The one the trader runs is in the home
+  (`~/.local/bin/claude`, first on the PATH), which the trader owns and which
+  outlives the container. `agent-run` installs it when it is absent or does not
+  run, and updates it on every start; while it runs it downloads new releases
+  itself, and the next session (a ccloop relay or a restart) starts on them.
+  The image's copy is root's and as old as its cached layer, so it
+  never updates; it does the first install and is the fallback.
 - **ccenv:** `/opt/ccenv/install.sh` runs into the home before ccloop, every
   start, so ccmemory, ccusage, the subagent roster and their hooks always
   match the image. A failed install is logged to `~/.cache/ccenv/install.log`

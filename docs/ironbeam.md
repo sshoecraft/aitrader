@@ -143,7 +143,7 @@ Options on futures are not offered by this backend.
 Refused:
 - trailing stops ("currently not supported");
 - IOC, FOK, GTD and good_till;
-- oca_group;
+- oca_group on v2 (on v3: "Exits on the position");
 - cash_quantity;
 - a time-in-force change.
 
@@ -223,6 +223,57 @@ Ironbeam's fills carry **no commission and no realized P&L**:
 The basis starts from the account's positions the first time the ledger runs.
 Fills from before then have no realized P&L.
 
+**Repeated fill reports.** A fill that adds nothing to its order is a
+repeated report of an execution already taken, not a second execution. Two
+tests decide it, both on Ironbeam's own fields:
+- its `fillTotalQuantity`, the order's running total, is no higher than the
+  order has already filled;
+- with no running total, it would take the order past its `quantity`.
+
+Such a report is kept under `duplicates` in `fills.json`, logged, and left
+out of the fills and the basis. On 2026-12-15 the demo account reported one
+6A sell twice, 17 ms apart under two ids, on an order for 1. Ironbeam also
+listed two 6A positions from it. Orders genuinely filled in parts (an order
+for 2 filled 1 and 1) pass both tests.
+
+## Listed positions against the fills
+
+`positions` is Ironbeam's `/account/positions`. Its balance (`account`'s net
+liquidity, open trade equity and margin) is computed from the same list.
+**The list is the account.** On the demo account it stopped matching the
+fills (2026-12-14..17):
+- MES, closed by a fill at 7015 on 12-16, stayed listed short. The close's
+  +$170 went into cash all the same.
+- 6J and M6E were listed at more than the fills held: 6J short 2 where the
+  fills put 1, M6E listed as 3 and as 1 where the fills put 1.
+- 6A was listed as two records from the one sell reported twice.
+
+It looked like a stale list, and 2.22.1 was first written that way: it
+refused to size `close_position` from the list. 2026-12-17 settled it the
+other way:
+- `close_position` bought 2 6J from the list at 12:23 UTC.
+- The trader sold 1 back, trusting the fills, and the list showed short 1.
+- At 13:14–13:16 the trader bought back every listed position.
+- Ironbeam then listed nothing, with no margin, and net liquidity went from
+  $51,028.75 (cash $51,285, open equity −$256.25) to $51,005, all cash.
+
+The fill ledger at that moment held long 6J 1, M6E 3, MES 1 and 6A 1:
+positions the account did not have.
+
+So:
+- Each position row carries Ironbeam's `position_id` and `date_opened`; one
+  contract can be several rows, and its position is their sum.
+- `close_position` sizes from the list.
+- The fill ledger's basis is brought to the list on every `positions` read
+  (`FillLedger.reconcile`). A contract whose basis differs is seeded again
+  from the listed net and the rows' average price, logged, and kept under
+  `reconciled` in `fills.json` with both numbers. Realized P&L is then
+  figured against the account's own book.
+
+A list read a moment before it shows a fill just taken seeds the basis back,
+and the next read sets it right. A fill in the same contract between the
+two reads would be figured against the older position.
+
 ## The stream
 
 `Backend.start()` signs in and starts one WebSocket:
@@ -273,6 +324,19 @@ and still working, unlike v2's, and is read as working.
 **Ownership without orders.json.** Every v3 order carries
 `clOrdId = "ai<client id>:<order_ref>"`. An order the book does not hold is
 still known as this broker's by its tag.
+
+**Exits on the position.** `place_order` with an `oca_group` places a STP or a
+LMT that closes the whole position, as Ironbeam's `POSITION_STOP_LOSS` or
+`POSITION_TAKE_PROFIT` at an absolute price. The group's name is not sent:
+every such exit on a position is linked through the position. Shown on demo
+by `tests/ironbeam_position_exits.py` (MES, 2026-12-22):
+- a stop and a target rest together, and a plain limit beside them;
+- a partial fill resizes both to what is left, in under 1 s;
+- the target filling cancels the stop in 0.4 s, and the stop the target.
+
+The exit's size is the position's, never the caller's. It is a DAY order
+whatever `tif` asks. Its row carries `linked_exit`. It is moved by
+`modify_order` in place; a quantity given there is only waited for.
 
 **Bracket exits are measured from the fill.** A v3 `ORDER`'s stop and target
 take only a `priceOffset`, measured from the entry's average fill price.

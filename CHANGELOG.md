@@ -2,6 +2,1979 @@
 
 All notable changes to aitrader. Each entry records *what* and *why*.
 
+## [2.34.22] — 2026-12-28 — the words at a hold are not given again as what the trader saw
+
+### Why
+
+13 of the 18 holds of 2026-12-28 printed one quote of the trader's twice within the same
+past trade (F53, after F43). XTND-20261224155727 had 'At the hold before it you wrote: "I
+bought XRX's "retest" at a range top ..."', and its "What you saw" ended with the same
+sentence. The trader answers a hold in its thinking, before the call that goes through.
+Since 2.34.13 its thinking is read as its words, so the answer is in what it wrote before
+the entry too. "What you saw" keeps the last 350 characters, so the repeat pushed out what
+it had seen of the stock. `quoted_once()` replaces only the sentence that quotes a hold.
+
+### Fixed
+
+- `memory/experiences.py`, `text()`, `quoted_whole()`: the sentences the quote of the hold
+  gives whole are left out of "What you saw", before it is cut to `SAW_MAX`. With no hold
+  quoted nothing is left out, and a sentence the quote's own cut at 400 characters lost or
+  broke stays.
+- `FORMAT` stays: an experience whose text this changes is written again by the service.
+- `tests/memory_gate_offline.py`, `hold_words_apart_from_what_it_saw()`; `docs/memory.md`.
+
+## [2.34.21] — 2026-12-28 — an entry the account's broker does not trade is refused when written
+
+### Why
+
+NLST, 2026-12-28: the trader armed an entry at 17:36:29 UTC and Alpaca refused its order a
+second later, "asset NLST is not tradable". With the market read at IBKR (`data_backend`)
+every question about a stock is answered there, and IBKR does not know what Alpaca trades.
+`prepare()` checked an enter with one such quote, so nothing said it before the order (F50).
+
+### Fixed
+
+- `broker/daemon.py`, `POST /tradable`: whether the account's own broker marks a contract
+  tradable, whichever backend the market is read from. Not a tool of the trader's.
+  `broker/client.py`, `tradable()`.
+- `broker/backends/alpaca.py`, `Backend.tradable()`: from the asset row kept. One that says
+  not tradable is read again, since a row is kept 6 hours and an entry is refused on it.
+  Other backends do not say, and nothing changes on them.
+- `control/service.py`, `prepare()`: an `enter` on a contract marked not tradable is refused
+  with that reason. When it cannot be read the entry is armed as before. A watch, manage or
+  flatten is not asked about.
+- `tests/control_offline.py`, `tests/data_backend_offline.py`; `docs/broker.md`,
+  `docs/control.md`.
+
+### Found
+
+- A stock Alpaca does not list at all is an error there and not a mark, so an entry on one is
+  still armed and refused by the broker.
+
+## [2.34.20] — 2026-12-28 — what the trader resolved from a trade is kept with it
+
+### Why
+
+DRTS, 2026-12-28: after the stop filled the trader wrote "DRTS is closed at about -$880 ...
+after a stop filled into a thin book. I'm halving risk per trade, trading only liquid names
+with tight spreads, and holding off until 10:30 ET." The trade's experience kept the first
+sentence alone. `said()` kept of each message only the sentences that hold the ticker
+(`about()`), and a resolution usually stands in the next one. CLRB's of the same day and
+NUCL's of 2026-12-24 were lost the same way: 3 of the 15 trades closed since 2026-12-24
+(F49).
+
+### Fixed
+
+- `memory/experiences.py`, `about_closed()`: of what is written after a close, the sentences
+  that follow one naming the stock are kept with it, up to one that names another stock.
+  After a sentence that names both, nothing more is taken: what follows "... the $880 I lost
+  on DRTS" is the order for AREC. What it saw before an entry, and the search, go by the
+  sentences with the ticker as before.
+- `names_another()`: a word in the form of a ticker names a stock, traded or not (JDZG, QXL),
+  unless it is one of `ABBREVIATIONS` (ET, FDA).
+- `AFTER_MAX`, 450 characters, for what it wrote after a close, which shared the 350 of what
+  it saw. The narration that comes in too ("I'm confirming the rest is out and looking for a
+  cause.") would have cut the end off XRX-20261228191055's lesson, whole until now. On the 15
+  trades every resolution comes through whole.
+- `FORMAT` stays: an experience whose text this changes is written again by the service.
+- `tests/memory_gate_offline.py`, `resolutions_after_a_close()`; `docs/memory.md`.
+
+### Found
+
+- A resolution in a sentence that names another stock is still left out: CRML-20261228161426's
+  "I'm opening nothing new until roughly 13:30 ET, with CNDT kept on at a 0.99 stop".
+
+## [2.34.19] — 2026-12-28 — a trade that came out at $0 is not a loss
+
+### Why
+
+XRX-20261224144616 and EOSE-20261224153036 both closed at $0.00 on 2026-12-24. The trader's
+memory kept each as a loss in the stock's record and as a failure of the trade, so the
+records held 5 losses for a day on which 3 trades lost (F47). `result()` asked only whether
+the P&L was above zero, and took everything else for a loss.
+
+### Fixed
+
+- `memory/writer.py`, `result()`: a trade that came out at $0 has a count of its own and is
+  given no outcome. Fills whose P&L adds up to nothing but a binary remainder are $0 too.
+- `memory/facts.py`, `record_text()`: that count is said, "1 with neither", where there is one.
+- `memory/writer.py`, `count_even()`: the records already kept are counted again once, on the
+  first pass, from the fills. A `failure` the store already holds for such a trade stays there.
+- `tests/memory_gate_offline.py`, `closed_at_nothing()`; `tests/memory_offline.py` expects no
+  outcome for such a trade; `docs/memory.md`.
+
+## [2.34.18] — 2026-12-28 — a task given back takes in what its orders filled meanwhile
+
+### Why
+
+RGP, 2026-12-24. Task 28's stop was selling its 5,500 when a flatten took the position
+over. 890 more filled at 16:10:38.216 UTC, the flatten read the account at 57, its close
+was refused, and task 28 was restored for 57. It never heard of the 890: a fill whose task
+has stood down has no owner, goes to `orphans`, and `stand_up()` did not look there. The
+closing report said 4,610 of 5,500 sold, and the stop was asked to a total of 4,610 when
+5,443 of it had filled (F40). The read of all executions that follows a restore could not
+mend it: there the 890 would have come off a position that was already without it.
+
+### Fixed
+
+- `control/plane.py`, `stand_up()`, `late_fills()`: the orphans of a restored task's own
+  orders go into its fills, each reported as `filled`, before any order is sized. The
+  position is the task's own count with them, and no more than the account's, moved by
+  what the account had not seen when the flatten read it (`account_read`). So a sale is
+  not taken off twice, and shares its entry bought after the read are not left out.
+- A task whose orders sold everything meanwhile ends with its closing report.
+- `stop_due()`: a restored stop is not resized before the broker's orders have been read.
+  With the late fills in at once, a tick could ask a change of a stop the close had
+  cancelled.
+- `tests/control_handover_offline.py`, `filled_while_stood_down()`; `docs/control.md`.
+
+## [2.34.17] — 2026-12-28 — hindsight counts only what traded while the shares were held
+
+### Why
+
+JUNS, 2026-12-24: bought at 13:00:06.518 UTC, and its experience said "while held it went
+to ... 3.6 at worst". 3.60 traded only in the 5 seconds before the fill's. NUCL, the same
+day, was closed at 15:30:27.149, and the lowest it was held at was 3.1813. Its hindsight
+gave 3.10, first traded over 20 s after the exit, and under a first stop of 3.13 that was
+never reached (F39). `hindsight()` counted every 1-minute bar that touches the trade as
+held, whole: the entry's minute brought in what traded before the fill, the exit's what
+traded after it. The 30 minutes after the exit began at the next whole minute, so 3.10 was
+missing there.
+
+### Fixed
+
+- `memory/situations.py`, `look_back()`, `hindsight()`: where the entry and the exit fall,
+  5-second bars are read too, one or two more requests under the same budget. Only bars
+  wholly between the two fills count as held, with the entry and exit prices, and the time
+  after the exit starts with the first bar after it. The bar a fill falls in counts as
+  neither. Where three tries get no 5-second bars, that is the whole 1-minute bar.
+- `memory/experiences.py`, `hindsight_line()`: it says for how long at the entry and the
+  exit only the trade's own prices are counted.
+- `HINDSIGHT_VERSION`: hindsight is kept once got, so every trip's is measured again,
+  JUNS's among them. Until its bars are read, a trade is shown without the line.
+- `tests/memory_gate_offline.py`, `hindsight_between_the_fills()`; `docs/memory.md`.
+
+## [2.34.16] — 2026-12-28 — a hold counts the trade that has just closed
+
+### Why
+
+MDXG, 2026-12-23. Its entry was held at 14:49:07 UTC, 65 s after NUAI closed at
+-$1,105.07, and the hold counted 22 closed trades, net -$2,299.55, where there were 23,
+net -$3,404.62. Its stop change was held 50 s after CRML closed at -$300.34, and that hold
+left out CRML. Neither said so (F31). The app leaves out a closed trade while a closing
+fill has no P&L. IBKR sends the P&L in a commission report just after the execution, but
+the backend did not pass that report on, so the P&L reached `account_fills` only with the
+recorder's sync, every 5 minutes. The counts themselves were made every 30 s, so a trade
+could also be missing for that long with its P&L there, at Alpaca too (whose fills have
+carried theirs since 2.34.9).
+
+### Fixed
+
+- `broker/backends/ibkr.py`, `watcher()`: a commission report is pushed as `fill_report`,
+  the fill with its commission and P&L. `broker/daemon.py`, `on_event()`: it completes the
+  fill's row at once. The stream and the action log are not told of the fill again. The
+  5-minute sync stays, for what no event told.
+- `memory/situations.py`, `recount()`: the closed trades are counted from the fills as
+  they are, asking the broker nothing. Every hold does it first, and the situations thread
+  after its bars, so that its older fills never take a trade out again. A trade whose bars
+  are not read yet is counted without the features that need them.
+- `memory/service.py`: a closed trade whose P&L has still not come is named at the top of
+  the hold, as not in the counts.
+- The comment in `refresh()` that IBKR's P&L comes "a minute or two" after the fill.
+- `tests/memory_gate_offline.py`, `closed_seconds_before_a_hold()`;
+  `tests/ibkr_quotes_offline.py`, `a_fill_and_its_report()`;
+  `tests/data_backend_offline.py`; `docs/memory.md`, `docs/broker.md`.
+
+### Found
+
+- The small-cap app's `situations.py`, `trips()`, has the same "a minute or two" comment.
+  Not changed here: that file was closed to this fix. What it does is right.
+- How moving its stop has gone is counted with the experiences. A hold waits 1.5 s for the
+  thread that writes them; when that thread is busy for longer, those counts are the ones
+  of its last pass, as before.
+
+## [2.34.15] — 2026-12-28 — a stop IBKR moved is not told as refused
+
+### Why
+
+CRML, 2026-12-23 14:48:44 UTC: task 518's stop was moved from 2.83 to 2.97 while an
+`open_orders` call was running on the same connection. IBKR took the change. ib_async adds
+an order's echo to the answer of an open-orders request in flight and emits no
+`openOrderEvent` for it, and `modify_order` waited for that event alone: after 8 s it said
+the change was not confirmed. The control plane took that for a refusal. It told the
+trader the stop at 2.83 was still working, kept 2.83 in its record, and did not look again
+(F27). The listing gave the order twice, the echo and the answer.
+
+### Fixed
+
+- `broker/backends/ibkr.py`, `modify_order()`: a change of quantity, limit or stop price
+  with no echo in 8 s is looked for in IBKR's own list of open orders before it is called
+  not confirmed. Those are the fields ib_async copies from IBKR; a change of any other is
+  confirmed as before.
+- `all_open_orders()`: every request for all clients' open orders goes through it, one at a
+  time and for at most 20 s. Two at once took each other's answer, and the first never
+  ended. An order is listed once.
+- `control/plane.py`, `after_stop()`, `after_moved()`: a stop's change the broker did not
+  confirm is looked up in its open orders, and recorded and reported as they have it. Not
+  moved, or not known, is told once (`stop_unconfirmed`), and the same change is sent again
+  until it is taken or refused.
+- `tests/ibkr_quotes_offline.py`, `tests/control_offline.py`; `docs/control.md`.
+
+### Found
+
+- A resting target's change that is not confirmed is still told as refused
+  (`after_resting_target()`). Not changed here: with the look in `modify_order` it is
+  reached only when IBKR's own list does not show the change.
+
+## [2.34.14] — 2026-12-28 — a trade keeps its own note when a later one lists its stock first
+
+### Why
+
+AIIO, 2026-12-23: the trader saved a note on the trade as it closed, at 11:14 UTC. About
+13:17, after NUAI closed, it saved one on three losses, whose headline lists "(AIIO, HTCR,
+NUAI)". Both ranked as closest to AIIO's trade, the first because it names AIIO alone, the
+second because it names it first, and of equals the latest is kept. AIIO's experience lost
+its own lesson to the later note (F26).
+
+### Fixed
+
+- `memory/experiences.py`, `closeness()`: a note whose description or name names the stock
+  and no other traded one ranks above one that names it first of several, or names no
+  traded stock. The latest is kept only among equals of that kind. A trade with no note of
+  its own is still given the one for several trades. An experience whose text this changes
+  is written again by the service, AIIO's among them.
+- `tests/memory_gate_offline.py`, `lesson_kept_from_a_later_list()`; `docs/memory.md`.
+
+## [2.34.13] — 2026-12-28 — memory shows the lessons the trader wrote in its thinking
+
+### Why
+
+SPPL, 2026-12-28: 12 s after it closed at -$908.11 the trader wrote in its thinking "I
+entered too early, two minutes into a pullback". At its next entry, RFL, the hold showed
+that trade with "You wrote nothing about it afterwards." (F34; JUNS and XRX of 12-24 the
+same). RFL and CLRB were lost in the next half hour. Whether the lesson would have
+changed either order is not known: the trader named it itself between the two trades.
+
+CLRB, the same morning: a daily-bars read without `use_rth` ends on the after-hours
+price, and that close (1.11) replaced the quote's prior close (1.20). The hold showed the
+record of 10-25% over the prior close for a stock up 9%, and left out RFL, the closest
+trade it had (F48).
+
+### Fixed
+
+- `memory/experiences.py`, `Transcripts`: the trader's thinking is read as its words, as
+  its words at a hold already were. Only the sentences that name the stock are kept.
+- `memory/situations.py`, `quotes_of_bars()`: a daily bar's close is the prior close only
+  when the read asked for regular hours, and never over the one a quote gave that day.
+- `tests/memory_gate_offline.py`.
+
+## [2.34.12] — 2026-12-28 — a stop in the way of a new one is named
+
+### Why
+
+XRX, 2026-12-24: the trader cancelled a task, which leaves its stop at the broker, and
+wrote a `manage`. Alpaca refused the new stop 12 times, for the shares the first still
+held, and the trader was told that 11,000 shares had no stop (F37).
+
+### Fixed
+
+- `control/plane.py`: a stop refused because other orders hold the shares is told as that,
+  and not as a position with no stop. The stop a cancelled or expired task left is named
+  (`left_stop()`), at the first refusal, with what to do. Only the report changes: no
+  order is sent, moved or cancelled that was not before.
+- `control/store.py`, `finished_on()`. `tests/control_handover_offline.py`.
+
+### Found
+
+- Having the `manage` take that stop over itself was tried and left out: each version had
+  a sequence that left the shares with no stop.
+- A `manage` that takes over a part-filled stop of a task still open does not take its
+  fills with it: read again after a reconnect or a restart they come off the position a
+  second time, and the stop can be cancelled with shares still held. Not fixed here.
+
+## [2.34.11] — 2026-12-26 — a close at Alpaca sells what is left; the broker lets go of its scans
+
+### Why
+
+Two faults to have right before the next session. `close_position` at Alpaca read the
+position, waited up to 5 seconds for the resting stop's cancel, and sent the quantity it
+had read first (F46, found by the weekly Codex audit). A stop that filled in that wait
+was sold a second time: at worst the account is left short. The IBKR backend reads again.
+
+The broker daemon grew about 110 kB with every market scan until the kernel killed it,
+four times in a week, twice in regular hours (F44). ib_async's `reqScannerDataAsync`
+registers each answer as a live subscription and never drops it.
+
+### Fixed
+
+- `broker/backends/alpaca.py`, `left_to_close()`: after the cancels, what the cancelled
+  orders filled and the position as it is now decide the quantity; nothing left sends
+  nothing. A partial close counts the shares its own stop sold.
+- `broker/backends/ibkr.py`, `scanner()`: makes the request itself, and drops the
+  library's hold on it however it ends.
+- `tests/alpaca_close_offline.py`, `tests/ibkr_scanner_offline.py`.
+
+## [2.34.10] — 2026-12-24 — a hold quotes the trader's words once, wherever they stand
+
+### Why
+
+11 of the 24 holds of 2026-12-24 printed 120 to 228 characters of the trader's own words
+twice (F43, after F12). They are quoted in two places: in the experience of the trade a
+hold led to ("At the hold before it you wrote"), and in the history of each trade shown
+at that hold ("The last time ... you wrote"). 2.32.0 kept only the second kind to one
+copy. In 8 of the 11 the experience came first; in 3 (15:16:44, 16:22:06 and 16:57:18
+UTC) the history did, and the experience repeated it.
+
+### Fixed
+
+- `memory/service.py`, `quoted_once()`: an experience about to be shown counts what it
+  quotes as printed, and points above where the hold has quoted it already.
+  `history_lines()` points to an experience's quote as to its own. Quotes are told
+  apart by their words, so one reply to two holds is printed once too.
+- `memory/experiences.py`: the sentence and the cut of the quote are named once
+  (`SAID_AT_HOLD`, `hold_quote()`), for the experience and the gate. The experiences
+  kept are unchanged.
+- `tests/memory_gate_offline.py`, `quoted_once_at_a_hold()`; `docs/memory.md`.
+
+## [2.34.9] — 2026-12-24 — a closed trade is kept with its result
+
+### Why
+
+None of the ten trades closed at Alpaca had a result in the trader's memory, and no
+stock had its running record: BIOA's -$75.00 of 2026-12-24 was kept as "Closed a long of
+2500 BIOA ..., held 1 h 58 min." The fill's event carried its P&L, but the daemon
+recorded the fill without it, and the recorder added it up to 5 minutes later. The
+writer reads a fill once, within seconds, and never looked again. At IBKR the P&L always
+comes after the fill, so the same was true there.
+
+### Fixed
+
+- `broker/daemon.py`, `on_event()`: a fill is recorded with the P&L, commission and
+  exchange its event carries. At Alpaca a trade's P&L is in `account_fills` at once, so
+  the counts at a hold no longer wait for the recorder. IBKR's event has none, as before.
+  `tests/data_backend_offline.py`.
+- `memory/writer.py`: a trade closed before its P&L is known is written without it, and
+  waited for. Once every fill that closed it has one, its line is replaced by the one
+  with the result, and its outcome and the stock's record are written. The trades already
+  kept without a result are given theirs on the first pass.
+  `tests/memory_gate_offline.py`, `results_that_come_later()`; `docs/memory.md`,
+  `docs/alpaca.md`.
+
+## [2.34.8] — 2026-12-24 — a past trade is said to share only what it shares
+
+### Why
+
+An entry's hold shows up to two past trades that match the most of the stock's
+situation, and named over both every feature that either one shared. On 2026-12-24
+three holds gave a trade a feature it did not have: XTND's and NUCL's said "priced
+$2-5" over an XRX trade bought at 1.52, RGP's and NUCL's "opened in the morning
+session" over a JUNS trade opened premarket.
+
+### Fixed
+
+- `memory/service.py`, `situation_trades()`: what each trade shares with the stock now
+  is said under that trade, and the heading names no feature. Which trades are shown,
+  and the features compared, are as before. `tests/memory_gate_offline.py`,
+  `told_at_a_hold()`; `docs/memory.md`.
+
+## [2.34.7] — 2026-12-24 — an entry that does not finish filling no longer keeps its stop out
+
+### Why
+
+Alpaca refuses a stop while the entry it protects is still working, and the control
+plane only sent the stop again: nothing ended the entry. On 2026-12-24 the first 2,048
+BIOA had no stop for 6.5 s and NUCL's first shares none for 7.5 s, until both entries
+happened to fill in full. One whose last shares never fill would have left the
+position without a stop for as long as the order lived.
+
+### Fixed
+
+- `control/plane.py`, `cut_entry()`: a stop refused as a wash trade for 3 s, with part
+  of the task's own entry filled, has the rest of that entry cancelled. The stop is
+  then sent for everything bought, fills during the cancel included, and the report
+  that it rests says what was cancelled and what is held. Where the broker takes the
+  stop beside the open entry nothing changes. `tests/control_offline.py`,
+  `the_entry_never_fills()`; `docs/alpaca.md`, `docs/control.md`.
+- `control/tools.py`: `enter` says so.
+
+## [2.34.6] — 2026-12-24 — the owner's rule is not a trade's lesson
+
+### Why
+
+The trader saved the owner's rule on holding overnight two minutes after UAMY closed
+on 2026-12-22. The note's headline names no stock and its last paragraph names UAMY,
+so it was ranked as written about that trade. Two holds of 2026-12-23, on CRML and
+MDXG, showed "Be flat in every small cap by 16:00 ET" as the lesson of UAMY's +$459.87.
+
+### Fixed
+
+- `memory/experiences.py`, `owners_rule()`: a note tagged `owner-rule`, or of type
+  `feedback` with no traded stock in its headline, is never a trade's lesson. The lines
+  that name the stock are shown as said in passing, in the note on the owner's rule.
+  The type alone does not decide: the trader saved its own lesson on FRVO as
+  `feedback`. An experience already written is written again on the next pass.
+  `tests/memory_gate_offline.py`, `lesson_checks()`; `docs/memory.md`.
+
+## [2.34.5] — 2026-12-24 — a lesson a review quotes is printed whole
+
+### Why
+
+A hold cut each lesson under "your lessons that applied" at 160 characters. On
+2026-12-23 the trader's lesson from XRX-20261222131134 ended at "Put trail_from just
+above t..." in the holds on CRML and MDXG, without the end of its rule.
+
+### Fixed
+
+- `memory/service.py`, `review_line()`: the quoted lesson is printed whole. Verdicts
+  already kept show it whole too: `reviews.json` never held it cut.
+  `tests/memory_gate_offline.py`, `told_at_a_hold()`; `docs/memory.md`.
+
+## [2.34.4] — 2026-12-24 — cover for shares with no stop is not held at the gate
+
+### Why
+
+The gate held the first manage call on a stock whatever it asked. On 2026-12-23 an
+add-on filled 3,200 NUAI with no exits, and the call that put the stop already under
+the other 274 under all of them was held: 5 of the 11 to 16 s they had no stop.
+
+### Fixed
+
+- `memory/service.py`: a manage call goes through at once when the position has no stop
+  at the broker, or when it asks for the price of the resting stop and that stop covers
+  less than is held. Every other one is held as before, also when the account cannot be
+  read. Each one let through is a line in `let_through.jsonl` with why, counted in
+  `/health`. `tests/memory_gate_offline.py`, `covering_unprotected_shares()`;
+  `docs/memory.md`.
+
+## [2.34.3] — 2026-12-24 — every Alpaca fill reaches the control plane
+
+### Why
+
+The trader's own `executions` call read a fill of 370 XRX before the trade stream
+did, and the stream then found nothing new to push. The control plane went on closing
+370 shares that were sold. On an entry, those shares would have had no stop.
+
+### Fixed
+
+- `backends/alpaca.py`: a new fill is pushed once by whichever read finds it.
+  `tests/data_backend_offline.py`, `every_fill_is_pushed()`; `docs/alpaca.md`.
+
+## [2.34.2] — 2026-12-24 — a target reached in regular hours at Alpaca
+
+### Why
+
+RGP's target was reached at 09:30:24 ET. The stop was halved to make room, and the
+target sent at once was refused: Alpaca answers a replace 2 to 3 s before the old
+order lets go of its shares. Putting the stop back was refused too, and both were
+taken as final: 4,000 shares had no exit for 28 s.
+
+### Fixed
+
+- `backends/alpaca.py`: `modify_order` answers once the old order is replaced.
+- `control/plane.py`: a refusal of the moment (a wash trade, a replace under way,
+  shares still held) is not final. The stop is sent again until it is taken, the
+  target eight times. `tests/control_offline.py`, `tests/data_backend_offline.py`.
+
+## [2.34.1] — 2026-12-24 — a stop refused while its entry is still filling
+
+### Why
+
+Alpaca refuses a stop as a wash trade while the buy it protects is still filling.
+The control plane took that refusal as final, and RGP's first 8,000 shares had no
+stop for 9 s on 2026-12-24, until the trader wrote one.
+
+### Fixed
+
+- `control/plane.py`: the stop is sent again every second until Alpaca takes it, for
+  all that has filled by then. The trader is told if it is still refused after five.
+  `tests/control_offline.py`, `stop_while_the_entry_fills()`; `docs/alpaca.md`.
+
+## [2.34.0] — 2026-12-23 — the account at one broker, the market read at another
+
+### Why
+
+The small-cap trader's IBKR paper account went to another trader. It has an Alpaca
+paper account now, but Alpaca's free quotes are one exchange's, and it has no
+scanner filters, order book or halts. The daemon had one backend for everything.
+
+### Added
+
+- `broker.toml` `[broker] data_backend`: quotes, bars, scanners, news, depth,
+  contracts, hours and the pushed ticks come from that backend, the account and its
+  orders from `backend`. `daemon.py`, `config.py`, `tools.py` (`MARKET_DATA`), `db.py`.
+  It is never sent an order: its order tools refuse, no bracket is completed on it,
+  and fills and orders seen there are dropped, since they are another program's.
+- A stock is one instrument at both, share classes included, and an order naming
+  IBKR's `con_id` finds it at Alpaca.
+- `status` and `/health` tell both. `tests/data_backend_offline.py`; `docs/broker.md`.
+
+### Fixed
+
+- `backends/alpaca.py`: a stop written to work outside regular hours is sent without
+  `extended_hours`. Alpaca takes that on a limit order alone, so it refused the stop
+  and the position had none.
+- A stop can be moved before 09:30 ET: Alpaca will not replace an order it holds for
+  the open, so it is cancelled and placed again. `docs/alpaca.md`.
+
+## [2.33.0] — 2026-12-23 — a stop that moves once the trade is ahead
+
+### Why
+
+On 2026-12-23 the small-cap trader's NUAI was up $1,240 and its CRML about
+$1,000, each about what it had risked, and both closed at a loss: their trails
+were to start further up and never did. Between the first stop and the trail
+nothing protected a gain unless the trader was awake to move the stop. Replayed,
+a stop at the entry from there on did better on its 24 counted trades (-$585
+against -$2,049), on the 19 before that day, and on the 30 older ones.
+
+### Added
+
+- `enter` and `manage`: `protect_from`, `protect_stop`. When the quote reaches the
+  first price the resting stop is moved to the second. A task that gives neither
+  is held as before. `control/tasks.py`, `plane.py`, `tools.py`, `service.py`;
+  `docs/control.md`; `tests/control_offline.py`, `a_gain_is_protected()`.
+
+## [2.32.3] — 2026-12-23 — memory closes the databases it reads
+
+### Why
+
+Found by the futures review. After 15 hours the memory service had about 975
+files open of the 1024 it may have, nearly all broker.db, and could no longer
+save an experience: "Too many open files". /health said healthy all the while.
+A hold that cannot open broker.db lets the trader's call through with nothing
+shown. `with` on a sqlite3 connection ends its transaction and does not close it.
+
+### Fixed
+
+- `memory/writer.py`, `readonly()`: closes the database at the block's end, on a
+  return and on an error too. `memory/situations.py` uses it, not a copy.
+- `memory/service.py`, `/health`: not healthy once the situations or the
+  experiences have failed 5 passes running. One failure does not count, and the
+  labeller's never do: it asks a model outside.
+- `tests/memory_gate_offline.py`; `docs/memory.md`.
+
+## [2.32.2] — 2026-12-23 — what memory counts and quotes of past trades is right
+
+### Why
+
+Found by smallcaps' reviews (F23 to F25). An alert on AIIO said the trader's buys
+of stocks up 25-50% had lost $879.98; the hold five seconds later said the same
+kind had made $501.81. The alert counted from the audit's first day and did not
+say so, and the trader wrote that its record there was weak. A hold quoted the
+review of UAMY's last stop change as the review of its entry. CSBR's
++$1,242.41 was counted twice in what following a lesson had paid.
+
+### Fixed
+
+- `memory/passes.py`, `POST /passes/like`: the buys are the closed trades the
+  record counts. Passes and buys each say since what day they are counted.
+- `memory/service.py`: "the last time" quotes the verdict on the decision it
+  names, and none where that decision has none. A later trade counts once in a
+  lesson's history. What a hold has already printed is kept by verdict, not by
+  trade.
+- `tests/memory_passes_offline.py`, `tests/memory_gate_offline.py`,
+  `docs/memory.md`.
+
+## [2.32.1] — 2026-12-22 — a close that fails never leaves two orders selling
+
+### Why
+
+Found by a review of 2.32.0 the evening it was installed, with nothing held. A
+Sell priced again off hours could fail before its first limit was cancelled: the
+task it stood down then placed a full stop beside that limit, and both could
+sell. A reconcile that had read the orders before a Sell was sent took it for
+cancelled, to the same end.
+
+### Fixed
+
+- `control/plane.py`: a flatten's closing order still working is cancelled, and
+  seen cancelled, before the exits it stood down go out; a flatten over a flatten
+  carries it along; what was sent after a reconcile began is not judged by it. A
+  stop left off for another program's sale is back as soon as that sale ends.
+- `broker/backends/ibkr.py`, `close_position`: refuses when an order of its own is
+  still working 8 s after its cancel. It sent the close beside it.
+
+## [2.32.0] — 2026-12-22 — the owner's Sell goes through the control plane; what the small-cap day found
+
+### Why
+
+The owner sold UAMY from the dashboard. The control plane saw its stop
+cancelled and put a second one, for all 2,000 shares, beside the sale, where it
+stayed 2.6 s after nothing was held; and the trade, closed by another client,
+closed in no record, with every later UAMY trade to be added to it. The other
+changes are faults smallcaps' reviews found that day (F10, F12 to F18).
+
+### Added
+
+- Control plane `POST /sell`, `control.client.sell()`: the dashboard's Sell as a
+  `flatten` of the trader's own. The API uses it where the plane is healthy and
+  goes straight to the broker where it is not.
+- `memory/fills.py`: the trader's fills with those of other programs that closed
+  its positions, for everything that counts its trades.
+
+### Changed
+
+- `control/plane.py`: a stop someone else cancelled is put back once the account
+  has been read, a second later, and not for shares another order is selling
+  now. After another program's fill, and every reconnect, the account is read
+  and a task's exits follow it down.
+- A `flatten` whose close is refused, or ends unsold, gives the position back to
+  the tasks it took over, with their stop. It had none until now.
+- Memory, a stop change: the trades whose stop was moved by hand come first.
+- Memory, labels: a recalled trade the trader names at the hold, in its thinking
+  too, is used. None of 115 ever was.
+- `quote`: one symbol of several that the broker does not know comes back with
+  its error (`unresolved`), and the others with their prices.
+
+### Fixed
+
+- `broker/db.py`: a stock given a new IBKR id is asked for by the new one. PMAX
+  could not be watched.
+- `memory/experiences.py`: a note headed with the stock is its trade's lesson for
+  three days, not 30 minutes, and serves an earlier trade in it that has none;
+  another trade's note never is.
+- `memory/service.py`: a hold prints one review, and one quote, once.
+- `scripts/session-transcript` prints the thinking.
+- `tests/`: `control_offline.py`, `memory_gate_offline.py`,
+  `ibkr_quotes_offline.py`.
+
+## [2.31.3] — 2026-12-22 — an entry being cancelled is not listed as left working
+
+### Why
+
+Found by smallcaps' day audit (F11). `cancel_task` sent the cancel of an
+unfilled entry, marked it `PendingCancel`, then listed every order that had not
+ended, so its answer named the entry as left at the broker. On 2026-12-22 task
+461 (WYY, BUY 300 at 12.40) was reported so at 13:18:54.078 UTC and the order was
+cancelled at 13:18:54.180. The trader noted that the field is wrong, and the
+same field is how it hears of a stop really left there. A cancel the broker
+refused was only logged: that wrong line was all the trader had of it.
+
+### Fixed
+
+- `control/plane.py`, `do_cancel_task()`: the entry whose cancel was sent is
+  listed under `cancelling`, in the answer and the report, and not in
+  `left_working`. Stops and targets still resting are listed as before.
+- When the broker's answer to that cancel is an error, or an order that is not
+  cancelled, a `refused` report gives the trader the broker's words.
+- `control/tools.py`, `cancel_task`: its description names both.
+- `tests/control_offline.py`, `cancelled_entry()`; `docs/control.md`.
+
+## [2.31.2] — 2026-12-22 — a volume window still filling is reported once
+
+### Why
+
+Found by smallcaps' day audit (F9). The plane reports a condition it cannot
+evaluate again when the reason's text changes, and a filling window's text held
+the seconds seen so far, so it changed every second. On 2026-12-21 a watch on
+CGEM with `volume_5m` was reported 120 times from 23:15:59 to 23:18:07 UTC, each
+report waking the trader. It slept on a plain timer for 4 minutes instead, where
+no report or alert could wake it.
+
+### Fixed
+
+- `control/facts.py`: the reason says since when volume has been seen, which
+  stays the same while the window fills, not for how many seconds. A different
+  reason is still reported, and `readable` still follows.
+- `tests/control_offline.py`, `told_once()`; `docs/control.md`.
+
+## [2.31.1] — 2026-12-22 — a position is counted once while it is being sold
+
+### Why
+
+The owner sold UAMY from the small caps dashboard on 2026-12-22 and it showed
+ten rows of it. IBKR sends the position again at each fill, and the library adds
+each to an answer still being gathered. `close_position` summed the same rows: a
+second Sell during the fill would have sold thousands more than was held.
+
+### Fixed
+
+- `broker/backends/ibkr.py`: `held_positions()` keeps the last count of each
+  contract, for `positions`, `close_position` and `exercise_option`.
+  `close_position` reads the position again after its cancels, sells no more
+  than is left then, and sends nothing when none is.
+- `tests/ibkr_quotes_offline.py`, `one_position_each()`.
+
+## [2.31.0] — 2026-12-22 — targets that rest at the broker
+
+### Why
+
+The owner: the futures trader made its money on IBKR from targets resting
+beside the stop (12 limit closes, +$4,563), and lost them on Ironbeam, which
+has no OCA groups. The control plane held targets and sent them on touch. On
+Ironbeam v3 a stop and a target can both close the position and follow it:
+either filling ends the other.
+
+### Added
+
+- `broker.toml` `[control] targets = "resting"`: the stop and the targets rest
+  at the broker from the fill, linked. The default, `"held"`, changes nothing.
+  Every service of an instance that sets it must run this version: an older
+  one refuses the key.
+- Ironbeam v3 `place_order` takes `oca_group`: an exit on the whole position.
+- `tests/ironbeam_position_exits.py` (demo money) shows what Ironbeam does.
+
+### Changed
+
+- An exit the broker ends `EXPIRED` with its session is placed again every
+  session, not once. On Ironbeam a stop held over a second close had none
+  until the trader set it again.
+
+## [2.30.6] — 2026-12-21 — experiences: an entry on another stock does not cut off a trade's note
+
+### Why
+
+Found by smallcaps' day audit (F8). A trade's review window ended at the
+trader's next entry call on any stock, and its notes were read only inside it.
+On 2026-12-21 XE closed at 14:28 UTC, the trader entered SANA at 14:37:22 and
+saved XE's note at 14:52:29. XE's experience was left with "After it you wrote:"
+and a fill report where the trader's own lesson should be.
+
+### Fixed
+
+- `memory/experiences.py`: a note whose headline (description or name) names the
+  stock before any other traded one is read for the whole 30 minutes after the
+  close, or until the stock itself is entered again, whose note it could then
+  be. The trader's other words, and notes not headed with the stock, still end
+  at its next entry on any stock. An experience whose text this changes is
+  written again by the service, XE's among them.
+- `tests/memory_gate_offline.py`, `lesson_checks()`; `docs/memory.md`.
+
+## [2.30.5] — 2026-12-21 — the trader's Claude Code updates itself
+
+### Why
+
+The owner, 2026-12-21: Claude Code in the container should update by itself, as
+it does on the Mac. In the image it is root's, and the trader is not, so it
+could not; and an update there would have gone with the container.
+
+### Changed
+
+- `docker/agent-run`: Claude Code is installed in the trader's home, where it
+  updates itself, and is updated on every start. The image's copy is used when
+  the home's cannot run.
+- `Dockerfile`: the second install, `CLAUDE_CODE_VERSION`, is gone. It added
+  about 1 GB to the image and the home's copy replaces it. `docs/docker.md`.
+
+## [2.30.4] — 2026-12-21 — the image's Claude Code is a named version
+
+### Why
+
+Opus 5.6 was not in `/model` in the small-cap trader's container. It ran Claude
+Code 2.1.346, and a rebuild would not have changed that: the image installed it
+with no version, in a cached layer that every later build reused.
+
+### Changed
+
+- `Dockerfile`: `CLAUDE_CODE_VERSION` (2.1.354) names the Claude Code installed,
+  in a step near the end, so changing it does not install the Python
+  dependencies again. The build fails if another version is what runs.
+
+## [2.30.3] — 2026-12-18 — experiences: a trade keeps the note written about it
+
+### Why
+
+Found by smallcaps' day audit (F6). An experience's "Your lesson after it" was
+the last note in the review window that named the stock anywhere. On 2026-12-18
+the trader saved JUNS's note at 17:55:56 UTC and CABO's at 18:19:58, which says
+"Same day JUNS lost the same way". Both were within 30 minutes of JUNS's close,
+so JUNS's experience carried CABO's lesson, shown at both holds before the LAES
+entry, and its own was lost.
+
+### Fixed
+
+- `memory/experiences.py`: of the notes in the window, the one kept is the one
+  most about the trade by its headline (description and name): the stock named
+  there before any other traded one, or no traded stock named there; then the
+  stock named there after another, as in a note for several trades; then one
+  that only mentions it in its body. Of equals, the last. An experience whose
+  text this changes is written again by the service, JUNS's among them.
+- `tests/memory_gate_offline.py`, `lesson_checks()`; `docs/memory.md`.
+
+## [2.30.2] — 2026-12-18 — reports: one the trader has read does not wake it
+
+### Why
+
+Found by smallcaps' day audit (F5). Only `wait_for_report` marked reports
+delivered. Those the trader fetched with `reports` stayed undelivered, so its
+next wait returned at once with them: on 2026-12-18 it read 2245 to 2253 and
+the wait begun at 17:09:39 UTC came back in 0.06 s with the same nine. 7 of
+the 64 waits a report ended in its last 4 transcripts brought nothing new,
+each one a wasted wake and model call.
+
+### Fixed
+
+- `control/mcp_server.py`: when the trader's `reports` tool hands rows over,
+  exactly those are marked delivered, by id. Not up to the last one: an
+  undelivered report older than the `after` the trader gave would be lost.
+- `control/service.py` `POST /delivered` also takes `{"ids": [...]}`;
+  `client.py` and `store.py` `delivered_ids()`. Reading marks nothing, so the
+  dashboard, the memory service and any other caller change nothing.
+- `tests/control_offline.py`, `read_reports()`; `docs/control.md`.
+
+## [2.30.1] — 2026-12-18 — quotes: never an earlier call's prices
+
+### Why
+
+Found by smallcaps' cycle 33. ib_async keeps a contract's Ticker after its
+subscription is cancelled and gives it to the next request, so a contract
+quoted twice on a connection had a price before any tick came: `quote`
+answered in about 1 ms with the earlier call's prices, marked live. JUNS came
+back 3.67 at 08:45 ET, its 08:37 price, while it traded at 2.93 to 3.18.
+
+### Fixed
+
+- `broker/backends/ibkr.py`: every quote and every watch subscribes with a
+  Ticker that holds nothing, so what is answered arrived for this request. A
+  quote waits up to 1 s more for the last price and the volume, which come
+  after the bid, cancels the line it took and no other's, and says so when no
+  price arrived in time.
+- `memory/service.py` `owner_typed()`: a prompt with no letter or digit (".")
+  is not kept as the owner's words; those kept are retired at the start.
+- `tests/ibkr_quotes_offline.py`.
+
+## [2.30.0] — 2026-12-18 — passes: what the trader turned down, in memory
+
+### Why
+
+Memory learned only from trades taken, so a lesson that says "don't" was
+tested only when it was broken. On 2026-12-17 the small-cap trader passed on
+XPON, SKIL and TMCR as no-news runners, they rose 56 to 69%, and nothing kept
+it. One that ran is not a mistake either: a pass is judged on what was known
+when it was made, and its outcome only counts.
+
+### Added
+
+- `memory/passes.py`: the count over every stock alike (passed, would have
+  paid, too thin, bought and won), and the last such pass whole: the trader's
+  words, the review's verdict labelled as the review's, what the price did.
+- `memory/service.py` `POST /pass` (idempotent by id) and
+  `POST /passes/like`. What makes two stocks alike is the app's to say.
+- At an entry's hold, the trader's earlier passes on that stock.
+- `tests/memory_passes_offline.py`; `docs/memory.md`, "Passes".
+
+An instance whose app posts none sees no difference.
+
+## [2.29.0] — 2026-12-18 — alerts: another service can wake the trader
+
+### Why
+
+The small-cap trader found stocks by scanning every 8 to 15 minutes, and a
+service that watches the market all the time had no way to tell it. The
+trader hears only what ends the call it is sleeping in, `wait_for_report`.
+
+### Added
+
+- `control/service.py` `POST /alert`, `plane.py` `alert()`, `client.py`
+  `alert()`: another service's `{"source", "text", "data"}` is kept as a
+  report of kind `alert`, with no task, and wakes the trader's wait.
+- `wait_for_report` gives each report's `age_seconds`, and its description
+  says an alert wakes it.
+- `docs/control.md`, "Alerts"; `tests/control_offline.py` `alerts()`.
+
+An instance that sends none sees no difference but `age_seconds`.
+
+## [2.28.1] — 2026-12-18 — recall: a held call's prices and its quote
+
+### Why
+
+Found by the futures session reading 2.28.0. The hook sees an enter call as
+the model wrote it, so a price can arrive as text. Formatting it raised, the
+gate's catch let the call through, and the entry went out without its
+memory. And two months of a future share a symbol, so a limit could be set
+against the other month's quote.
+
+### Fixed
+
+- `memory/experiences.py` `call_words()` reads prices as numbers, leaves out
+  what is not one, and prints them whole (26591.25, not 26591.2).
+- `memory/service.py`, `situations.py`: `quote_now` is given only when the
+  quote is of the instrument being entered, where both ids are known.
+- `tests/memory_gate_offline.py` (new) holds both.
+
+## [2.28.0] — 2026-12-18 — recall: what a hold searches and matches on
+
+### Why
+
+Smallcaps' cycle 31: TKLF (-$315.05) was bought with its stop inside one
+minute's swing, and the past trades whose lessons bore on it were not shown.
+All three mistakes repeated since 2026-12-16 came with the lesson not shown.
+- The search had one sentence about the stock: the trader's thinking and the
+  held call itself were left out of the cue.
+- Trades were matched by situation only among the counted ones.
+- Experiences from before count_from were never written again, so two kept a
+  note cut before its lesson.
+- The owner's "scan again" was shown as what memory held about TKLF.
+
+### Changed
+
+- `memory/experiences.py`, `service.py`: the cue carries the held entry call
+  in words (side, order, stop distance, reason) and the trader's thinking
+  about the stock.
+- `memory/situations.py`, `service.py`: every trip of the current trader
+  keeps its features, hindsight and experience (`all_trips`), and can be
+  matched by situation. Only those from count_from are counted. At most 2
+  older trips get bars in a pass.
+- `features_of_call` is given the stock's last quote as `quote_now` when it
+  was read within 15 minutes.
+
+### Fixed
+
+- The owner's words that do not name the stock are shown under their own
+  heading, not as what memory holds about it.
+
+## [2.27.6] — 2026-12-17 — the owner's words are only what a person typed
+
+### Why
+
+Smallcaps' cycle 29 found memory showing machine text as the owner's words.
+`/utterance` kept every UserPromptSubmit prompt except "begin" and
+"continue". A task notification from the trader's own background compaction
+agent, about 1,200 characters, was kept as the owner's utterance. MEI's
+manage hold (2026-12-17 19:45 UTC) showed it as "The owner said", and every
+later hold on every stock would have too. Memory must never present what a
+model or the harness wrote as someone else's words.
+
+### Fixed
+
+- `memory/service.py`:
+  - `/utterance` keeps only what a person typed. A prompt the harness wrote
+    is dropped: a task notification, a system reminder, a command's or a
+    hook's output, another session's message, or an interrupt.
+  - At start, utterances already kept that match those are revoked: the row
+    stays, out of every block. The count is logged.
+
+## [2.27.5] — 2026-12-17 — experiences: entries that rested for hours
+
+### Why
+
+Two futures trips stayed unwritten after 2.27.4, with nothing logged:
+- 6JZ26-20261202080840: a GTC sell-stop placed 12-01 23:02 UTC, filled about
+  9 h later;
+- M6EZ26-20261130150107: one placed 11-30 00:01 UTC, filled about 15 h
+  later.
+
+The entry call was looked for only in the 8 h before the fill, and with no
+call and no words the trip was not written.
+
+### Fixed
+
+- `memory/experiences.py`:
+  - The call whose order_ref the opening fill carries is the entry if it was
+    made up to 14 days before the fill (`TAGGED_UP_TO`). Untagged calls keep
+    the 8 h window.
+  - A trip left unwritten logs why, once per trip per run: no entry call
+    found (with the fill's refs) and none of the trader's words naming it.
+
+## [2.27.4] — 2026-12-17 — experiences: trades opened with a bracket
+
+### Why
+
+Futures' review cycle 2 found 7 of its 17 closed trips with no experience.
+The trader had opened them with place_bracket_order (M6E 2026-11-23: SELL 3
+LMT 1.0946, stop_loss 1.1022). The experiences looked for the opening call
+only among enter and place_order. They found none, and with no call and no
+words the trip was left unwritten.
+
+### Fixed
+
+- `memory/experiences.py`: `ENTRY_TOOLS` includes `place_bracket_order`.
+  The bracket's `stop_loss` is the trip's first stop, and its `reason` the
+  entry's.
+- A trip once found without words of the trader's own is tried again on
+  every pass, not marked and skipped for good, so a fix to how its words are
+  found reaches the trips already closed.
+
+## [2.27.3] — 2026-12-17 — Ironbeam bars
+
+### Why
+
+With 2.27.2 the torn bars were gone from the futures bars.db, but memory's
+hindsight then got no bars at all ("0 15 mins bars in the window"). Ironbeam
+takes no end, so `bars.db` answers a past window by reading up to now
+(2.24.0). That read kept the caller's `max_bars`, 500. A 1-minute window two
+weeks back is about 23,000 bars from now, so the read stopped days short and
+the window came back empty.
+
+Ironbeam delivers that much: 24,000 one-minute MGC G27 bars arrived in under
+20 s (`tests/ironbeam_v3_probe.py --stream-bars --minutes 1 --load 24000`),
+as six passes of one field each, which 2.27.2's merge puts together.
+
+### Changed
+
+- **`barstore.py plan`:** a read up to now asks for as many bars as reach
+  back to the window (`REFILL_MOST` 30,000 at most), not the caller's cap.
+
+### Tests
+
+- `tests/barstore_offline.py`: a past window two weeks back is read with
+  enough bars to reach it.
+
+## [2.27.2] — 2026-12-17 — Ironbeam bars
+
+### Why
+
+Memory's hindsight kept nothing for the futures trader's trips. The bars it
+read had no high or close: every 15-minute MCL F27 bar from 11-10 to 12-17,
+and other whole reads of MGC, MHG, ZL, 6J and MBT. Other reads of the same
+markets and days were complete.
+
+Ironbeam's own frames show why
+(`tests/ironbeam_v3_probe.py --stream-bars --symbol XNYM:MCL.F27 --minutes 15`):
+- **12 bars come in one frame, whole.**
+- **1,500 bars come as two passes over the same bars, each pass carrying
+  only some fields:** `c,d,o,v` in one and `c,h,l,tc` in the other. The
+  split differs from read to read.
+
+`bars_v3` replaced a bar whole with every frame, so each bar kept only the
+last pass's fields, and `bars.db` stored them that way.
+
+### Changed
+
+- **`ironbeam.py bars_v3`** merges a bar's fields across frames (`FIELDS_V3`)
+  instead of replacing the bar.
+- **`barstore.py keep`** keeps only whole bars (open, high, low and close).
+  A read that left a bar out records no span, so its window is never served
+  from the store with that bar missing, and the next read goes to the
+  broker.
+- **`tests/ironbeam_v3_probe.py --stream-bars`** takes `--symbol`,
+  `--minutes`, `--load` and `--dump FILE`. It summarises each frame's bar
+  fields and can write every frame whole.
+
+### Added
+
+- **`scripts/bars-drop-torn BARS_DB [--apply]`** removes bars kept without
+  open, high, low or close, and every span of their kind, so those windows
+  are read again whole. On a copy of the futures instance's bars.db it
+  removed 25,902 such bars in 11 kinds and left none.
+
+### Tests
+
+- `tests/ironbeam_offline.py` replays Ironbeam's own frames of a 1,500-bar
+  15-minute MCL F27 read
+  (`tests/data/ironbeam-bars-MCLF27-15min-two-pass-20261217.jsonl`). The two
+  passes hold 1,510 bars each, with different fields. All 1,510 come out
+  whole, with Ironbeam's values.
+- `tests/barstore_offline.py`: a bar without high or close is never kept,
+  and a read that left one out covers no span.
+
+## [2.27.1] — 2026-12-17 — why a hindsight read missed
+
+### Why
+
+On futures every hindsight read missed in silence. The cause, found by the
+futures session: Ironbeam's 15-minute (and some 5-minute) bars came back
+with high and close null (MCLF27: 148 bars, none usable). A miss logged
+nothing, so nobody could tell no bars from unusable ones.
+
+### Changed
+
+- `memory/situations.py` `look_back()` logs a miss: how many bars of which
+  size came back, and how many had a high and a low.
+
+## [2.27.0] — 2026-12-17 — situation features computed again when the app changes them
+
+### Why
+
+Cycle 28 found two of the small-cap trader's situation features wrong on
+every affected trade. A trip's features are computed once and kept, so a
+fix to how one is computed would have left every stored value wrong for
+good. Telling a limit from a break needs where the order sat when its task
+fired, which the tasks' bodies do not hold.
+
+### Added
+
+- `memory/situations.py`:
+  - **Recomputed on a new FEATURES_VERSION.** An app's optional
+    `FEATURES_VERSION`, when it differs from the one the state was computed
+    with, makes every trip's features be computed again under the bars
+    budget. The records and experiences then follow.
+  - **The quote at fire.** `Situations.tasks()` gives each task the quote
+    the control plane reported when it fired, as `fired_quote`.
+
+## [2.26.0] — 2026-12-17 — learning: judgment and revision in memory
+
+### Why
+
+The owner, 2026-12-17: the one goal is a system that learns from its
+mistakes, whatever it trades, and how that is made to work carries to other
+projects. Of what learning takes, memory recorded, kept, recognised and
+delivered. It did not carry judgment, and nothing revised a lesson:
+- The review loop's verdicts stayed in its reports. The trader learned only
+  from its own reading of a trade, which is by how it ended.
+- A lesson never learned how it fared after it was written. OCC's second
+  trade (2026-12-17) re-entered a stock after a win and wrote "re-entering
+  the same name after a winning exit is fine". It stands beside NWGL's lesson
+  against chasing the same leg, with nothing between them.
+- Capture had defects that the live record shows:
+  - an experience said "You moved the stop by hand ... you never moved the
+    stop by hand";
+  - OCC's second trade's "what you saw" was the first trade's trail;
+  - a note's lesson written last was cut off at "- S...";
+  - a futures trade's reason was its protective stop's ("MNQ short
+    protective stop");
+  - a trader that moves stops with its own orders was told it "never moved
+    the stop by hand: 16, 10 won";
+  - a re-entry minutes after a close saw "its experience is not written
+    yet".
+- Past trades other than the stock's own came only from an embedding search,
+  where every experience scores 0.73-0.83.
+
+Agreed with the futures session: all of it is on by default, and the app
+hooks below are optional.
+
+### Added
+
+- **Hindsight** (`memory/situations.py`, `experiences.py`). Once the 30
+  minutes after a trip's exit have passed, one bars request under the
+  existing budget covers the trip from 30 min before its entry to 30 min
+  after its exit. The bar size keeps the window under 480 bars. The
+  experience gains a "Hindsight:" line:
+  - the best and worst price while held, for its side;
+  - the range in the 30 minutes after the exit;
+  - from 1-minute bars only, the widest bar range in the 30 minutes before
+    the entry, beside the first stop's distance.
+
+  These are facts, not verdicts. A miss never delays an experience: it is
+  written without the line, and the bars are tried again, up to 3 times.
+  The app's optional `bars_contract(trip) -> contract spec` names the
+  contract. Futures name trips by root, and the root resolves to the front
+  month, not the month traded.
+- **The review in memory** (`service.py`, `POST /review`). The owner,
+  2026-12-17: the review loop's verdicts reach the trader's memory.
+  - Each verdict per decision is kept once: in a store of its own
+    (`review.db`, identity `review`, attribution `external`, keyed
+    `review:<trade>:<decision>:<at>`) and in `reviews.json`.
+  - It is shown under the trade it judged, labelled "the review loop's
+    verdict, not your words".
+  - Posting the same verdict again writes nothing.
+- **A lesson's history** (`service.py`). Every hold is kept in `holds.json`
+  with the past trades it showed. What the trader wrote after the hold is
+  read from its transcript once it moves on, its thinking included. At OCC's
+  re-entry hold it named NWGL only in its thinking, and its visible text was
+  a status line.
+  - That text goes into the experience of the trade the call led to, as "At
+    the hold before it you wrote".
+  - Under each past trade it is shown again:
+    - the decisions it was in front of since, and at those on other stocks
+      whether the trader named it;
+    - what the reviews say it did with its lesson (followed, broke,
+      misread);
+    - net P&L where it followed it and where it went against it;
+    - the last time it was shown: what the trader wrote and how that trade
+      went.
+
+  The counts are code's and the verdicts the reviewer's. Revising the lesson
+  stays the trader's, and its new reading is kept as its next experience.
+- **Recognition by situation** (`service.py`). At an entry hold, up to 2 of
+  the trader's other past trades whose entry features match the most of
+  what is known of the stock now.
+  - Only features known both now and for the trade are compared, and
+    min(2, known) must match.
+  - The app's optional `features_of_call(tool_input) -> {feature: value}`
+    adds what the enter call itself tells, such as the side.
+
+### Fixed
+
+- **Stop moves** (`experiences.py`):
+  - A stop set where the stop already was is no move.
+  - The trader's own stop orders count: place_order on the closing side
+    with a stop price, and modify_order matched to its order through
+    broker.db. A trip with no stop memory can read is "had no stop memory
+    could read", never "never moved".
+- **The entry's reason** comes from the call whose order_ref the opening
+  fill carries, else the last on the opening side.
+- **"What you saw"** starts no earlier than the stock's previous trip closed.
+- **A note's lesson** is also found by a "Lesson" heading. Without any
+  heading, it is kept from the note's end, where the lesson is written after
+  the numbers.
+- **A trip that closed minutes before a hold** is written at the hold: the
+  held entry ends its review window.
+- **An experience whose text changes is written again under its key.** The
+  text changes when hindsight arrives, when the trader's words at a hold are
+  read, or when the format changes (FORMAT 4 rewrites every one).
+- **`instrument_of` resolves a contract given only by local symbol.**
+
+## [2.25.0] — 2026-12-17 — the trader's record from a start
+
+### Why
+
+The small-cap trader's record counted every trade since Opus took over
+(2026-12-14). Through 2026-12-16 the system had no memory of its trades in
+its own words, no reflection and no review. Since then it has all three,
+and since 2026-12-17 a gate that holds its decisions. The owner ruled that
+what it did before should not be counted. Those counts were evidence the
+trader acted on: on OCC (2026-12-17) it changed its order because "break
+entries by a control task: 11, 2 won, -$1,967", nearly all of them from
+before. The owner chose a setting over a start date written into code or
+archived data. Archiving memory's files would not remove the old trades,
+because the records are recounted from the account's fills. Archiving the
+fills would rewrite the account's history, which the dashboard and the
+review read.
+
+### Added
+
+- `[memory] count_from`, an ISO time with its offset (`memory/config.py`,
+  refused when it has no offset). `Situations.counted()` keeps only the
+  closed trades opened at or after it. Everything counted from those trades
+  starts there:
+  - the records by situation and by how it enters;
+  - the stop-move counts;
+  - the stock's trades at the gate.
+- Experiences already written stay in their store and can still be
+  recalled; only the counting starts over.
+- Unset, every trade counts as before, so the futures instance is
+  unchanged.
+
+### Proved
+
+- `tests/memory_decisions_probe.py` is rewritten around two real moments,
+  under the instance's own `count_from`:
+  - FRVO task 395, one minute after it: nothing is counted, and the call is
+    still held with the trader's past trades in its own words;
+  - OCC task 408, the next morning: the hold counts its one OCC trade since
+    (+$361.91) and the trades since, none before.
+
+## [2.24.1] — 2026-12-17 — bars.db
+
+### Why
+
+bars.db filled only when something read it. The futures trader's first scan
+after each session's close asked for the closed session in all 66 contract
+months it follows. That was 66 Ironbeam requests at about 2.3 s each, some
+150 s, every day.
+
+### Changed
+
+- **The daemon keeps daily bars current by itself** (`daemon.py
+  run_bars_fresh`, `barstore.stale_daily`). Every 15 minutes, each market
+  whose daily bars anyone asked for in the last 7 days is checked. If its
+  newest kept session is older than the last closed weekday, it is read
+  again: a few sessions, through the same path as any read, one every 10 s,
+  so no reader waits behind more than one request.
+  - This applies only on a backend whose daily windows are served from
+    bars.db (Ironbeam). IBKR's daily windows go to IBKR, so its daily bars
+    are not read ahead.
+- `bars.db` gains `asked`: when each market and kind of bar was last asked
+  for, by anyone.
+
+### Tests
+
+- `tests/barstore_offline.py`: with Ironbeam's MES H27 bars, a market read
+  today whose last closed session is kept is not stale. The next day, it is
+  read ahead, by its contract's own id. A market nobody asked for in a week
+  is left alone, and IBKR's daily bars are never read ahead.
+
+## [2.24.0] — 2026-12-17 — bars.db
+
+### Why
+
+The broker daemon kept only intraday stock bars, in broker.db, and served
+only past windows given with an IBKR-style end. Futures bars and daily bars
+were not kept at all: the futures instance's broker.db held 0. Every bar
+read went to the broker every time.
+
+On Ironbeam that is about 2.3 s a request, one at a time. The futures
+trader's first scan after a restart (33 contracts' daily bars) waited 9
+minutes behind the memory service's startup reads of the same kind. Bars
+are the market's, not the account's, so they leave broker.db, which is
+archived when the broker changes.
+
+### Changed
+
+- **`barstore.py`: bars.db.** Bars are kept in their own file, `broker.toml
+  [broker] bars_db`, by default `~/.local/share/aitrader/bars.db` in the
+  instance's home (`config.bars_path`).
+  - **Keys.** Bars are kept by market, not by broker:
+    `STK:<symbol>` or `FUT:<exchange>:<root>:<YYYYMM>`, plus bar size, what
+    was shown, and the rth flag.
+  - **What is kept.** Intraday and daily bars alike, each exactly as the
+    broker gave it, with the backend that served it.
+  - **Per-backend rules (`SOURCES`).** Each backend declares:
+    - whether it takes an end;
+    - whether `use_rth` changes its bars;
+    - how it stamps a daily bar;
+    - whether its daily windows are served;
+    - what "N D" means on an intraday bar.
+  - **Ironbeam's daily stamp.** Its stamp at the session's end is keyed by
+    the session's date.
+- **Past windows** are served from bars.db when kept spans cover them. On
+  Ironbeam, which takes no end, a window not kept is read up to now, kept,
+  and then answered, so a past window works there at all for the first time.
+  - A daily window ending on a weekend is the run kept to the Friday before.
+  - A run that began at the contract's first bar serves a longer window
+    whole.
+- **Live reads** still go to the broker, but only for the bars since those
+  kept (the newest two kept are read again). The answer is the kept history
+  plus the broker's bars, and its last bar is the broker's.
+- **IBKR unchanged where its shape is relied on.** Its daily windows and
+  intraday windows in days go to IBKR as before (kept all the same), and
+  every bar comes back exactly as IBKR gave it.
+- **`daemon.py`.** Every bars call goes through `Broker.bars`. A fault in the
+  store only sends the call to the broker as asked.
+- **`db.py`.** broker.db no longer creates `bars` and `bar_spans`. An older
+  broker.db keeps its tables, and nothing reads them. Moving them into
+  bars.db is each instance's own step.
+
+### Tests
+
+- `tests/barstore_offline.py`, now on bars.db.
+  - **IBKR's SKIL checks:** unchanged in meaning, all pass, plus a live read
+    over kept bars.
+  - **Ironbeam's own MES H27 answers** (`tests/data/bars-MESH27-ironbeam-20261217.json`):
+    - kept by the session's date;
+    - a past daily window served for a request that names no exchange;
+    - a live daily read asking for "3 D" and coming back as 40 sessions;
+    - the minute still forming left unkept and returned last;
+    - a weekend end;
+    - a run from the contract's first bar;
+    - the read-up-to-now for a window not kept.
+- `tests/ironbeam_offline.py` and `tests/control_offline.py`: ALL PASS.
+- **On the futures instance** (2026-12-17):
+  - a 250-session history read twice comes back in 0.01 s, from bars.db;
+  - the trader's scan of 33 contracts runs in 13 s once its months are
+    kept, where it took 94 s alone before.
+
+## [2.23.0] — 2026-12-17 — memory only at the gate
+
+### Why
+
+The owner's ruling holds that memory belongs in the trader's path, not
+beside it. 2.22.0 put the gate in the path and left the side channel
+running: a block after every read (bars, quote, news, depth, contract
+details, and the control calls). That was the noise that put 33 blocks in
+90 minutes on 2026-12-16, none of them named. It also showed the stock's
+situation records, which the gate already shows at the entry.
+
+What only the read block carried was what happened to the trader in that
+stock. The gate showed one past trade found by a search, and the search
+need not return the same stock: SKIL was traded three times on 2026-12-16,
+-$936.23 in all. One trade was too few anyway. The trades read alike to
+the embedder (cosines 0.73-0.83), and at SKIL's entry the one shown was
+LIDR's, not NWGL's, whose lesson bore on it.
+
+### Changed
+
+- **Reads show nothing.**
+  - The PostToolUse hook now fires only on `bars` and `quote`
+    (`hook.MATCHER`) and prints nothing.
+  - `/context` only observes what the read tells of the stock's situation
+    (`Situations.observe`: its price, its gap), keeps it for the gate, and
+    answers `""`.
+  - Read blocks, their labelling, `instruments()` and the per-session
+    once-only lines are gone.
+- **A hold shows the stock's own history**, not left to a search:
+  - Its closed trades in the stock, counted (n, won, net), with the newest 5
+    in its own words (the experience text), or their numbers where no words
+    were kept.
+  - Then, as before, the situation records and records by how it enters (at
+    an entry) or its stop-move counts (at a stop change).
+  - Then the 3 closest of its other past trades, by search, the stock's own
+    left out (was 1).
+  - Then what the main store holds of the stock that is shown nowhere else:
+    the broker's refusals, the control plane's reports, the owner's words.
+- `Situations.lines(symbols, at)` renders every line. `/health` drops
+  `blocks`.
+
+### Proved
+
+- `tests/memory_decisions_probe.py`: FRVO-20261216194402's recorded enter
+  call is held with its earlier FRVO trades (counted, in its own words),
+  FRVO's situation records, its records by how it enters, and its closest
+  other trades.
+- `tests/memory_service_probe.py`:
+  - a bars read prints nothing;
+  - with no situations configured, or with the service down, an enter
+    call goes through.
+- `tests/memory_situations_probe.py` and `tests/memory_experiences_probe.py`
+  are moved to `observe`/`lines`.
+
+## [2.22.2] — 2026-12-17 — the control plane on Ironbeam
+
+### Why
+
+The futures trader moves onto the control plane, and the control plane has
+been proved only on IBKR paper (`docs/control.md`, "Not yet run on
+Ironbeam"). Its order paths are proved on a real account, and Ironbeam's demo
+account is the one there is.
+
+### Tests
+
+- `tests/control_paper.py --backend ironbeam`: the same end-to-end run on
+  Ironbeam's demo account. The default mode, `--fill`, `--more`, `--shim`
+  and `--left` run there; IBKR's run is unchanged (`--backend ibkr` is the
+  default, and its broker.toml, prices and waits are as before).
+  - **Demo only.** Its daemon's broker.toml is written with
+    `environment = "demo"`, `api = "v3"` and no host, and no argument
+    reaches them. It is read back through the daemon's own loader before
+    anything starts, and the run is refused if it names anything else.
+  - **Secrets.** The daemon reads `secrets.toml [ironbeam]` from HOME, which
+    is the temporary home. `--secrets PATH` names the file. It is checked
+    for `username` and `api_key` and copied there with mode 600. Only key
+    names are printed, never a value.
+  - **The contract.** `--symbol MES` (the default) takes the root's
+    nearest month from `contract_details`, the backend's own resolution.
+    A month within 8 days of its last trade is passed over, so on
+    2026-12-17 that is H27, not Z26, which expires 12-18.
+    `--symbol XCME:MES.H27` names a month. Quantities are 1 or 2 contracts.
+  - **The tick.** Every price the test computes is put on the contract's
+    `min_tick`: the limit 15% under the market, the stops, the target, the
+    manage move. The run stops if Ironbeam gives no `min_tick`. Offsets are
+    ticks: the target is 2 under the bid, the manage move is 4, the trail
+    is 4, and the timed flatten's offset is 1.
+  - **Its own orders only.** v3 knows an order's owner by the client id in
+    its `clOrdId`, so the role ids stay 94/95, never the instance's 30/80.
+    The run stops if orders under its id are already working. The trading
+    modes also stop if the account already holds the contract, since
+    `flatten` and `close_position` close a whole position. `--left` lists
+    only this client id's `cp:` orders, because the instance's control
+    plane tags its own orders `cp:` too.
+  - **Pacing.** Every wait polls at most once a second (IBKR's 0.2 s is
+    unchanged). Ironbeam allows 10 requests a second per login, with a
+    15–30 s lockout past that.
+  - **The quote check.** Ironbeam's quote carries no `data` flag. The check
+    is that the quote is two-sided and its last trade is under 2 minutes
+    old, which catches demo's 10-minute-delayed free feed.
+  - **SKIP, printed with the reason:**
+    - the paper Gateway port guard;
+    - the premarket range, when the plane says it does not apply to the
+      contract right now (no session before its regular open, or no
+      regular session still ahead today);
+    - `--stop-through` and `--stop-timing`, which measure IBKR's handling
+      of stops before the open (stop-limits with `outside_rth`, warning
+      399). Nothing is started for them: no sign-in, no request.
+  - `--more`'s "a stop cancelled at the broker: placed again once" is
+    Ironbeam's GTC stop expiring at the session close. The run's own
+    `cancel_order` on the resting stop brings it on, as on IBKR.
+  - Run on the demo account 2026-12-17 13:56–14:02 UTC, with the futures
+    instance's broker stopped:
+    - `--left`, the default mode and `--only-fill`: ALL PASS.
+    - The fill run covered: entry filled; stop resting at the broker; target
+      sold at the bid; stop resized; plane restarted with no second stop;
+      `manage` moving the stop in place, same order; flatten.
+    - `--more`: everything passed but the timed flatten's price check. It
+      priced 1 tick under the bid, but the report's quote is read when the
+      broker answers, and Ironbeam's `close_position` took 1.8 s while MES
+      moved a tick. That check now allows a tick of movement on Ironbeam.
+  - IBKR's broker.toml is byte-identical to the one written before.
+- `docs/control.md`'s "Not yet run on Ironbeam" stands answered by these
+  runs, except a stop that the broker itself expires at the session close.
+  The run's own cancel stands in for that. A stop ended a second time is not
+  placed a third, so a position held over two closes needs `manage` again.
+
+## [2.22.1] — 2026-12-17 — Ironbeam positions
+
+### Why
+
+From 2026-12-14 the futures trader's Ironbeam demo account listed positions
+its own fills did not add up to. Ironbeam's raw list at 2026-12-17 12:37 UTC
+held six records, each with its own `positionId`:
+- MES short, though a fill at 7015 on 12-16 closed it (its +$170 went into
+  cash);
+- 6J short 1, M6E as 3 and as 1, where the fill ledger put 6J flat and M6E
+  short 1;
+- 6A twice, from one sell Ironbeam reported twice (17 ms apart, two ids, an
+  order for 1).
+
+The list was taken at first for a stale one, and the fill ledger for the
+truth. 12-17 settled it the other way:
+- `close_position` sized from the list and bought 2 6J at 12:23 UTC.
+- The trader sold 1 back, trusting the fills, and the list then showed
+  short 1.
+- At 13:14–13:16 the trader bought back every listed position.
+- Ironbeam then listed nothing, with no margin, and net liquidity went from
+  $51,028.75 (cash $51,285, open equity −$256.25) to $51,005, all cash.
+
+The fill ledger at that moment held long 6J 1, M6E 3, MES 1 and 6A 1:
+positions the account did not have, against which every later realized P&L
+would have been figured.
+
+### Changed
+
+- **Ironbeam's listed positions are the account** (`ironbeam.py`
+  `FillLedger.reconcile`). Every `positions` read brings the fill ledger's
+  basis to the list. A contract whose basis differs is seeded again from the
+  listed net and the rows' average price, logged, and kept under
+  `reconciled` in `fills.json` with both numbers. Realized P&L, which memory
+  reads from `account_fills`, is then figured against the account's own
+  book.
+- **Repeated fill reports** (`FillLedger`). A fill whose
+  `fillTotalQuantity` is not above what its order has already filled, or
+  that would take the order past its `quantity`, is kept under `duplicates`
+  in `fills.json`, logged, and left out of the fills and the basis. v3's
+  `fills()` now passes `quantity` and `fillTotalQuantity` through.
+- **`positions`** rows carry Ironbeam's `position_id` and `date_opened`. One
+  contract can be several rows; its position is their sum.
+- **`close_position`** sizes from the list, as before. The `tools.py`
+  contracts say so.
+- `docs/ironbeam.md`: repeated fill reports; the list is the account.
+
+### Tests
+
+- `tests/ironbeam_offline.py`: the ledger against the demo account's fills
+  of 12-14..17, its 12-17 12:37 list and the 13:14–13:16 buy-backs. It
+  covers:
+  - the repeated 6A report set aside;
+  - an order filled 1 and 1 kept whole, and a contract with no running total;
+  - the basis brought to the list with both numbers kept, and a second read
+    moving nothing;
+  - `close_size` from the list;
+  - the buy-backs closing the listed shorts with a realized P&L (MES from
+    the list's 7049);
+  - the basis flat once nothing is listed.
+- `tests/control_offline.py`: ALL PASS (the control plane is unchanged).
+- `tests/ironbeam_raw_account.py --v3`: Ironbeam's v3 balances, fills and
+  positions, read-only, with the positions counted by `positionId` and
+  netted by contract.
+
+### On the trader's host (by hand, broker stopped, 2026-12-17 13:40 UTC)
+
+- `fills.json`: the repeated 6A report (…212171) moved to `duplicates`, and
+  the basis for 6J, M6E, MES and 6A H27 set flat, as Ironbeam lists. Backups
+  are `fills.json.backup` and `broker.db.backup`.
+- `broker.db`: the same 6A report's row deleted from `account_fills`.
+- The `equity_snapshots` of 12-15..16 are left as recorded. They are what
+  Ironbeam's book was worth, and that book is the one that settled.
+
+## [2.22.0] — 2026-12-17 — the memory gate
+
+### Why
+
+Memory sat beside the trader. It guessed when the trader was deciding (a
+watch had fired, an entry was armed, a position was held) and spoke then,
+and it missed whenever the trader decided some other way. On SKIL and on
+FRVO (2026-12-16), the closest past trade reached the trader after the
+fill. Even when it did speak, it was one block among the session's reads
+(33 in 90 minutes that day, none of them named). The owner judged it the
+wrong design (2026-12-16) and asked for memory in the trader's path
+(2026-12-17).
+
+Every entry and every stop change goes through an enter or manage call, so
+memory now stands there.
+
+### Changed
+
+- **The gate.** `memory/hook.py` runs on PreToolUse of
+  `mcp__control__(enter|manage)` (`docker/agent-run` registers it) and asks
+  the service's new `POST /gate`:
+  - The first such call on a stock in a session is held. It comes back
+    denied, and the reason is the trader's memory of that decision. For an
+    entry, that is the stock's situation records, its records by how it
+    enters, and its closest past trade in its own words. For a stop change,
+    it is how moving its stop by hand has gone, and its closest past trade.
+    Steps follow: name what applies, then call again.
+  - For the next 10 minutes, a call of the same kind on that stock goes
+    straight through.
+  - A flatten is never held. A hook that fails, times out or finds the
+    service down prints nothing, and the call goes through.
+- `memory/service.py`: the read-time decision guess is gone, and with it
+  what 2.21.1 added to it for a resting order (`decision()`,
+  `decision_blocks()`, `decision_counts()`). A read's block is the stock's
+  facts and situation records, as before 2.20.0. `/health` counts
+  `gate_holds` and reports `gate_error`.
+- `memory/situations.py` `lines(repeat=True)`: every line, none of them
+  marked shown. At the decision the whole record is shown, not only what the
+  session has not seen yet.
+
+### Added
+
+- `tests/gate_deny_probe.py` measures, on Claude Code 2.1.346 under
+  bypassPermissions as ccloop runs the trader, that a PreToolUse deny holds
+  an MCP call:
+  - the server got one call of two;
+  - the model read the reason and called again;
+  - the held call is in the transcript as a tool_result with
+    `is_error: true`, its content "PreToolUse:<tool> hook error: <reason>",
+    which the labeller reads.
+- `tests/memory_decisions_probe.py` (rewritten from 2.21.1) runs the gate
+  on FRVO-20261216194402's recorded enter and manage calls, on the live
+  record.
+
+## [2.21.1] — 2026-12-17 — memory at the entry
+
+### Why
+
+Memory was to speak when the trader decides an entry (2.20.0), and on
+2026-12-16 it never spoke at one. Its closest past trade reached it after
+the fill on SKIL and on FRVO-20261216194402. smallcaps' cycle 24 review
+found three reasons:
+
+- An enter call named no stock. The service finds a call's stock by
+  instrument ids, and a control call has none: its input is the symbol as
+  the trader wrote it, and its answer is the task. There were 7 enter calls
+  that day and no block after any of them.
+- A resting buy-stop's task stays "armed" for a third of a second, then
+  "working" until the fill. Only "armed" counted, so FRVO's buy-stop rested
+  5 minutes, read twice, with nothing said.
+- A bars read gave no situation beyond the phase. The trader read FRVO only
+  by bars before the entry, and its price and gap records first reached it
+  15 minutes after the fill.
+
+### Fixed
+
+- `memory/service.py` `instruments()`: the task a control call answers
+  with (`{"task": N, "kind": ...}`) is looked up in `control.db` for the
+  instrument the control plane resolved.
+- `memory/service.py` `decision()`: an enter task "armed", "firing" or
+  "working" (at the broker, unfilled) is an entry being decided.
+- `memory/situations.py` `lines()`: a live bars read (no `end`) is taken as
+  the quote it implies. Its last close is the price; the prior close comes
+  from the day's quotes or daily bars. A fresh quote's features stand
+  beside it.
+
+### Added
+
+- `tests/memory_decisions_probe.py` replays the recorded FRVO calls of
+  2026-12-16 on the live record, read-only. On 2.21.0 the enter and manage
+  calls named no stock, and the resting buy-stop was not an entry.
+
+## [2.21.0] — 2026-12-16 — bars kept
+
+### Why
+
+The broker daemon kept no bars. A bars answer was logged with its arguments
+and without its result (2026-12-16: 136 bars calls, every result empty), so
+every later look at the same minutes went to IBKR again, against the login's
+~60 historical requests per 10 minutes the trader itself trades on: the
+memory service's situation records (rationed to 6 per 10 minutes in the
+session for that reason), a cycle reviewing a trade, any analysis. And a
+review could not see the bars the trader read, only bars asked again later.
+
+### Added
+
+- `broker/barstore.py`, tables `bars` and `bar_spans` in broker.db: every
+  intraday stock bars answer, whoever asked, has its completed bars kept and
+  the span it answered recorded. A request for a window that ended in the
+  past, with an explicit end and a duration in seconds, is answered from the
+  kept bars when a span covers it (`"kept": true` in the answer). A live
+  read (no end), a duration in days, a daily bar, an end without a time zone
+  or anything not a stock goes to the broker as before. A fault in the store
+  sends the request to the broker; keeping never fails a call.
+- `broker/daemon.py` `call`: bars asked of the store first, kept after.
+- `tests/barstore_offline.py`, on IBKR's own SKIL 1-minute bars of
+  2026-12-16 (`tests/data/bars-SKIL-20261216-*.json`): kept from the 14:00-14:30
+  ET answer, the 14:10-14:20 window comes back bar for bar as IBKR answered it
+  on its own; the cases that must go to the broker do.
+
+## [2.20.0] — 2026-12-16 — the trader's experience, at its decisions
+
+### Why
+
+2.19.0 put four of the trader's past trades in a block at every read. From
+11:07 to 12:37 EST the trader got 33 such blocks, 15 past trades over and
+over, and named none of them. The one memory it used was a short count
+("under $2, where my record is weak, 5 trades, net -$849"). Its losing
+decisions came seconds after a watch fired (FRVO-20261216165001's entry) or
+while it held (FRVO's stop raise at 16:57 UTC), and the experience that bore
+on the raise, KYNB's, reached it three minutes after it.
+
+### Changed
+
+- `memory/service.py`: experiences are no longer put in every block. Memory
+  speaks at two decisions: an entry (an entry just written or armed on the
+  stock, or a watch on it fired within 5 minutes) and a stop (the stock is
+  held). It shows the count of how that decision has gone for the trader
+  and the one closest past trade; the same decision on a stock at most every
+  10 minutes, an experience not again within an hour.
+- `memory/experiences.py`: each trade's stop moves by hand (its manage
+  tasks), in its experience and in a count by decision: never moved, raised
+  while under the entry, raised only to the entry or past it. Counted by the
+  decision, not by how the trade ended: at FRVO's raise, stops raised under
+  the entry stood at 10 trades, 6 won, +$471.66; never moved, 18, 4 won,
+  -$3,256.85. Experiences are written again in the new shape.
+- `tests/memory_experiences_probe.py`: FRVO's raise and SKIL's entry on the
+  live record (PASS); the closest trade is printed, and at SKIL it is not
+  NWGL's.
+- `docs/memory.md`, "Experiences": the same.
+
+## [2.19.1] — 2026-12-16 — the trader's record by how it enters
+
+### Why
+
+The memory service counts the trader's record in six situations, and only
+three ever reached it: the block a read brings holds the situation a quote
+can tell (phase, gap, price). How the trader enters, where its stop sits and
+how far the stock had run are decided by the entry it writes, so they are in
+no stock's situation and no read showed them; in the trader's session since
+10:05 EST on 2026-12-16 none of those records appears once. The one record
+of its entries over ten trades was among them: "entered on a break, by a
+control task" stood at 10 trades, 2 won, -$1,835.92 when FRVO-20261216165001
+(11:50 EST, -$131.33) was entered that way, against 20 trades with a resting
+buy-stop at +$6.74; LIDR-20261216153716 (10:37 EST, -$440.10) was entered
+the same way at 9. Both trades lost; the trader learns from its records and
+had never seen this one.
+
+### Changed
+
+- `memory/situations.py` `lines`: beside the stock's records, the trader's
+  records by every feature no read has told of a stock, every value of each,
+  under "Your record by how you entered", once per session until its numbers
+  change. Which features are the stock's is learned from the reads, so none
+  is shown before a read has told them.
+- `docs/memory.md`, "Situations": the same.
+
+### Tests
+
+- `tests/memory_situations_probe.py` (live record, read-only): the records
+  as they stood at FRVO-20261216165001's entry and the quote the trader read
+  before it, handed to `lines` as the hook would. Passes with the change;
+  fails without it (no line about how it entered).
+
+## [2.19.0] — 2026-12-16 — the trader's experience
+
+### Why
+
+The trader repeated a mistake it had written down itself. After
+NWGL-20261215195007 (a first stop 0.35 under the entry, stopped in 3 s,
+-$492.15) it saved: "on a name swinging 0.4 in 3 seconds a 5% stop is inside
+the noise ... size for a stop under the bounce's last real higher low, not a
+tight one". On SKIL-20261216145515, 19 hours later in the same session, never
+compacted, it set a stop inside swings it had measured itself ("swinging
+wildly, 2.51-3.11 within three minutes") and lost $468.06. Memory recalled
+facts only by ticker, the record by situation only counted, and the lesson
+sat in a notes file nothing showed it at an entry. The improvement loop's
+answer was a rule in the prompt per mistake; the owner: "we need experience,
+we need memory, we need to learn".
+
+### Added
+
+- `memory/experiences.py`: every closed trade of the current trader becomes
+  one experience in its own words: the trade and its first stop, what it
+  wrote naming the stock before the entry, its lesson after the close (its
+  note's "Why" on, else what it wrote), the situation. Kept in a store of
+  its own (`experience.db`), attributed `agent`, keyed by trade.
+- `memory/service.py`: at every read that brings a block, that store is
+  searched with the trader's own recent sentences about the stock and the
+  stock's situation now, not its ticker, with the recent session as
+  `present`, so an experience comes back whenever it bears; labelled as the
+  main blocks are. `/health` counts experiences and their blocks.
+- `memory/situations.py`: keeps the trips and tasks it counted, for the
+  experiences.
+- `tests/memory_experiences_probe.py`: on the live record, at SKIL's entry,
+  the block holds NWGL's experience with its lesson (PASS).
+- `docs/memory.md`: "Experiences"; what is not written and the rulings, to
+  match.
+
+## [2.18.7] — 2026-12-16 — the control plane's stops
+
+### Why
+
+LIDR, 2026-12-16 13:03 UTC: task 369's stop rested at the broker, STP LMT
+1.14 for 4,000 (perm_id 1533160164). Manage task 370 moved it to 1.155, a
+sub-penny price over $1, and IBKR refused the change (201, Invalid Price);
+the order stayed working at 1.14. The plane marked it Refused and reported
+"THE POSITION OF 4000 HAS NO STOP AT THE BROKER". Manage task 371 adopted the
+mark and never sent its valid 1.16, so the trader cancelled 371 and placed a
+second stop (task 372): two 4,000-share sell stops were working for 2.5 s,
+an oversell had both triggered. The false report also counted as an
+unprotected position in the loop's `unprotected_per_100_positions`.
+
+### Fixed
+
+- `control/plane.py` `after_stop`: a refused `modify_order` of a working stop
+  keeps the order as it is and reports that it still protects the position,
+  at its old price; `stop_due` does not send that same move again, and a new
+  stop price or size moves it. A stop refused when first placed is still
+  reported as no stop. `tests/control_offline.py` `refused_move` replays the
+  LIDR case.
+
+## [2.18.6] — 2026-12-15 — the situation records' P&L, fixed
+
+### Fixed
+
+- `memory/situations.py` `refresh`: 2.18.5 formatted the fill marker from a
+  `sqlite3.Row` (the read-only connection's row factory) with `%d`, which
+  raises TypeError, so from 14:41 EST every recount failed and the records
+  stayed as written at 14:35 (`situations_error` in the service's health).
+  The row is made a tuple first. The offline tests do not run a recount,
+  which is why they passed.
+
+## [2.18.5] — 2026-12-15 — the situation records' P&L
+
+### Why
+
+The memory service recounted the trader's records by situation only when a
+new fill row appeared. IBKR fills in a fill's realized P&L on the row already
+there a minute or two after the fill, so a trade's loss or gain never reached
+its records: TRUG lost $409.29 at 14:35 EST, and the records the trader is
+shown before an entry kept it as a $0 non-win (all trades -$339.33, true
+-$748.62; midday +$2,076.04, true +$1,666.75), as the improvement loop's
+cycle 11 found.
+
+### Fixed
+
+- `memory/situations.py` `refresh`: the records are recounted when a fill
+  arrives or when a fill's P&L does (the last rowid and how many fills still
+  have none).
+
+## [2.18.4] — 2026-12-15 — targets beside the stop
+
+### Why
+
+The control plane kept the stop at the whole position and sent a target
+beside it, so the two together sold more than was held. IBKR margins that
+excess as a short and refused both targets the trader's larger sizes
+reached, with 201 "Available Funds are insufficient to cover the change in
+margin requirements":
+- YAAS, task 324, 2026-12-15 17:28:32 UTC: 1,250 at 4.80 beside a stop for
+  2,500. The position went out at 4.70 on the trail, so the refusal cost
+  1,250 x 0.10, about $125.
+- PPCB, task 330, 17:39:05 UTC: 1,500 at 5.10 beside a stop for 3,000. The
+  trader worked around it by hand: its flatten cancelled the stop, and task
+  331 sold the same 1,500 at 5.09 at once.
+
+IBKR's what-if on PPCB at 17:44 UTC, long 1,500 with its stop for 1,500
+resting, priced a further SELL 1,500 LMT at +$105,697 of initial margin and
+SELL 750 at +$53,035, against $39.4k of equity. Every one of the fifteen
+targets it had accepted before was 400 shares or fewer. The only kind of
+trade with a winning record over ten or more trades is the one that exits by
+target and stop (11 trades, 11 won, +$1,425), and the trader now sizes
+1,000 to 5,000 shares.
+
+### Fixed
+
+- `control/plane.py`: a reached target is due, and is sent only once the
+  stop has given up its shares. The stop is resized to what the targets out
+  leave, or stood down (cancelled, `park`) when they sell the whole
+  position, so the broker never holds more exit quantity than the position.
+  A target still unfilled `TARGET_LIFE_SEC` (5 s) after it was sent is
+  cancelled, because its shares are not under the stop while it is out. When
+  it ends, what it did not sell goes back under the stop in the same pass,
+  and the target is sent again when the market is back at its price
+  (`target_ended`). A target that ends `Inactive` is reported refused. A stop
+  placed again after standing down is not counted as one the broker
+  cancelled, and while it is stood down `stop_overdue` does not run its
+  grace. An order status from an earlier order under the same tag (a target
+  sent again, a stop placed again) no longer overwrites the current one.
+  Ironbeam modifies and cancels orders by the same ids, so this is right
+  there as well.
+- `docs/control.md`: targets, the target's life, `target_ended`.
+- `tests/control_offline.py` `targets_beside_the_stop`: YAAS's and PPCB's
+  numbers and perm ids, step by step. Before this change the first check
+  fails: the target went out at once beside the stop for 2,500.
+
+## [2.18.3] — 2026-12-15 — the memory block's stock
+
+### Why
+
+The memory service searched each block by the stock's names, and aimemory's
+retrieval filled it with other stocks' trades: a NETG read got EHGO, TRUG,
+RETO and TWG; a CGTL read got old SAIL, YEXT and PASW orders (the aimemory
+session's audit of the trader's labels). The trader ignored them, rightly,
+and the labeller marked each unused: blocks of noise, and labels the
+memory's learner trained on.
+
+### Changed
+
+- `memory/service.py` `recall`: a block holds only memories that name the
+  stock, plus the owner's words, through aimemory 0.18.0's `mentions` and
+  `mention_exempt_kinds`, which drop a memory before the request is recorded.
+  Outages name no stock and are no longer in a stock's block.
+- `docs/memory.md`: the same.
+- `tests/memory_offline.py`: the service's block for a traded stock holds only
+  memories that name it. With lexical retrieval (the test loads no embedder)
+  the old search was clean as well, so this guards the wiring rather than
+  reproducing the stray memories, which came from vector retrieval. The test
+  also read a ticker with its trailing colon from the closed-trade text and
+  failed on it.
+
+## [2.18.2] — 2026-12-15 — the base image's build
+
+### Why
+
+The image takes aimemory at its newest commit, but in the step that also
+installs aitrader's own code, so Docker reused that step from its cache
+whenever aitrader's code had not changed and the image kept an old
+aimemory. On 2026-12-15 smallcaps-memory ran aimemory 0.17.0 (92c1fef) after
+0.17.1 and 0.17.2 were pushed; 0.17.2 (83258c8) fixes the reply labels the
+memory's learner trains on, which 0.17.0 wrote false (28 of 28 "used" labels
+on 27 hand-checked requests, per the aimemory session's audit).
+
+### Fixed
+
+- `Dockerfile`: an `ADD` of aimemory's branch head before the step that
+  refreshes it, so a new commit reruns that step and an unchanged one keeps
+  the cache.
+
+## [2.18.1] — 2026-12-15 — the stop while it fills
+
+### Why
+
+The control plane kept the resting stop at the position's size by sending
+the position as `modify_order`'s quantity. IBKR takes that quantity as the
+order's total, filled shares included. So when a stop filled in parts, each
+part made the plane shrink it a second time, and the stop ended Filled with
+shares still held and no stop: ATPC (task 277, 12:01 UTC 2026-12-15) went
+1,500 → 1,200 → 955 with 545 already filled, leaving 545 unprotected; AUUD
+(task 282) 800 → 600 with 200 filled, leaving 200; CNEY (task 300) 1,000 →
+900 → 800 → 700 with 500 filled, leaving 300; LAES (2026-12-03) 470 → 300
+with 270 filled. The follow-up resizes failed with "no open order with that
+id", IBKR code 434 (size below filled), or IBKR cancelling the stop outright
+on a rejected revision (code 202, ABSI task 288, 8 shares left). Each left
+a position the trader had to flatten by hand: four of the five stop
+refusals reported between 2026-12-14 15:02 and 2026-12-15 15:00 UTC.
+
+### Fixed
+
+- `control/plane.py` `stop_due`: the stop's size is what it has not filled
+  (its quantity less its own fills, matched by perm_id). A stop that is
+  filling already matches the position and is left alone; while the
+  broker's status shows more filled than has arrived, nothing is sent; a
+  resize for any other reason sends what it filled plus the position.
+- `stop_moved` reports the shares the stop still covers, not its total.
+- `tests/control_offline.py`: "a stop that is filling", on ATPC's recorded
+  stop and fills; fails on the previous code.
+- `docs/control.md`: the stop's size.
+
+## [2.18.0] — 2026-12-15 — the trader's record by situation
+
+### Why
+
+The small-cap trader lost $1,043 in five trades between 06:42 and 07:28 EST
+on 2026-12-15, four entered premarket after the stock had already run; over
+its account's 49 round trips the 20 opened between 07:00 and 09:30 ET won 3
+and lost $2,189. Its memory remembered each trade, but nothing showed it,
+before the next entry, how trades like it had turned out. The owner: memory
+is for learning from previous mistakes, not only remembering. aimemory
+stores what code counts and refuses generated lessons, so the learning is a
+count: the trader's record in each situation, kept in aimemory, shown when
+it looks at a stock. Reviewed with the aimemory session (`/src/aimemory`),
+which agreed the definitions belong to the app and the counts in aimemory as
+keyed facts.
+
+### Added
+
+- `aitrader/memory/situations.py`: loads the app's situations module
+  (`[memory] situations` in broker.toml), recounts the trader's record per
+  trader and situation from the fills whenever they change, writes each
+  changed record into aimemory as a keyed observed fact with `observed_at`
+  the newest trade it counts, and adds the records of a stock's present
+  situation to the hook's block, once per session until they change.
+- `docs/memory.md`: "Situations".
+
+### Changed
+
+- `aitrader/memory/service.py`: runs it every 30 s where configured; its
+  error and record count in `/health`.
+- `aitrader/memory/config.py`: `[memory] situations`, empty by default (the
+  futures trader defines none).
+
+## [2.17.4] — 2026-12-15 — the memory doc
+
+### Why
+
+`docs/memory.md` listed the calls that bring the trader a memory block as the
+broker's reads and the control plane's `watch`. The hook (`hook.MATCHER`, and
+the matcher agent-run registers, read from the trader's settings on
+2026-12-15) also fires on the broker's `depth` and the control plane's `enter`
+and `manage`. Improvement-loop sessions read this doc to learn what the
+trader is shown.
+
+### Changed
+
+- `docs/memory.md`: the list of calls matches the hook's matcher. No code
+  changed.
+
 ## [2.17.3] — 2026-12-14 — the base image's build
 
 ### Why

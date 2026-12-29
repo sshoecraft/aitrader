@@ -109,6 +109,11 @@ SCANS = {"TOP_PERC_GAIN": ("movers", "gainers"), "TOP_PERC_LOSE": ("movers", "lo
          "MOST_ACTIVE": ("most-actives", "volume"), "TOP_TRADE_COUNT": ("most-actives", "trades")}
 STOCKS_AND_CRYPTO = "Alpaca trades US stocks and crypto here"
 NO_API = "Alpaca's API has no {what}"
+#: Alpaca's refusal to replace an order it holds until the exchange opens.
+HELD_FOR_OPEN = "cannot replace order in accepted status"
+#: What an order is made of, as Alpaca lists it and takes it.
+ORDER_FIELDS = ("symbol", "side", "type", "time_in_force", "qty", "limit_price", "stop_price", "trail_price",
+                "trail_percent")
 
 
 def num(x):
@@ -309,11 +314,12 @@ class Assets:
         self.by_id[str(row.get("id"))] = row
         return row
 
-    def get(self, symbol):
+    def get(self, symbol, fresh=False):
+        """The row kept, or with `fresh` the one Alpaca has now."""
         key = no_slash(symbol)
         with self.lock:
             hit = self.rows.get(key)
-            if hit and time.time() < hit[0]:
+            if hit and not fresh and time.time() < hit[0]:
                 return hit[1]
         row = self.session.trading("GET", f"/assets/{key}", missing_ok=True)
         if not row:
@@ -507,7 +513,16 @@ class FillLedger:
         return rows
 
     def sync(self):
-        """Read new fills; the new rows, oldest first."""
+        """Read new fills, and push each once, whoever asked: the trade stream or
+        a call of the trader's own. The first run's are the account's past and
+        are kept without being pushed."""
+        new, seeding = self.read_new()
+        for row in [] if seeding else new:
+            self.backend.emit("fill", {"role": "all", "connection": "alpaca", **row})
+        return new
+
+    def read_new(self):
+        """(the new rows, oldest first; whether this is the first run)."""
         with self.lock:
             fresh = [a for a in self.activities() if a.get("id") and a["id"] not in self.state["seen"]
                      and (num(a.get("qty")) or 0) > 0]
@@ -539,7 +554,7 @@ class FillLedger:
             self.state["seeded"] = True
             if new or seeding:
                 self.save()
-            return new
+            return new, seeding
 
 
 # ── the streams ──────────────────────────────────────────────────────
@@ -766,6 +781,7 @@ class Backend:
         self.hours = Hours(self.session)
         self.fills = FillLedger(os.path.join(self.state_dir, "fills.json"), self)
         self.tags = {}
+        self.stood_in = set()       # orders cancelled for a new one that takes their place
         self.account_numbers = []
         self.trade_stream = TradeStream(self)
         self.stock_stream = QuoteStream(self, f"{DATA_STREAM}/v2/{self.quote_feed}")
@@ -887,6 +903,16 @@ class Backend:
             raise ToolError(f"{STOCKS_AND_CRYPTO}; sec_type {sec_type} is not offered")
         return self.assets.get(symbol)
 
+    def tradable(self, spec):
+        """Whether Alpaca marks the asset a spec names tradable; None when its
+        row does not say."""
+        asset = self.resolve(spec)
+        if asset.get("tradable") is False:
+            # Read again: a row is kept for hours, and an entry is refused on
+            # this answer, which must not outlast Alpaca's own.
+            asset = self.assets.get(asset["symbol"], fresh=True)
+        return asset.get("tradable")
+
     def symbol_of_position(self, p):
         """A position's symbol as Alpaca spells it elsewhere (positions name a
         coin BTCUSD; orders and data BTC/USD)."""
@@ -928,6 +954,8 @@ class Backend:
         except ToolError:
             contract = quick_contract(str(o.get("symbol")))
         status = surface_status(o.get("status"))
+        if status == "Cancelled" and oid in self.stood_in:
+            status = "Replaced"
         qty = num(o.get("qty"))
         filled = num(o.get("filled_qty")) or 0.0
         ot = SURFACE_TYPES.get(str(o.get("type") or o.get("order_type") or "").lower(), o.get("type"))
@@ -1020,7 +1048,12 @@ class Backend:
                 body["trail_price"] = decimal_text(trail_amount)
             else:
                 body["trail_percent"] = decimal_text(trail_percent)
-        if outside_rth:
+        if outside_rth and ot not in ("STP", "STP LMT", "TRAIL"):
+            # Alpaca takes extended_hours on a limit order alone and refuses any
+            # other with it. A stop refused leaves the position with none, so a
+            # stop is sent without it: it triggers in regular hours, and outside
+            # them the control plane acts on it. A market order keeps it and is
+            # refused: sent without, it would wait for the next open.
             body["extended_hours"] = True
         return body, asset
 
@@ -1180,18 +1213,20 @@ class Backend:
     # -- fills ------------------------------------------------------------
 
     def fills_for(self, order, attempts=10):
-        """New fill rows once Alpaca's activities show this order's filled
-        quantity (they can trail the stream by a moment)."""
+        """This order's fill rows once Alpaca's activities show its filled
+        quantity (they can trail the stream by a moment). All of them, not only
+        those this read brought: another caller may have read one first, and the
+        daemon takes each exec_id once."""
         want = num(order.get("filled_qty")) or 0.0
         oid = str(order.get("id"))
-        new = []
+        rows = []
         for _ in range(attempts):
-            new.extend(self.fills.sync())
-            got = sum(r.get("shares") or 0.0 for r in self.fills.state["fills"] if str(r.get("order_id")) == oid)
-            if got + 1e-9 >= want:
+            self.fills.sync()
+            rows = [r for r in list(self.fills.state["fills"]) if str(r.get("order_id")) == oid]
+            if sum(r.get("shares") or 0.0 for r in rows) + 1e-9 >= want:
                 break
             time.sleep(0.5)
-        return new
+        return rows
 
     # ═════════════════════════ the tools ═════════════════════════════
 
@@ -1525,12 +1560,81 @@ class Backend:
             raise ToolError("nothing to change")
         if not self.legs.parents.get(str(oid)):
             body["client_order_id"] = tag_for(owner[0], owner[1])
-        new = self.session.trading("PATCH", f"/orders/{oid}", body=body)
+        try:
+            new = self.session.trading("PATCH", f"/orders/{oid}", body=body)
+        except ToolError as exc:
+            if HELD_FOR_OPEN not in str(exc) or self.legs.parents.get(str(oid)) \
+                    or str(order.get("order_class") or "simple") != "simple":
+                raise
+            new = self.stand_in(order, owner, body)
+        else:
+            self.wait_replaced(str(oid))
         if self.legs.parents.get(str(oid)):
             # A leg's replacement is still its entry's.
             self.legs.adopt([str(new["id"])], self.legs.parents[str(oid)])
         self.placed(conn, new)
         return self.order_dict(new, conn.client_id)
+
+    def wait_replaced(self, oid, seconds=5.0):
+        """Wait until a replaced order has let go of its shares. Alpaca answers
+        a replace 2 to 3 s before that: a target sent into the room a smaller
+        stop had just made was refused, no shares available (RGP, 2026-12-24)."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                old = self.session.trading("GET", f"/orders/{oid}", missing_ok=True) or {}
+            except ToolError:
+                return                  # the replacement was made: its answer stands
+            if str(old.get("status")) not in WORKING and str(old.get("status")) != "pending_replace":
+                return
+            time.sleep(0.25)
+
+    def stand_in(self, order, owner, changes):
+        """The replacement Alpaca will not make while it holds an order for the
+        open (a stop written before 09:30 ET): the order cancelled and placed
+        again with the changes. The old one then reads Replaced, as after
+        Alpaca's own replace; were it Cancelled, the control plane would take
+        its stop for lost and place a second. If the new order is refused the
+        old one is placed again as it was, and if that is refused too it reads
+        Cancelled, so nobody believes a stop is there."""
+        oid = str(order["id"])
+        self.stood_in.add(oid)
+        try:
+            self.session.trading("DELETE", f"/orders/{oid}", missing_ok=True)
+            if self.wait_ended([oid], 5.0):
+                raise ToolError(f"order {oid} was not cancelled in time to be replaced; it is still working")
+        except ToolError:
+            self.stood_in.discard(oid)
+            raise
+        ended = self.session.trading("GET", f"/orders/{oid}") or {}
+        if surface_status(ended.get("status")) != "Cancelled" or num(ended.get("filled_qty")):
+            self.lost(oid, ended)
+            raise ToolError(f"order {oid} ended {ended.get('status')} with {ended.get('filled_qty')} filled before "
+                            "it could be replaced; nothing was placed")
+        same = {k: order[k] for k in ORDER_FIELDS if order.get(k) is not None}
+        if order.get("extended_hours"):
+            same["extended_hours"] = True
+        if same["type"] == "trailing_stop":
+            same.pop("stop_price", None)        # where it triggers now, not a term of the order
+        changes = dict(changes)
+        if "trail" in changes:
+            changes["trail_percent" if same.get("trail_percent") is not None else "trail_price"] = changes.pop("trail")
+        try:
+            return self.session.trading("POST", "/orders", body={**same, **changes})
+        except ToolError as exc:
+            try:
+                back = self.session.trading("POST", "/orders", body={**same, "client_order_id": tag_for(*owner)})
+            except ToolError as again:
+                self.lost(oid, ended)
+                raise ToolError(f"{exc}. The order was cancelled to change it and could not be placed again "
+                                f"({again}): IT IS NO LONGER WORKING")
+            log.warning("order %s could not be changed (%s); placed again as it was, %s", oid, exc, back["id"])
+            return back
+
+    def lost(self, oid, order):
+        """An order cancelled for one that never came: told as Cancelled."""
+        self.stood_in.discard(oid)
+        self.emit("order_status", {"role": "all", "connection": "alpaca", "order": self.order_dict(order)})
 
     def tool_cancel_order(self, conn, order_id=None, perm_id=None):
         """Cancel an open order this connection placed (a bracket entry takes
@@ -1617,6 +1721,42 @@ class Backend:
         out.sort(key=lambda r: r.get("time") or "")
         return out
 
+    def left_to_close(self, symbol, held, quantity, cancelled):
+        """How much of a close is still to be sent once the orders resting on
+        the position are cancelled; None when nothing changed since `held` was
+        read. `quantity` None closes everything.
+
+        The cancelled orders are asked what they filled, beside the position:
+        a stop's last shares can be in its order before they are off the
+        position. What they closed counts towards the quantity asked for."""
+        side, before, closed, opened = "sell" if held > 0 else "buy", abs(held), 0.0, 0.0
+        for o in cancelled:
+            for row in (o, *(o.get("legs") or [])):
+                try:
+                    now = self.session.trading("GET", f"/orders/{row['id']}", missing_ok=True) or {}
+                except ToolError as exc:
+                    # The position, read next, still tells; not going on would
+                    # leave it with neither its stop nor its close.
+                    log.warning("order %s could not be read after its cancel: %s", row["id"], exc)
+                    continue
+                more = max(0.0, (num(now.get("filled_qty")) or 0.0) - (num(row.get("filled_qty")) or 0.0))
+                if str(row.get("side")) == side:
+                    closed += more
+                else:
+                    opened += more
+        p = self.session.trading("GET", f"/positions/{no_slash(symbol)}", missing_ok=True) or {}
+        left = abs(num(p.get("qty")) or 0.0)
+        if left and (str(p.get("side")) == "short") != (held < 0):
+            left = 0.0
+        if abs(left - before) < 1e-9 and not closed and not opened:
+            return None
+        left = min(left, before - closed + opened)
+        size = left if quantity is None else min(quantity - closed, left)
+        if size < 1e-9:
+            raise ToolError(f"the position in {symbol} closed while this was being sent: {before:g} held, "
+                            f"{closed:g} filled by the orders cancelled for it; nothing was sent")
+        return size
+
     def tool_close_position(self, conn, contract, quantity=None, order_type="MKT", limit_price=None, tif="DAY",
                             outside_rth=False):
         """Close (or reduce) a position: sells a long, buys back a short.
@@ -1650,6 +1790,11 @@ class Backend:
         if left:
             raise ToolError(f"this connection's orders {sorted(left)} on {symbol} were still working 5 s after "
                             "their cancel; nothing was sent")
+        # Read again: what was cancelled, or another program's order, can have
+        # filled since, and selling the first count would open a short.
+        size = self.left_to_close(symbol, held, None if quantity is None else float(quantity), mine)
+        if size is not None:
+            body["qty"] = decimal_text(size)
         order = self.session.trading("POST", "/orders", body=body)
         self.placed(conn, order)
         out = {"position_before": held, "close_order": self.order_dict(order, conn.client_id),

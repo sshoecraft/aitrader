@@ -45,6 +45,9 @@ RUN npm run build
 
 FROM python:3.12-slim
 # nodejs + the claude CLI for the agent; tmux gives its TUI a terminal to attach to.
+# This Claude Code is as old as the cached layer. It installs the one the trader
+# runs, in the home, where it updates itself (docker/agent-run), and runs in its
+# place when that one cannot.
 # git: the memory extra installs aimemory from GitHub.
 # rsync: ccenv's installer stages each package with it. Its fallback,
 # `cp -R src/ stage/`, nests the directory under GNU cp and the install fails.
@@ -67,6 +70,11 @@ COPY aitrader/ ./aitrader/aitrader/
 # The package without its dependencies (installed above); the direct-URL
 # dependencies again at their newest commit, as every build took them before;
 # pip check fails the build if a newer commit needs a package not installed.
+# The ADD makes a new aimemory commit rerun this step: Docker re-reads the
+# branch head's description on every build and reuses the cached step only
+# when it is unchanged. Without it, a build with no change to aitrader's code
+# kept the aimemory of the last such build.
+ADD https://api.github.com/repos/sshoecraft/aimemory/commits/main /build/aimemory-head.json
 RUN pip install --no-cache-dir --no-deps ./aitrader \
     && pip install --no-cache-dir --no-deps --force-reinstall -r refresh.txt \
     && pip check

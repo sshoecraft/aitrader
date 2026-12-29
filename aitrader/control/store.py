@@ -96,6 +96,14 @@ class Store:
             rows = self.conn.execute(sql + " ORDER BY id", params).fetchall()
         return [json.loads(r["body"]) for r in rows]
 
+    def finished_on(self, instrument_id, states, limit=20):
+        """The newest tasks on a contract that ended in one of these states."""
+        with self.lock:
+            rows = self.conn.execute(
+                f"SELECT body FROM tasks WHERE instrument_id = ? AND state IN ({','.join('?' * len(states))}) "
+                "ORDER BY id DESC LIMIT ?", (instrument_id, *states, limit)).fetchall()
+        return [json.loads(r["body"]) for r in rows]
+
     def report(self, task_id, kind, body, delivered=False):
         """Write one report; its id. `delivered` for one the trader is being
         handed this moment, in the answer to its own call."""
@@ -116,3 +124,8 @@ class Store:
     def delivered(self, up_to):
         with self.lock:
             self.conn.execute("UPDATE reports SET delivered = 1 WHERE id <= ? AND delivered = 0", (int(up_to),))
+
+    def delivered_ids(self, ids):
+        with self.lock:
+            self.conn.execute("UPDATE reports SET delivered = 1 WHERE delivered = 0 "
+                              "AND id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))

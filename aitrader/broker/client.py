@@ -56,6 +56,20 @@ def record(url=None, timeout=60):
         raise BrokerError(f"the broker daemon did not record: {getattr(exc, 'reason', exc)}")
 
 
+def tradable(contract, url=None, timeout=5):
+    """Whether the account's broker trades a contract: True, False, or None
+    when it does not say. BrokerError when it could not be read."""
+    try:
+        req = urllib.request.Request(f"{url or base_url()}/tradable", data=json.dumps({"contract": contract}).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())["tradable"]
+    except urllib.error.HTTPError as exc:
+        raise BrokerError(f"broker daemon answered HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}")
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
+        raise BrokerError(f"the broker daemon did not say whether it is tradable: {exc!r}")
+
+
 def import_statement(fills, url=None, timeout=1800):
     """Hand a statement's fills (statement.parse) to the daemon to import.
     Each new contract costs the daemon a contract-details call, so it can

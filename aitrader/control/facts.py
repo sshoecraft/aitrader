@@ -26,6 +26,7 @@ be sending the trader's order on a market that no longer exists.
 from collections import deque
 
 from aitrader.control.conditions import MAX_WINDOW_SEC
+from aitrader.control.tasks import et
 
 
 class Book:
@@ -120,8 +121,10 @@ class Book:
                 return None, f"no task asked for {window} s of this contract's volume to be kept"
             cutoff = now - window
             if self.volumes[0][0] > cutoff:
-                held = now - self.volumes[0][0]
-                return None, f"only {held:.0f} s of volume seen so far, {window} s needed"
+                # When the history begins, not how long it is: the plane tells
+                # the trader a reason again when its text changes, and a
+                # running count would change it every second.
+                return None, f"volume seen only since {et(self.volumes[0][0])}, {window} s needed"
             then = next(v for at, v in reversed(self.volumes) if at <= cutoff)
             traded = self.volumes[-1][1] - then
             if traded < 0:

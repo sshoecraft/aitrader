@@ -130,6 +130,10 @@ CREATE TABLE IF NOT EXISTS actions (
     latency_ms    REAL
 );
 CREATE INDEX IF NOT EXISTS idx_actions_ts ON actions(ts);
+
+-- Bars are kept in bars.db (barstore.py), not here. A broker.db from before
+-- 2.24.0 may still hold the tables `bars` and `bar_spans` it kept them in;
+-- nothing reads them now.
 """
 
 
@@ -232,6 +236,31 @@ def instrument_id(conn, backend, native_id, fields):
     return iid
 
 
+def instrument_twin(conn, backend, fields):
+    """The stock another backend's contract is already kept as: by its symbol,
+    whatever exchange the row was first seen on (F was kept from NYSE at IBKR and
+    came from SMART at Alpaca, two instruments for one stock)."""
+    row = execute(conn, """SELECT m.instrument_id FROM instrument_map m JOIN instruments i ON i.id = m.instrument_id
+                           WHERE m.backend = ? AND i.sec_type = 'STK' AND i.symbol = ? AND i.currency = ?
+                           ORDER BY m.rowid DESC LIMIT 1""",
+                  (backend, fields.get("symbol"), fields.get("currency") or "USD")).fetchone()
+    return row["instrument_id"] if row else None
+
+
+def instrument_map_to(conn, backend, native_id, iid):
+    """Name an instrument by one more backend's id for it."""
+    execute(conn, """INSERT INTO instrument_map (backend, native_id, instrument_id) VALUES (?,?,?)
+                     ON CONFLICT(backend, native_id) DO UPDATE SET instrument_id = excluded.instrument_id""",
+            (backend, native_id, int(iid)))
+
+
+def instrument_known(conn, backend, native_id):
+    """The broker's id for a backend's contract it has seen, else None."""
+    row = execute(conn, "SELECT instrument_id FROM instrument_map WHERE backend = ? AND native_id = ?",
+                  (backend, native_id)).fetchone()
+    return row["instrument_id"] if row else None
+
+
 def instrument(conn, iid):
     row = execute(conn, "SELECT * FROM instruments WHERE id = ?", (int(iid),)).fetchone()
     return dict(row) if row else None
@@ -244,7 +273,12 @@ def instrument_set_magnifier(conn, iid, magnifier):
 
 
 def native_id(conn, backend, iid):
-    row = execute(conn, "SELECT native_id FROM instrument_map WHERE backend = ? AND instrument_id = ?",
+    """The backend's id for an instrument. A stock given a new one (a reverse
+    split, a new CUSIP) has both here, and the newest is the one that trades:
+    PMAX was asked for by its dead id and could not be watched (2026-12-22)."""
+    row = execute(conn, """SELECT m.native_id FROM instrument_map m JOIN instruments i ON i.id = m.instrument_id
+                           WHERE m.backend = ? AND m.instrument_id = ?
+                           ORDER BY CASE WHEN i.sec_type = 'STK' THEN -m.rowid ELSE m.rowid END LIMIT 1""",
                   (backend, int(iid))).fetchone()
     return row["native_id"] if row else None
 

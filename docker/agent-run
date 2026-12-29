@@ -12,6 +12,12 @@
 #   AITRADER_RUN_DIR   the working dir: the mounted home   /home/aitrader
 #
 # Before ccloop, every start:
+#   - Claude Code is installed in the home (~/.local/bin/claude, first on the
+#     PATH) if it is not there or does not run, and brought to the newest
+#     release if it is. The home is the trader's own and is kept, so Claude
+#     Code also updates itself there while it runs, for the next session to
+#     start on; the image's copy belongs to root, and could do neither. The
+#     image's copy is what runs when the home's cannot.
 #   - ccenv's installer (/opt/ccenv/install.sh, from the image) runs into the
 #     home, so the trader's ccmemory, ccusage, agents and hooks always match
 #     the image. A failed install is logged and the trader starts anyway on
@@ -46,6 +52,21 @@ TASK="Begin."
 
 cd "$RUN_DIR" || { echo "agent-run: no run dir at $RUN_DIR"; exit 1; }
 [ -f "$PROMPT_FILE" ] || { echo "agent-run: no system prompt at $PROMPT_FILE"; exit 1; }
+
+# Before ccenv's install, which calls claude. Neither step can stop the start:
+# with no network the trader runs the copy it has.
+HOME_CLAUDE="$HOME/.local/bin/claude"
+if "$HOME_CLAUDE" --version >/dev/null 2>&1; then
+    timeout 180 "$HOME_CLAUDE" update >/dev/null 2>&1 \
+        || echo "agent-run: could not update Claude Code"
+else
+    rm -f "$HOME/.local/bin/claude"
+    timeout 300 /usr/local/bin/claude install --force latest >/dev/null 2>&1 \
+        || echo "agent-run: could not install Claude Code in the home"
+    "$HOME_CLAUDE" --version >/dev/null 2>&1 || rm -f "$HOME/.local/bin/claude"
+fi
+hash -r
+echo "agent-run: Claude Code $(claude --version) at $(command -v claude)"
 
 INSTALL_LOG="$HOME/.cache/ccenv/install.log"
 mkdir -p "$(dirname "$INSTALL_LOG")"
@@ -136,17 +157,18 @@ if global_md not in excludes:
 # memory: a [memory] table in broker.toml. Rewritten on every start (ccenv's
 # install rewrites settings.json first), and taken away when the table is.
 from aitrader.memory import config as memory_config
-from aitrader.memory.hook import MATCHER
+from aitrader.memory.hook import GATE_MATCHER, MATCHER
 HOOK = "/usr/local/bin/aitrader-memory-hook"
+MATCHERS = {"PreToolUse": GATE_MATCHER, "PostToolUse": MATCHER, "UserPromptSubmit": None}
 hooks = data.setdefault("hooks", {})
 before = json.dumps(hooks, sort_keys=True)
-for event in ("PostToolUse", "UserPromptSubmit"):
+for event, matcher in MATCHERS.items():
     kept = [h for h in hooks.get(event) or []
             if not any(HOOK in str(c.get("command")) for c in h.get("hooks") or [])]
     if memory_config.load()["memory"] is not None:
         entry = {"hooks": [{"type": "command", "command": HOOK, "timeout": 10}]}
-        if event == "PostToolUse":
-            entry = {"matcher": MATCHER, **entry}
+        if matcher:
+            entry = {"matcher": matcher, **entry}
         kept.append(entry)
     if kept:
         hooks[event] = kept

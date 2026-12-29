@@ -52,6 +52,31 @@ dashboard = 80
 The daemon and its clients read the same file, so the address is written
 once. `[broker]` keys are checked; a backend's section is passed to it whole.
 
+### The market read at another broker: `data_backend`
+
+```toml
+[broker]
+backend      = "alpaca"     # the account: orders, positions, fills, balances
+data_backend = "ibkr"       # the market: tools.py MARKET_DATA, and the ticks
+```
+
+Left out, one backend does both. Each has its own section and roles; every role of
+the account's needs a connection at the data backend too. The IBKR client ids there
+should be ordinary ones, not the Gateway's Master API id: that one is sent the
+executions of whatever else trades the account behind that Gateway.
+
+- **The data backend is never sent an order.** That account belongs to other
+  programs. Its order tools refuse, IBKR completes no bracket on it, its state is
+  kept in `<state_dir>/data`, and a fill or order status it pushes is dropped.
+- **Nothing falls back.** With the data backend down, quotes are refused and the
+  control plane holds its conditions unread, as when a single backend is down.
+  Exits resting at the account's broker stay there.
+- **One instrument.** Both backends' contracts map to the same row, a stock by its
+  symbol whatever exchange it was first seen on, so what is quoted
+  at one is ordered at the other by `instrument_id`, by symbol, or by a `con_id`
+  already seen. A share class is `BRK.B` at Alpaca and `BRK B` at IBKR.
+- `/health` lists the data connections as `ibkr:<role>`; `healthy` needs both.
+
 ## Roles and connections
 
 A request names its **role** (`trader`, `dashboard`). The backend maps each
@@ -89,6 +114,7 @@ position is an entry and keeps its reason). The dashboard's own Sell reads "manu
 | Request | Answer |
 |---|---|
 | `POST /call/<tool>` `{"role": ..., "args": {...}}` | `{"result": ...}`, or 422 `{"error": "..."}` (the backend's refusal) |
+| `POST /tradable` `{"contract": {...}}` | `{"tradable": true \| false \| null}`: whether the account's own broker marks the contract tradable, whichever backend the market is read from; null where that backend cannot say; 422 when it could not be read. The control plane asks it before it arms an `enter` |
 | `GET /health` | each connection's state, the recorder's last runs |
 | `GET /events?since=<id>&include_reads=0` | server-sent events: action-log rows as written |
 | `GET /stream?role=<role>&instruments=<ids>` | server-sent events pushed from memory as they happen (below) |
@@ -235,7 +261,8 @@ The daemon is its only writer; the dashboard opens it read-only.
   multiplier is in dollars); the daemon stores it whenever it reads them, and
   the recorder reads them for any instrument that filled without one, so the
   ledger can turn a fill into dollars after the position is gone.
-- **`instrument_map`** — `(backend, native_id) → instrument`: IBKR's `con_id`.
+- **`instrument_map`** — `(backend, native_id) → instrument`: IBKR's `con_id`. A
+  stock given a new one has both, and is asked for by the newest.
   Filled the first time a backend reports or resolves the contract, and read
   in reverse for positions, orders and fills.
 - **`orders`** — every order seen, with the connection that placed it.
@@ -255,6 +282,43 @@ The daemon is its only writer; the dashboard opens it read-only.
   dashboard's log. A scanner's rows are kept because they say which stocks
   were put in front of the trader and when, which the movers report reads
   (the movers report, `/src/smallcaps/docs/movers-report.md`).
+- Bars are not here: they are the market's, not the account's, and are kept
+  in their own file, `bars.db` (below). A `broker.db` from before 2.24.0 may
+  still hold the tables `bars` and `bar_spans`; nothing reads them now.
+
+### bars.db (`barstore.py`)
+
+Every bar the daemon downloads, whoever asked (the trader, its scripts, the
+memory service, the dashboard, a report), in `broker.toml [broker] bars_db`
+(default `~/.local/share/aitrader/bars.db` in the instance's home). It is
+apart from `broker.db` so that archiving that file, as a change of broker
+does, leaves the bars.
+
+- **Kept by the market**, not the broker: a stock by its symbol, a future by
+  exchange, root and month (`FUT:CME:MES:202703`), with bar size, what was
+  shown, and whether the regular session only was asked. Each bar is kept
+  exactly as the broker gave it, with the backend that served it. Only
+  completed bars are kept; each answer also keeps the span it covered in full.
+- **Times:** intraday bars by their start. A daily bar by its session's date:
+  IBKR gives the date, Ironbeam a stamp at the session's end
+  (`2026-12-16T22:00:05+00:00`), so the store keys that by its date.
+- **A past window** (an explicit `end`) is answered from the store when kept
+  spans cover it (`"kept"`: how many bars came from it). On a backend that
+  takes no end (Ironbeam), a window not kept is read up to now, kept, and
+  then answered. A daily window ending on a weekend is the run kept to the
+  Friday before. A run that began at the contract's first bar (the broker
+  had fewer sessions than asked) serves a longer window whole.
+- **A live read** (no `end`) still goes to the broker, for only the bars since
+  those kept (two kept bars are read again). The kept history and the
+  fresh bars come back as one answer, and its last bar is always the
+  broker's.
+- **Left to the broker as before:** IBKR's daily windows, and IBKR's
+  intraday windows given in days (IBKR counts sessions). They are kept all
+  the same.
+
+The cost it saves is the request. IBKR allows ~60 historical requests per 10
+minutes; Ironbeam's bars cost about 2.3 s a request, whatever their length,
+one request at a time.
 
 ## The recorder
 
@@ -263,6 +327,12 @@ with its contract details: category, industry, price magnifier, trading
 hours) and open orders every 30 s; executions for the last 7 days every
 5 min; an equity snapshot every 15 min. A failed run is retried on the next
 tick. Its reads are not written to the action log.
+
+A fill does not wait for that round: a `fill` event puts it in `account_fills`
+at once, with its P&L where the backend knows it. IBKR sends the P&L in a
+commission report of its own after the execution, which goes into the fill's
+row as a `fill_report`. The round adds what no event told: a fill made while
+the connection was down, or one placed in another program.
 
 ## Fills from before the recorder: `aitrader-import-statement`
 
@@ -313,8 +383,9 @@ state_dir, emit)` and:
 | `account`'s `pnl` | left `None` (`daily`, `realized`, `unrealized`): the daemon fills each in from what it records, the day starting at ET midnight. `daily` is net liquidation now minus the day's first equity snapshot (the dashboard's `day_pl`), `realized` the day's fills, `unrealized` the positions the recorder last read. No backend subscribes to anything to answer one call: IBKR's `reqPnL` exists only as a subscription, and reading it per call created and cancelled one on the Gateway every 30 s. IBKR's account summary has no P&L tags |
 | `account_ids()` | the account ids to scrub |
 | `health()` | per role: connection id, healthy, reconnects, last error |
-| `emit(kind, data)` | (given to it) push `fill`, `order_status`, `connection` events, and `tick` / `tick_error` (each with `native_id`) for watched contracts |
+| `emit(kind, data)` | (given to it) push `fill`, `order_status`, `connection` events, and `tick` / `tick_error` (each with `native_id`) for watched contracts. A backend that learns a fill's P&L after the fill pushes the fill again with it as `fill_report`: it completes the fill's row and is not told to the stream or the action log |
 | `watch(role, specs)` / `unwatch(role, native_ids)` | optional: hold a quote subscription per native spec and push its updates as `tick`. Per spec `{"native_id", "contract"}` or `{"error"}` |
+| `tradable(spec)` | optional: whether the broker marks the contract tradable, None when it does not say (Alpaca has it) |
 | `close_position` | builds (and so checks) the closing order **before** cancelling the role's own orders on the contract. Every backend once cancelled first, so a close refused for its arguments (an order type, a missing limit, a crypto close at DAY on Alpaca) left the position without the stop that had been resting on it (found on Alpaca paper, 2026-12-14; fixed in all four) |
 
 `backends/ibkr.py` is ported from ibkr_mcp 0.2.0 (`ibkr_connection.py`,

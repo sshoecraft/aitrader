@@ -110,11 +110,24 @@ def exits_of(args, now, side, quantity=None, entry_limit=None):
     stop_limit = number(args.get("stop_limit_price"), "stop_limit_price")
     trail = number(args.get("trail"), "trail")
     trail_from = number(args.get("trail_from"), "trail_from")
+    protect_from = number(args.get("protect_from"), "protect_from")
+    protect_stop = number(args.get("protect_stop"), "protect_stop")
     offset = number(args.get("flatten_offset"), "flatten_offset", allow_zero=True)
     if stop_limit is not None and stop is None:
         raise ControlError("stop_limit_price is the limit of the stop: give stop_loss with it")
     if trail_from is not None and trail is None:
         raise ControlError("trail_from says when trailing starts: give trail with it")
+    if (protect_from is None) != (protect_stop is None):
+        raise ControlError("protect_from says when the stop moves and protect_stop where to: give both")
+    if protect_stop is not None and stop is None:
+        raise ControlError("protect_stop is where stop_loss moves to: give stop_loss with it")
+    if side and protect_stop is not None:
+        if (protect_stop - stop) * side <= 0:
+            raise ControlError(f"protect_stop {protect_stop:g} does not improve on stop_loss {stop:g} for a "
+                               f"{'long' if side > 0 else 'short'}")
+        if (protect_from - protect_stop) * side <= 0:
+            raise ControlError(f"protect_from {protect_from:g} must be {'above' if side > 0 else 'below'} protect_stop "
+                               f"{protect_stop:g}: moved there with the market at it, the stop would sell at once")
     if side and stop is not None and entry_limit is not None and (stop - entry_limit) * side >= 0:
         raise ControlError(f"stop_loss {stop:g} is on the wrong side of the entry at {entry_limit:g} for a "
                            f"{'long' if side > 0 else 'short'}")
@@ -149,7 +162,7 @@ def exits_of(args, now, side, quantity=None, entry_limit=None):
         return None
     return {"stop_loss": stop, "stop_limit_price": stop_limit, "exit_tif": str(args.get("exit_tif") or "DAY"),
             "outside_rth": bool(args.get("outside_rth")), "targets": targets, "trail": trail,
-            "trail_from": trail_from, "flatten_at": flatten_at, "flatten_offset": offset}
+            "trail_from": trail_from, "protect_from": protect_from, "protect_stop": protect_stop, "flatten_at": flatten_at, "flatten_offset": offset}
 
 
 def build(kind, args, now):
@@ -228,6 +241,8 @@ def describe_exits(x):
                    f"{', outside RTH' if x['outside_rth'] else ''}) resting at the broker, {after}")
     for t in x["targets"]:
         out.append(f"{t['quantity']:g} at {t['price']:g}")
+    if x.get("protect_from") is not None:       # a task set before 2.33.0 has none
+        out.append(f"stop moved to {x['protect_stop']:g} once the quote reaches {x['protect_from']:g}")
     if x["trail"] is not None:
         out.append(f"trail {x['trail']:g}" + (f" once the quote reaches {x['trail_from']:g}"
                                               if x["trail_from"] is not None else " from the fill"))
@@ -262,6 +277,7 @@ def describe(body):
     if body["kind"] == "manage":
         return f"manage {name}: " + "; ".join(describe_exits(body["exits"])) + window
     c = body["close"]
-    how = "at market" if c["limit_offset"] is None else f"limit {c['limit_offset']:g} through the market"
+    how = f"limit {c['limit_pct']:g}% through the market" if c.get("limit_pct") is not None else \
+        "at market" if c["limit_offset"] is None else f"limit {c['limit_offset']:g} through the market"
     amount = "all" if c["quantity"] is None else f"{c['quantity']:g}"
     return f"flatten {amount} of {name} {how}" + (f" when {when}{window}" if when else " now")

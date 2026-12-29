@@ -45,6 +45,16 @@ def call(tool, args=None, url=None, timeout=TIMEOUT_SEC):
     return request("POST", f"/call/{tool}", {"args": args or {}}, url, timeout)["result"]
 
 
+def alert(source, text, data=None, url=None):
+    """Hand the trader something another service noticed (service.py /alert)."""
+    return request("POST", "/alert", {"source": source, "text": text, "data": data}, url=url, timeout=10)
+
+
+def sell(contract, url=None):
+    """Close the whole position in a contract for the owner (service.py /sell)."""
+    return request("POST", "/sell", {"contract": contract}, url=url, timeout=60)
+
+
 def reports(after=0, limit=50, undelivered=False, wait=0.0, url=None):
     """Reports after id `after`; with `wait`, blocks up to that many seconds
     for the first one."""
@@ -54,6 +64,11 @@ def reports(after=0, limit=50, undelivered=False, wait=0.0, url=None):
 
 def delivered(up_to, url=None):
     return request("POST", "/delivered", {"up_to": up_to}, url, 30)
+
+
+def delivered_ids(ids, url=None):
+    """These reports and no others have reached the trader."""
+    return request("POST", "/delivered", {"ids": ids}, url, 30)
 
 
 def health(url=None, timeout=5):

@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""The control plane end to end, on an IB Gateway's PAPER account.
+"""The control plane end to end, on an IB Gateway's PAPER account or Ironbeam's DEMO account.
 
     bash scripts/run-in-image tests/control_paper.py [--fill] [--symbol SPY]
         [--host H] [--port P] [--trader-id N] [--dashboard-id N]
+
+    AITRADER_RUN_ARGS="-v <secrets.toml>:/secrets/secrets.toml:ro" \\
+    bash scripts/run-in-image tests/control_paper.py --backend ironbeam \\
+        --secrets /secrets/secrets.toml [--fill | --more | --shim | --left]
+        [--symbol MES | --symbol XCME:MES.H27]
 
 It starts a broker daemon and an aitrader-control of its own from this tree,
 in a temporary home, on spare client ids and spare ports: no running daemon,
@@ -51,6 +56,35 @@ What it checks (each step prints what the control plane answered):
   - a trailing stop-limit, the market coming back through it
   - a stop-limit whose limit cannot fill: the limit sent from here rests,
     and the task's flatten time closes the position in its place
+
+--backend ironbeam: the same run on Ironbeam's DEMO account, API v3. The
+daemon's broker.toml is written here with environment = "demo" and nothing
+else can be given; it is read back through the daemon's own loader and the
+run is refused if it names anything but demo. The daemon reads
+secrets.toml [ironbeam] from HOME, which is the temporary home, so
+--secrets names the file to copy there (mode 600; never printed). Ironbeam
+allows one login 3 sockets and 10 requests a second, with a 15-30 s
+lockout past that: stop the instance's own broker daemon first (this signs
+in with its login), and every wait here polls once a second, not five
+times. Differences from IBKR:
+  - the contract is a future: --symbol MES (the default) takes the root's
+    nearest month the backend lists, passing over one in its last 8 days of
+    trading; --symbol XCME:MES.H27 names one. Quantities are contracts.
+  - every price computed here (the limit 15% under the market, stops,
+    targets, the manage move, the trail and flatten offsets) is put on the
+    contract's min_tick, and each offset is a number of ticks.
+  - the role ids (--trader-id, --dashboard-id; 94 and 95) must not be the
+    instance's (30 and 80): v3 knows an order's owner by the client id in
+    its clOrdId, so a shared id would make the instance's orders this
+    run's. The run stops if orders under its id are already working, and
+    the trading modes stop if the account already holds the contract
+    (flatten and close_position close a whole position).
+  - SKIP, printed with the reason: the paper Gateway port guard; the
+    premarket range where the plane says it does not apply to the contract
+    now; --stop-through and --stop-timing, which measure IBKR's handling of
+    stops before the open (stop-limits with outside_rth, warning 399).
+  - "a stop cancelled at the broker" (--more) is Ironbeam's stop expiring
+    at the session close, brought on by this run's own cancel_order.
 """
 
 import argparse
@@ -62,6 +96,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -72,6 +107,11 @@ from aitrader.control import ControlError, client  # noqa: E402
 
 FAILED = 0
 PAPER_PORTS = (4002, 4004, 7497)
+# The shortest gap between a wait's polls. Ironbeam's is a second: its 10
+# requests a second are shared with the instance's login, and a burst past
+# them locks the login out for 15-30 s.
+POLL = 0.2
+ROLL_DAYS = 8           # Ironbeam: a month this close to its last trade is passed over
 
 
 def check(label, ok, detail=""):
@@ -81,7 +121,42 @@ def check(label, ok, detail=""):
     print(f"{'PASS' if ok else 'FAIL'}  {label}" + (f"   {detail}" if detail else ""), flush=True)
 
 
-def wait_for(fn, timeout, every=0.2):
+def skip(label, why):
+    print(f"SKIP  {label}   {why}", flush=True)
+
+
+class Prices:
+    """The prices this probe computes. On IBKR (no tick) a price is to the
+    cent and each offset is the one the probe was written with; on a future
+    every price is put on the contract's tick and each offset is a number
+    of ticks."""
+
+    def __init__(self, tick=None):
+        self.tick = tick
+
+    def at(self, price):
+        if self.tick is None:
+            return round(price, 2)
+        return round(round(price / self.tick) * self.tick, 10)
+
+    def on_tick(self, price):
+        """A price IBKR's run sends as computed, put on the tick elsewhere."""
+        return price if self.tick is None else self.at(price)
+
+    def off(self, cents, ticks):
+        return cents if self.tick is None else round(ticks * self.tick, 10)
+
+
+def same(contract, spec):
+    """Whether a contract the broker reports is the probe's."""
+    c = contract or {}
+    if spec.get("exch_sym"):
+        return c.get("exch_sym") == spec["exch_sym"]
+    return c.get("symbol") == spec["symbol"]
+
+
+def wait_for(fn, timeout, every=None):
+    every = max(POLL if every is None else every, POLL)
     deadline = time.time() + timeout
     while time.time() < deadline:
         value = fn()
@@ -104,18 +179,54 @@ class Stack:
 
     def __init__(self, args):
         self.home = tempfile.mkdtemp(prefix="control-probe-")
-        os.makedirs(os.path.join(self.home, ".config", "aitrader"))
+        config = os.path.join(self.home, ".config", "aitrader")
+        os.makedirs(config)
         self.state = os.path.join(self.home, "state")
-        with open(os.path.join(self.home, ".config", "aitrader", "broker.toml"), "w") as f:
-            f.write(f'[broker]\nbackend = "ibkr"\nlisten = "127.0.0.1:{args.listen}"\n'
-                    f'state_dir = "{self.state}/broker"\n\n'
-                    f'[ibkr]\nhost = "{args.host}"\nport = {args.port}\nmarket_data_type = 3\n\n'
-                    f'[ibkr.roles]\ntrader = {args.trader_id}\ndashboard = {args.dashboard_id}\n\n'
-                    f'[control]\nlisten = "127.0.0.1:{args.listen - 1}"\nstate_dir = "{self.state}/control"\n')
+        if args.backend == "ironbeam":
+            # Demo, written here and nowhere else: no argument reaches it.
+            backend = ('[ironbeam]\nenvironment = "demo"\napi = "v3"\naccounts = []\n\n'
+                       f'[ironbeam.roles]\ntrader = {args.trader_id}\ndashboard = {args.dashboard_id}\n\n')
+        else:
+            backend = (f'[ibkr]\nhost = "{args.host}"\nport = {args.port}\nmarket_data_type = 3\n\n'
+                       f'[ibkr.roles]\ntrader = {args.trader_id}\ndashboard = {args.dashboard_id}\n\n')
+        with open(os.path.join(config, "broker.toml"), "w") as f:
+            f.write(f'[broker]\nbackend = "{args.backend}"\nlisten = "127.0.0.1:{args.listen}"\n'
+                    f'state_dir = "{self.state}/broker"\n\n' + backend +
+                    f'[control]\nlisten = "127.0.0.1:{args.listen - 1}"\nstate_dir = "{self.state}/control"\n'
+                    + ('targets = "resting"\n' if args.resting else ""))
+        if args.backend == "ironbeam":
+            self.demo_only(os.path.join(config, "broker.toml"))
+            self.secrets(args.secrets, os.path.join(config, "secrets.toml"))
         self.burl = f"http://127.0.0.1:{args.listen}"
         self.curl = f"http://127.0.0.1:{args.listen - 1}"
         self.logs = {}
         self.procs = {}
+
+    def refuse(self, why):
+        shutil.rmtree(self.home, ignore_errors=True)
+        print(why, flush=True)
+        sys.exit(2)
+
+    def demo_only(self, path):
+        """broker.toml read back as the daemon reads it: Ironbeam, demo, on
+        the demo host. Anything else and nothing is started."""
+        from aitrader.broker import config as broker_config
+        cfg = broker_config.load(path)
+        section = cfg["backend"]
+        if cfg["broker"]["backend"] != "ironbeam" or str(section.get("environment")).lower() != "demo" \
+                or section.get("host"):
+            self.refuse(f"broker.toml names backend {cfg['broker']['backend']!r}, environment "
+                        f"{section.get('environment')!r}, host {section.get('host')!r}: this runs on Ironbeam's "
+                        f"demo only; not running")
+
+    def secrets(self, source, target):
+        """secrets.toml into the temporary home, mode 600, where the daemon's
+        Backend reads it (HOME). Its contents are never printed."""
+        with open(source, "rb") as f:
+            data = f.read()
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
 
     def start(self, name, module):
         self.logs.setdefault(name, open(os.path.join(self.home, f"{name}.log"), "a"))
@@ -170,7 +281,7 @@ def tagged(burl, task):
             if str(o.get("order_ref") or "").startswith(f"cp:{task}:")]
 
 
-def no_fill_part(s, spec, q):
+def no_fill_part(s, spec, q, px, ironbeam=False):
     curl, burl = s.curl, s.burl
     last = q.get("last") or q.get("bid")
 
@@ -230,11 +341,14 @@ def no_fill_part(s, spec, q):
                         or "has no session" in text or "nothing traded" in text) else None
     text = wait_for(known, 60, every=1.0) or str(next(
         (t for t in client.call("tasks", {}, url=curl) if t["task"] == pm["task"]), {}).get("conditions"))
-    check("read from today's bars", "(now " in text, text)
+    if ironbeam and ("has no session before its regular open" in text or "no regular session still ahead" in text):
+        skip("read from today's bars", f"the premarket range does not apply to this contract now: {text}")
+    else:
+        check("read from today's bars", "(now " in text, text)
     client.call("cancel_task", {"task_id": pm["task"]}, url=curl)
 
     print("\nan entry that cannot fill, and its cancel:")
-    limit = round(last * 0.85, 2)
+    limit = px.at(last * 0.85)
     mark = max([r["report"] for r in client.reports(limit=500, url=curl)] or [0])
     waiter = {}
     threading.Thread(target=lambda: waiter.update(rows=client.reports(after=mark, wait=25, url=curl),
@@ -242,7 +356,8 @@ def no_fill_part(s, spec, q):
     time.sleep(1.0)
     sent = time.time()
     entry = client.call("enter", {"contract": spec, "when": ["last >= 1"], "expires": "23:59 ET", "action": "BUY",
-                                  "quantity": 1, "order_type": "LMT", "limit_price": limit, "stop_loss": limit * 0.9,
+                                  "quantity": 1, "order_type": "LMT", "limit_price": limit,
+                                  "stop_loss": px.on_tick(limit * 0.9),
                                   "reason": "probe entry"}, url=curl)
     print(json.dumps(entry))
     placed = wait_for(lambda: "placed" in kinds(curl, entry["task"]), 30)
@@ -353,11 +468,11 @@ def shim_part(s, spec):
     asyncio.run(go())
 
 
-def fill_part(s, spec, q):
+def fill_part(s, spec, q, px):
     curl, burl = s.curl, s.burl
     bid = q["bid"]
-    stop = round(bid * 0.95, 2)
-    target = round(bid - 0.5, 2)        # under the bid: reached the moment the position exists
+    stop = px.at(bid * 0.95)
+    target = px.at(bid - px.off(0.5, 2))    # under the bid: reached the moment the position exists
 
     print("\nan entry that fills, with a stop, a target and the rest left to run:")
     entry = client.call("enter", {"contract": spec, "when": ["last >= 1"], "expires": "23:59 ET", "action": "BUY",
@@ -407,7 +522,7 @@ def fill_part(s, spec, q):
                       "orders": [{k: o.get(k) for k in ("order_ref", "quantity", "perm_id")} for o in after]}))
 
     print("\nmanage: new exits for the position, the stop moved in place:")
-    higher = round(stop + 1.0, 2)
+    higher = px.at(stop + px.off(1.0, 4))
     managed = client.call("manage", {"contract": spec, "expires": "23:59 ET", "stop_loss": higher,
                                      "reason": "probe manage"}, url=curl)
     print(json.dumps(managed))
@@ -436,15 +551,142 @@ def fill_part(s, spec, q):
     print("   open tasks: " + json.dumps(client.call("tasks", {}, url=curl)))
 
 
+def resting_part(s, spec, two_sided, px):
+    """--resting: [control] targets = "resting". The stop and the target rest
+    at the broker linked, move in place, survive the plane being killed, and
+    either filling ends the other with the plane down. Two contracts at a
+    time on the demo account."""
+    curl, burl = s.curl, s.burl
+
+    def state(task):
+        return next((t for t in client.call("tasks", {"state": "all"}, url=curl) if t["task"] == task), {})
+
+    def working():
+        """{stop or target price: order} of this probe's working exits."""
+        return {o.get("stop_price") or o.get("limit_price"): o for o in
+                broker.call("open_orders", {"all_clients": False}, url=burl)
+                if str(o.get("order_ref") or "").startswith("cp:")}
+
+    def held():
+        return sum(p.get("position") or 0 for p in broker.call("positions", {}, url=burl)
+                   if same(p.get("contract"), spec))
+
+    def enter(stop, targets, reason, **more):
+        task = client.call("enter", {"contract": spec, "when": ["last >= 1"], "expires": "23:59 ET", "action": "BUY",
+                                     "quantity": 2, "order_type": "MKT", "stop_loss": stop, "exit_tif": "GTC",
+                                     "targets": targets, "reason": reason, **more}, url=curl)["task"]
+        return task
+
+    def brief(orders):
+        return json.dumps([{k: o.get(k) for k in ("order_ref", "action", "quantity", "order_type", "stop_price",
+                                                  "limit_price", "linked_exit", "perm_id")} for o in orders.values()])
+
+    print("\na stop and a target for the whole position:", flush=True)
+    bid = two_sided()["bid"]
+    stop, target = px.at(bid * 0.99), px.at(bid * 1.01)
+    task = enter(stop, [{"price": target, "quantity": 2}], "probe resting")
+    wait_for(lambda: {stop, target} <= set(working()), 60)
+    orders = working()
+    show(curl, task)
+    check("both rest at the broker for the 2 held, linked, with the market away from both",
+          set(orders) == {stop, target} and all(o["quantity"] == 2 and o.get("linked_exit") for o in orders.values()),
+          brief(orders))
+    if set(orders) != {stop, target}:
+        client.call("flatten", {"contract": spec, "reason": "probe"}, url=curl)
+        wait_for(lambda: held() == 0, 60)
+        return
+    perms = {k: orders[v]["perm_id"] for k, v in (("stop", stop), ("target", target))}
+
+    print("\nmanage moves both:", flush=True)
+    stop2, target2 = px.at(stop + px.off(1.0, 8)), px.at(target - px.off(1.0, 8))
+    managed = client.call("manage", {"contract": spec, "expires": "23:59 ET", "stop_loss": stop2, "exit_tif": "GTC",
+                                     "targets": [{"price": target2, "quantity": 2}], "reason": "probe manage"},
+                          url=curl)["task"]
+    wait_for(lambda: set(working()) == {stop2, target2}, 40)
+    orders = working()
+    show(curl, managed)
+    check("each is the same order at its new price, and there is no other",
+          set(orders) == {stop2, target2} and orders[stop2]["perm_id"] == perms["stop"]
+          and orders[target2]["perm_id"] == perms["target"], brief(orders))
+
+    print("\nthe plane killed and started again:", flush=True)
+    s.stop("control", hard=True)
+    s.start("control", "aitrader.control.service")
+    check("it comes back", bool(s.control_up()))
+    time.sleep(8)
+    orders = working()
+    check("it sent no second stop and no second target", {o["perm_id"] for o in orders.values()} == set(perms.values())
+          and len(orders) == 2, brief(orders))
+
+    print("\nthe target fills with the plane down:", flush=True)
+    s.stop("control", hard=True)
+    broker.call("modify_order", {"perm_id": perms["target"], "limit_price": px.at(two_sided()["bid"] - px.off(1, 4))},
+                url=burl)
+    check("the position is closed by the target", bool(wait_for(lambda: held() == 0, 30)))
+    check("and the broker cancelled the stop by itself", bool(wait_for(lambda: not working(), 20)), brief(working()))
+    s.start("control", "aitrader.control.service")
+    check("the plane comes back and finds the task done",
+          bool(s.control_up()) and bool(wait_for(lambda: state(managed).get("state") == "done", 30)),
+          str(state(managed).get("state")))
+
+    print("\ntwo targets, one filling:", flush=True)
+    bid = two_sided()["bid"]
+    stop, near, far = px.at(bid * 0.99), px.at(bid * 1.008), px.at(bid * 1.012)
+    task = enter(stop, [{"price": near, "quantity": 1}, {"price": far, "quantity": 1}], "probe two targets")
+    wait_for(lambda: {stop, near, far} <= set(working()), 60)
+    orders = working()
+    check("both rest for 1 each beside a stop for 2", set(orders) == {stop, near, far}
+          and [orders[p]["quantity"] for p in (stop, near, far)] == [2, 1, 1], brief(orders))
+    if near in orders:
+        broker.call("modify_order", {"perm_id": orders[near]["perm_id"],
+                                     "limit_price": px.at(two_sided()["bid"] - px.off(1, 4))}, url=burl)
+        wait_for(lambda: held() == 1 and (working().get(stop) or {}).get("quantity") == 1, 30)
+        time.sleep(3)
+        orders = working()
+        check("the stop covers the 1 left and the other target still rests", held() == 1 and set(orders) == {stop, far}
+              and all(o["quantity"] == 1 for o in orders.values()), brief(orders))
+    show(curl, task)
+    flat = client.call("flatten", {"contract": spec, "reason": "probe flatten"}, url=curl)["task"]
+    wait_for(lambda: "done" in kinds(curl, flat), 60)
+    check("flatten leaves no position and no order", held() == 0 and bool(wait_for(lambda: not working(), 20)),
+          brief(working()))
+
+    def ends(task, name):
+        """One exit has filled with the plane up: the other must go, and
+        neither be placed again when its cancel is heard before the fill."""
+        over = wait_for(lambda: state(task).get("state") == "done", 60, every=1.0)
+        time.sleep(7)                           # past the plane's own grace for a cancelled exit
+        show(curl, task)
+        check(f"{name} filled and took the other with it", bool(over) and held() == 0 and not working(),
+              brief(working()))
+        check("neither exit was placed a second time",
+              not [k for k in kinds(curl, task) if k in ("target_ended", "stop_replaced")])
+        if held():
+            flat = client.call("flatten", {"contract": spec, "reason": "probe flatten"}, url=curl)["task"]
+            wait_for(lambda: "done" in kinds(curl, flat), 60)
+
+    print("\nthe stop fills (a trail of one tick):", flush=True)
+    bid = two_sided()["bid"]
+    ends(enter(px.at(bid - px.off(1, 2)), [{"price": px.at(bid * 1.01), "quantity": 2}], "probe stop fills",
+               trail=px.off(0.01, 1)), "the stop")
+
+    print("\nthe target fills:", flush=True)
+    bid = two_sided()["bid"]
+    ends(enter(px.at(bid * 0.99), [{"price": px.at(bid - px.off(1, 4)), "quantity": 2}], "probe target fills"),
+         "the target")
+    check("the account is as it was: no position, no order", held() == 0 and not working(), brief(working()))
+
+
 def show(curl, task, after=0):
     for r in reports_of(curl, task, after):
         print(f"   {r['at'][11:23]}  {r['what']:<14} {r['text']}", flush=True)
 
 
-def more_part(s, spec, two_sided):
+def more_part(s, spec, two_sided, px):
     """--more: a trail, a timed flatten priced off the market, a stop
     cancelled at the broker, and the broker daemon going away. Trades one
-    share at a time on the paper account."""
+    share (one contract, on Ironbeam) at a time on the paper or demo
+    account."""
     curl, burl = s.curl, s.burl
 
     def state(task):
@@ -456,7 +698,7 @@ def more_part(s, spec, two_sided):
         return client.call("enter", args, url=curl)["task"]
 
     print("\na trailing stop:")
-    task = entry_with(trail=0.30, reason="probe trail")
+    task = entry_with(trail=px.off(0.30, 4), reason="probe trail")
     wait_for(lambda: state(task).get("state") in ("done", "holding")
              and (state(task).get("orders", {}).get("stop") or {}).get("perm_id"), 30)
     first = (state(task).get("orders", {}).get("stop") or {}).get("stop_price")
@@ -479,7 +721,8 @@ def more_part(s, spec, two_sided):
     print("\na timed flatten, priced off the market:")
     q = wait_for(two_sided, 20, every=1.0)
     at = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 15))
-    task = entry_with(stop_loss=round(q["bid"] * 0.95, 2), flatten_at=at, flatten_offset=0.05,
+    offset = px.off(0.05, 1)
+    task = entry_with(stop_loss=px.at(q["bid"] * 0.95), flatten_at=at, flatten_offset=offset,
                       reason="probe timed flatten")
     done = wait_for(lambda: state(task).get("state") == "done", 60)
     rows = reports_of(curl, task)
@@ -489,15 +732,21 @@ def more_part(s, spec, two_sided):
     if close:
         order = close["order"]["close_order"]
         bid = close["quote"].get("bid")
+        # The report's quote is read when the broker answers, not when the
+        # plane priced the order. Ironbeam's close_position takes 1-2 s
+        # (2026-12-17: 1.8 s, and MES's bid moved a tick in it: limit 7114.0
+        # against a recorded bid of 7114.0, the offset 1 tick), so a tick of
+        # movement is allowed there.
         check("it is a limit the trader's offset under the bid of that moment",
-              order.get("order_type") == "LMT" and bid is not None and abs(order["limit_price"] - (bid - 0.05)) < 0.03,
+              order.get("order_type") == "LMT" and bid is not None
+              and abs(order["limit_price"] - (bid - offset)) < px.off(0.03, 1.5),
               f"limit {order.get('limit_price')}, bid as the report recorded it {bid}")
     check("the position is closed and the task done", bool(done), str(state(task).get("state")))
     check("its stop went with it", not tagged(burl, task), json.dumps(tagged(burl, task)))
 
     print("\na stop cancelled at the broker with the position open:")
     q = wait_for(two_sided, 20, every=1.0)
-    task = entry_with(stop_loss=round(q["bid"] * 0.95, 2), reason="probe stop cancel")
+    task = entry_with(stop_loss=px.at(q["bid"] * 0.95), reason="probe stop cancel")
     first = wait_for(lambda: [o for o in tagged(burl, task)
                               if o.get("order_ref", "").endswith(":stop") and o.get("perm_id")], 30)
     check("the stop is resting", bool(first))
@@ -848,21 +1097,130 @@ def stop_timing_part(s, spec, two_sided, trials, watch):
           json.dumps([{k: o.get(k) for k in ("order_ref", "quantity", "status")} for o in left]))
 
 
+STOP_THROUGH_IBKR = {
+    "long": "a sell stop-limit with outside_rth: IBKR's paper account fills a triggered one before the open "
+            "only some of the time; Ironbeam has no outside_rth (the backend ignores it) and CME futures trade "
+            "through the night",
+    "plain": "IBKR holds a plain stop from the exchange until 09:30 (warning 399); a CME future has no such hold",
+    "short": "a buy stop-limit with outside_rth, IBKR's pre-market question; Ironbeam has no outside_rth",
+    "trail": "a trailing stop-limit with outside_rth, IBKR's pre-market question; Ironbeam has no outside_rth",
+    "unfilled": "a stop-limit with outside_rth left unfilled before the open, IBKR's pre-market question; "
+                "Ironbeam has no outside_rth",
+}
+
+
+def secrets_problem(path):
+    """Why the secrets.toml at path cannot sign in to Ironbeam, or None.
+    Only key names are ever shown, never a value."""
+    try:
+        with open(path, "rb") as f:
+            table = tomllib.load(f).get("ironbeam") or {}
+    except OSError as exc:
+        return f"cannot read {path}: {exc.strerror}"
+    except tomllib.TOMLDecodeError:
+        return f"{path} is not valid TOML"
+    missing = [k for k in ("username", "api_key") if not table.get(k)]
+    return f"{path} [ironbeam] has no {' or '.join(missing)}" if missing else None
+
+
+def quote_age(q):
+    """Seconds since the quote's last trade, or None when it carries no time."""
+    from datetime import datetime
+    try:
+        return round(time.time() - datetime.fromisoformat(str(q.get("time"))).timestamp(), 1)
+    except ValueError:
+        return None
+
+
+def ironbeam_contract(burl, symbol):
+    """(spec, min_tick) for --symbol on Ironbeam, or (None, why). A root
+    takes the nearest month the backend lists still trading (its own
+    resolution: Ironbeam has no continuous series), passing over one within
+    ROLL_DAYS of its last trade, which is thin and could expire under the
+    run; an Ironbeam symbol (XCME:MES.H27) is taken as given."""
+    from datetime import datetime
+    named = ":" in symbol
+    try:
+        rows = broker.call("contract_details", {"contract": {"exch_sym": symbol} if named
+                                                else {"symbol": symbol.upper()}, "limit": 1 if named else 3},
+                           url=burl)
+    except BrokerError as exc:
+        return None, f"the broker could not resolve {symbol}: {exc}"
+    if not rows:
+        return None, f"Ironbeam lists no contract for {symbol}"
+    row = rows[0]
+    if not named:
+        for r in rows:
+            try:
+                ends = datetime.fromisoformat(str(r.get("last_trade_time"))).timestamp()
+            except ValueError:
+                row = r
+                break
+            if ends - time.time() > ROLL_DAYS * 86400:
+                row = r
+                break
+            print(f"   {(r.get('contract') or {}).get('exch_sym')} last trades {r.get('last_trade_time')}, within "
+                  f"{ROLL_DAYS} days: passed over", flush=True)
+        else:
+            return None, f"every month listed for {symbol} last trades within {ROLL_DAYS} days: name one"
+    exch_sym, tick = (row.get("contract") or {}).get("exch_sym"), row.get("min_tick")
+    if not exch_sym or not tick:
+        return None, (f"Ironbeam gave {symbol} as {exch_sym} with min_tick {tick}: the prices this run computes "
+                      f"cannot be put on its tick")
+    print(f"   {symbol}: {exch_sym}, min_tick {tick:g}, last trade {row.get('last_trade_time')}", flush=True)
+    return {"exch_sym": exch_sym}, float(tick)
+
+
+def ironbeam_guard(s, spec, name, args, trades):
+    """What would make this run act on what is not its own: orders already
+    working under its client id, or, for a trading mode, a position the
+    account already holds in the contract. True when it may go on."""
+    mine = broker.call("open_orders", {"all_clients": False}, url=s.burl)
+    check(f"no order under client id {args.trader_id} is working before the run", not mine,
+          f"{len(mine)} are: left by an interrupted run of this probe (--left lists them), or another program "
+          f"places under this id; pick another --trader-id. "
+          + json.dumps([{k: o.get(k) for k in ("order_ref", "action", "quantity", "order_type", "status")}
+                        for o in mine]) if mine else "")
+    if mine:
+        return False
+    if not trades:
+        return True
+    held = [p for p in broker.call("positions", {}, url=s.burl) if same(p.get("contract"), spec)]
+    check(f"the account holds no {name} before the run", not held,
+          "it holds " + json.dumps([p.get("position") for p in held]) + ": flatten and close_position close "
+          "a whole position, so the trading parts would close it too; not running them. Flatten it, or name "
+          "another contract with --symbol" if held else "")
+    return not held
+
+
 def main():
+    global POLL
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--backend", choices=("ibkr", "ironbeam"), default="ibkr",
+                   help="ibkr: an IB Gateway's paper account (--host, --port); ironbeam: Ironbeam's demo "
+                        "account, API v3, and only demo")
+    p.add_argument("--secrets", default="~/.config/aitrader/secrets.toml",
+                   help="ironbeam: the secrets.toml holding [ironbeam] username and api_key (the demo key), "
+                        "copied into the temporary home")
     p.add_argument("--host", default="192.168.1.166")
     p.add_argument("--port", type=int, default=4004)
-    p.add_argument("--trader-id", type=int, default=94)
+    p.add_argument("--trader-id", type=int, default=94,
+                   help="ironbeam: never the instance's own (30): v3 knows an order's owner by this id")
     p.add_argument("--dashboard-id", type=int, default=95)
     p.add_argument("--listen", type=int, default=2598, help="the daemon's port; the control plane takes the one below")
-    p.add_argument("--symbol", default="SPY")
-    p.add_argument("--fill", action="store_true", help="trade 2 shares on the paper account and close them")
+    p.add_argument("--symbol", default=None,
+                   help="ibkr: a stock (SPY); ironbeam: a root whose nearest month is taken, passing over one "
+                        f"within {ROLL_DAYS} days of its last trade (MES), or an Ironbeam symbol (XCME:MES.H27)")
+    p.add_argument("--fill", action="store_true",
+                   help="trade 2 shares (contracts, on ironbeam) on the paper or demo account and close them")
     p.add_argument("--only-fill", action="store_true", help="skip the part that cannot fill")
     p.add_argument("--shim", action="store_true", help="only: control-mcp over stdio")
     p.add_argument("--left", action="store_true",
                    help="only, read-only: SYMBOL's position on the account and any cp:-tagged working order")
     p.add_argument("--more", action="store_true",
                    help="only: a trail, a timed flatten, a stop cancelled at the broker, the daemon going away")
+    p.add_argument("--resting", action="store_true",
+                   help="only, ironbeam: targets that rest at the broker linked to the stop")
     p.add_argument("--stop-through", action="store_true",
                    help="only: a stop the market is already through, in any session; says whether the broker "
                         "filled it or the control plane had to")
@@ -873,10 +1231,40 @@ def main():
                    help=f"--stop-through: which cases, comma-separated, of {','.join(STOP_CASES)}")
     p.add_argument("--watch", type=float, default=30.0, help="--stop-timing: seconds to watch each stop")
     args = p.parse_args()
-    if (args.fill or args.only_fill or args.more or args.stop_through or args.stop_timing) \
-            and args.port not in PAPER_PORTS:
+    ironbeam = args.backend == "ironbeam"
+    trades = bool(args.fill or args.only_fill or args.more or args.stop_through or args.stop_timing
+                  or args.resting)
+    if args.resting and not ironbeam:
+        p.error("--resting: only Ironbeam links exits to the position")
+    if args.symbol is None:
+        args.symbol = "MES" if ironbeam else "SPY"
+    if not ironbeam and trades and args.port not in PAPER_PORTS:
         print(f"--fill trades: port {args.port} is not a paper Gateway port {PAPER_PORTS}; not running")
         sys.exit(2)
+    if ironbeam:
+        skip("the paper Gateway port guard", "no Gateway on Ironbeam: the daemon is written for the demo "
+                                             "environment only, and refused on anything else")
+        if args.stop_through or args.stop_timing:
+            # Nothing is started for these: no sign-in, no request.
+            if args.stop_through:
+                cases = [c.strip() for c in args.cases.split(",") if c.strip()]
+                unknown = sorted(set(cases) - set(STOP_CASES))
+                if unknown:
+                    check(f"--cases names only known cases {STOP_CASES}", False, str(unknown))
+                for case in cases:
+                    if case in STOP_THROUGH_IBKR:
+                        skip(f"--stop-through {case}", STOP_THROUGH_IBKR[case])
+            if args.stop_timing:
+                skip("--stop-timing", "it times IBKR's own fill of a stop-limit with outside_rth before the "
+                                      "open; Ironbeam has no outside_rth (the backend ignores it)")
+            print(f"\n{'ALL PASS' if not FAILED else f'{FAILED} FAILED'}")
+            return
+        args.secrets = os.path.expanduser(args.secrets)
+        why = secrets_problem(args.secrets)
+        if why:
+            print(f"{why}; not running")
+            sys.exit(2)
+        POLL = 1.0
 
     s = Stack(args)
     s.start("broker", "aitrader.broker.daemon")
@@ -890,7 +1278,17 @@ def main():
         s.start("control", "aitrader.control.service")
         check("aitrader-control started and has the daemon's stream", bool(s.control_up()),
               json.dumps(client.health(url=s.curl)) if s.control_up() else "")
-        spec = {"symbol": args.symbol.upper()}
+        if ironbeam:
+            spec, tick = ironbeam_contract(s.burl, args.symbol)
+            if spec is None:
+                check(f"{args.symbol} names a contract whose prices can be put on its tick", False, tick)
+                return
+            px = Prices(tick)
+            name = spec["exch_sym"]
+        else:
+            spec = {"symbol": args.symbol.upper()}
+            px = Prices()
+            name = args.symbol.upper()
 
         def two_sided():
             # quote() returns as soon as a last price is in; the bid and ask
@@ -898,26 +1296,41 @@ def main():
             [row] = broker.call("quote", {"contracts": [spec]}, url=s.burl)
             return row if row.get("bid") and row.get("ask") else None
         q = wait_for(two_sided, 20, every=1.0) or broker.call("quote", {"contracts": [spec]}, url=s.burl)[0]
-        check(f"{args.symbol.upper()} has a live quote", q.get("data") == "live" and q.get("bid") and q.get("ask"),
-              json.dumps({k: q.get(k) for k in ("data", "bid", "ask", "last", "errors")}))
+        if ironbeam:
+            # Ironbeam's quote carries no data flag; its last trade's time
+            # shows a delayed feed (demo's free data runs 10 minutes late).
+            age = quote_age(q)
+            check(f"{name} has a two-sided quote whose last trade is under 2 minutes old",
+                  bool(q.get("bid") and q.get("ask")) and age is not None and age < 120,
+                  json.dumps({**{k: q.get(k) for k in ("bid", "ask", "last", "time", "errors")}, "age_sec": age}))
+        else:
+            check(f"{name} has a live quote", q.get("data") == "live" and q.get("bid") and q.get("ask"),
+                  json.dumps({k: q.get(k) for k in ("data", "bid", "ask", "last", "errors")}))
         if not (q.get("bid") and q.get("ask")):
             return
         if args.left:
             # Read-only: what the trading parts of this probe could have left
-            # behind on the account, had one been interrupted.
-            held = [p for p in broker.call("positions", {}, url=s.burl)
-                    if (p.get("contract") or {}).get("symbol") == args.symbol.upper()]
+            # behind on the account, had one been interrupted. On Ironbeam the
+            # instance's own control plane tags its orders cp: too: only this
+            # probe's client id is its.
+            held = [p for p in broker.call("positions", {}, url=s.burl) if same(p.get("contract"), spec)]
             ours = [o for o in broker.call("open_orders", {"all_clients": True}, url=s.burl)
-                    if str(o.get("order_ref") or "").startswith("cp:")]
-            print(f"\n{args.symbol.upper()} position on the account: "
+                    if str(o.get("order_ref") or "").startswith("cp:")
+                    and (not ironbeam or o.get("client_id") == args.trader_id)]
+            print(f"\n{name} position on the account: "
                   + json.dumps([{"position": p.get("position"), "avg_cost": p.get("avg_cost")} for p in held]))
-            print("working orders tagged cp: (any client): "
+            print(f"working orders tagged cp: ({f'client id {args.trader_id}' if ironbeam else 'any client'}): "
                   + json.dumps([{k: o.get(k) for k in ("order_ref", "client_id", "action", "quantity",
                                                        "order_type", "stop_price", "status")} for o in ours]))
             check("no control-plane order is left working", not ours)
             return
+        if ironbeam and not ironbeam_guard(s, spec, name, args, trades):
+            return
         if args.more:
-            more_part(s, spec, two_sided)
+            more_part(s, spec, two_sided, px)
+            return
+        if args.resting:
+            resting_part(s, spec, two_sided, px)
             return
         if args.stop_through:
             cases = [c.strip() for c in args.cases.split(",") if c.strip()]
@@ -939,11 +1352,11 @@ def main():
             api_part(s, spec)
             return
         if not args.only_fill:
-            no_fill_part(s, spec, q)
+            no_fill_part(s, spec, q, px, ironbeam)
             shim_part(s, spec)
             api_part(s, spec)
         if args.fill or args.only_fill:
-            fill_part(s, spec, wait_for(two_sided, 20, every=1.0) or q)
+            fill_part(s, spec, wait_for(two_sided, 20, every=1.0) or q, px)
     finally:
         s.close()
         print(f"\n{'ALL PASS' if not FAILED else f'{FAILED} FAILED'}")

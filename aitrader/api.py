@@ -492,32 +492,101 @@ def cancel(perm_id: str):
     return result
 
 
+#: How long a Sell through the control plane is followed before it is answered.
+SELL_WAIT_SEC = 15.0
+
+
+def cancel_orders(orders):
+    """(perm ids cancelled, [the orders that could not be, and why])."""
+    cancelled, refused = [], []
+    for o in orders:
+        try:
+            client.call("cancel_order", {"perm_id": int(o["perm_id"])}, role="dashboard")
+            cancelled.append(o["perm_id"])
+        except (BrokerError, KeyError, TypeError, ValueError) as exc:
+            refused.append({"perm_id": o.get("perm_id"), "client_id": o.get("client_id"), "error": str(exc)})
+    return cancelled, refused
+
+
+def not_cancelled(cancelled, refused):
+    return JSONResponse({"error": "working orders on this instrument could not be cancelled; "
+                                  "the position was not closed",
+                         "refused": refused, "cancelled": cancelled}, status_code=409)
+
+
+def sell_by_control(instrument_id):
+    """The Sell sent through the control plane, or None where it cannot be: no
+    control plane here, or it is down. Asked first, not tried: after a Sell that
+    got no answer, a second one straight to the broker could sell twice."""
+    from aitrader.control import ControlError
+    from aitrader.control import client as control
+    try:
+        if not control.health(timeout=3).get("healthy"):
+            return None
+    except (ControlError, ValueError):
+        return None
+    try:
+        held = (db.live_read(broker_db()).get("positions") or {}).get("data") or []
+    except Exception:                       # noqa: BLE001 -- the names only
+        held = []
+    contract = next((p["contract"] for p in held if (p.get("contract") or {}).get("instrument_id") == instrument_id),
+                    {"instrument_id": instrument_id})
+    # The plane's close cancels the trader's own orders and no one else's: one
+    # left behind would fill after it and open a position the other way.
+    try:
+        rows = client.call("open_orders", {"all_clients": True}, role="trader")
+    except BrokerError as exc:
+        return Response(f"BrokerError: {exc}", status_code=502)
+    cancelled, refused = cancel_orders([o for o in rows if not o.get("mine") and (o.get("contract") or {}).get(
+        "instrument_id") == instrument_id])
+    if refused:
+        return not_cancelled(cancelled, refused)
+    try:
+        sent = control.sell(contract)
+        until = time.monotonic() + SELL_WAIT_SEC
+        while time.monotonic() < until:
+            for r in control.reports(after=sent["alert"], wait=2.0):
+                if r["task"] != sent["task"]:
+                    continue
+                if r["what"] == "refused":
+                    return JSONResponse({"error": r["text"]}, status_code=502)
+                if r["what"] in ("placed", "filled", "done"):
+                    order = r.get("order") or {}
+                    order = order.get("close_order") or order
+                    if r["what"] == "done" and not r.get("fills"):
+                        return JSONResponse({"error": r["text"]}, status_code=409)
+                    return {"order_id": order.get("order_id") or f"task {sent['task']}", "perm_id": order.get("perm_id"),
+                            "state": order.get("status") or r["what"], "task": sent["task"]}
+            time.sleep(0.2)
+    except ControlError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+    return {"order_id": f"task {sent['task']}", "perm_id": None, "state": "sending", "task": sent["task"]}
+
+
 @app.post("/sell")
 def sell(instrument_id: int):
-    """Close the whole position in one instrument at market.
+    """Close the whole position in one instrument at market: through the
+    control plane where it runs, so that the sale is the trader's own in every
+    record and it is told; else straight to the broker.
 
     Every working order on that instrument is cancelled first, on the
     connection that placed it: a stop left behind would fill after the close
     and open a position the other way. If any of them cannot be cancelled
     (placed by a program the broker holds no connection for), nothing is
     closed and the refusal is returned."""
+    answer = sell_by_control(instrument_id)
+    if answer is not None:
+        refresh_live()
+        return answer
     try:
         orders = client.call("open_orders", {"all_clients": True}, role="dashboard")
     except BrokerError as exc:
         return Response(f"BrokerError: {exc}", status_code=502)
     working = [o for o in orders if (o.get("contract") or {}).get("instrument_id") == instrument_id]
-    cancelled, refused = [], []
-    for o in working:
-        try:
-            client.call("cancel_order", {"perm_id": int(o["perm_id"])}, role="dashboard")
-            cancelled.append(o["perm_id"])
-        except (BrokerError, KeyError, TypeError, ValueError) as exc:
-            refused.append({"perm_id": o.get("perm_id"), "client_id": o.get("client_id"), "error": str(exc)})
+    cancelled, refused = cancel_orders(working)
     if refused:
         refresh_live()
-        return JSONResponse({"error": "working orders on this instrument could not be cancelled; "
-                                      "the position was not closed",
-                             "refused": refused, "cancelled": cancelled}, status_code=409)
+        return not_cancelled(cancelled, refused)
     try:
         result = client.call("close_position", {"contract": {"instrument_id": instrument_id},
                                                 "reason": "manual sell"}, role="dashboard")

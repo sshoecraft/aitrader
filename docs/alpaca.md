@@ -98,6 +98,38 @@ give is removed, because the daemon places what it is asked for:
 | `watch` (push stream) | the market-data stream: trades, quotes and daily bars merged into ticks |
 | fills, order status | the trade-updates stream |
 
+### Stops outside regular hours
+
+Alpaca triggers stops in regular hours only and refuses `extended_hours` on any
+order but a limit. A stop, stop-limit or trail asked for with `outside_rth` is sent
+without the flag, so it rests and protects from the next regular session. Outside
+those hours nothing at Alpaca acts on it: the control plane sends a stop-limit's
+limit order itself, and only reports a plain stop traded through (`docs/control.md`).
+
+### While an entry fills
+
+Alpaca takes no stop on a position whose entry is still filling: it answers 403,
+"potential wash trade". The control plane sends the stop again every second. Refused
+so for 3 s (`ENTRY_CUT_SEC`) with part of the task's own entry filled and the rest
+still working, it cancels that rest, and sends the stop for everything bought once the
+entry has ended. A fill that arrives during the cancel is in the stop's size; one heard
+of later resizes it. The report that the stop rests also says how much of the entry was
+cancelled and what is held. A cancel that fails is sent again at the stop's next refusal.
+
+Another order can be in the way too: a buy the trader placed itself, or the entry of a
+task a `manage` took over from. The plane cancels neither. The stop is sent again until
+it is taken, every 10 s after 20 tries, and the trader is told once after five refusals.
+Until a stop is taken nothing rests at Alpaca; a stop-limit written with `outside_rth`
+is still acted on by the plane.
+
+### Before the open
+
+Alpaca holds a stop written before 09:30 ET (`accepted`) and refuses to replace it
+until the exchange has it. `modify_order` then cancels it and places it again with
+the changes, and the old order reads `Replaced`, as after a replace. If the new one
+is refused the old terms are placed again; if those are too, the call says the order
+is no longer working and it reads `Cancelled`.
+
 ### Who placed an order
 
 One key serves every role. Each order this broker places carries
@@ -123,6 +155,12 @@ client_order_id carrying the **same** order_ref; the old order reads
 order_ref and resets it to the answer's perm_id (`after_stop`); had the old
 order read Cancelled under the stop's tag, the plane would have taken a
 trailed stop for a cancelled one and placed a second.
+
+Alpaca answers the replace 2 to 3 s before the old order lets go of its shares.
+Until then another exit for them is refused (403, insufficient qty) and so is a
+second change (422, order chain not fully replaced). `modify_order` answers once the
+old order reads replaced, 5 s at most, and the control plane takes either refusal as
+"not yet" and sends again.
 
 A bracket leg's replacement stays under the same entry (`parent_id`) with
 the entry's order_ref.
@@ -154,6 +192,11 @@ recorder give a fill one exec_id; a trade-update fill is pushed once its
 activity is readable (they trail the stream by a moment). Alpaca reports no
 realized P&L; it is computed by average cost (`cost_basis.py`), the basis
 seeded from the positions the first time the ledger runs.
+
+A new fill is pushed by whichever read finds it first, the stream's or an
+`executions` call's; the daemon takes each exec_id once. The event carries the
+realized P&L of a fill that closed or reduced a position, and the fill is in
+`account_fills` with it at once.
 
 Alpaca charges no commission on stocks. Its regulatory fees (`FEE`) and its
 crypto fees (`CFEE`, taken in the coin) are separate activities tied to no

@@ -49,9 +49,19 @@ EXITS_DOC = """
     other stop is only reported (stop_unfilled) and the position stays
     open: a plain stop has no price to send, and one without outside_rth
     was written for regular hours.
-    targets: [{"price": P, "quantity": Q}, ...]. Held by the control plane,
-    not the broker: when the market reaches P (the bid for a long, the ask
-    for a short) it sends a limit at P for Q, then resizes the stop.
+    targets: [{"price": P, "quantity": Q}, ...]. Where broker.toml [control]
+    says targets = "resting" (Ironbeam), each is a limit RESTING AT THE
+    BROKER from the fill, beside the stop. One for the whole position is
+    linked to the stop there: either filling cancels the other, with the
+    control plane up or down. Otherwise the control plane holds them: when
+    the market reaches P (the bid for a long, the ask for a short) it sends
+    a limit at P for Q, then resizes the stop.
+    protect_from, protect_stop: two prices. The moment the bid (the ask, for
+    a short) has reached protect_from, the stop is moved to protect_stop, and
+    it never goes back. It works beside a trail: the stop is at the better of
+    the two. protect_stop at your entry price keeps a gain from becoming a
+    loss, but for what the fill slips. A manage that does not give them drops
+    them: one that had not been reached yet is then no longer held.
     trail: an offset. The stop is moved to (the highest bid since the fill
     - trail) for a long, (the lowest ask + trail) for a short, never back,
     at most once a second; trail_from starts the trailing only once the bid
@@ -82,7 +92,8 @@ async def enter(contract: dict, when: list[str], expires: str, action: str, quan
                 tif: str = "DAY", outside_rth: bool = False, not_before: str = "",
                 stop_loss: float | None = None, stop_limit_price: float | None = None, exit_tif: str = "DAY",
                 targets: list[dict] | None = None, trail: float | None = None,
-                trail_from: float | None = None, flatten_at: str = "", flatten_offset: float | None = None,
+                trail_from: float | None = None, protect_from: float | None = None,
+                protect_stop: float | None = None, flatten_at: str = "", flatten_offset: float | None = None,
                 others: dict | None = None, reason: str = "") -> dict:
     """Send an order when conditions hold. The first moment every condition
     holds between not_before and expires, the order below is placed, once,
@@ -96,7 +107,9 @@ async def enter(contract: dict, when: list[str], expires: str, action: str, quan
     The order is placed as yours (mine: true), tagged cp:<task id>:entry.
 
     An entry order that is placed and not filled lives by its own tif;
-    cancel_task cancels it.
+    cancel_task cancels it. Filled in part, at a broker that refuses the
+    stop while the rest is working (Alpaca), the rest is cancelled after a
+    few seconds so the stop can rest, and a report says so.
     """
 
 
@@ -106,7 +119,8 @@ enter.__doc__ += EXITS_DOC + COMMON_DOC
 async def manage(contract: dict, expires: str, stop_loss: float | None = None,
                  stop_limit_price: float | None = None, exit_tif: str = "DAY", outside_rth: bool = False,
                  targets: list[dict] | None = None, trail: float | None = None,
-                 trail_from: float | None = None, flatten_at: str = "", flatten_offset: float | None = None,
+                 trail_from: float | None = None, protect_from: float | None = None,
+                protect_stop: float | None = None, flatten_at: str = "", flatten_offset: float | None = None,
                  reason: str = "") -> dict:
     """Put exits in force for the position you hold in a contract. They
     replace, in one step, the exits any earlier task holds for it: its
@@ -144,7 +158,9 @@ async def cancel_task(task_id: int, reason: str = "") -> dict:
     """Stop a task. An entry order it placed and that has not filled is
     cancelled. A position it holds is NOT closed and its stop resting at the
     broker is NOT cancelled: the answer lists what it leaves working, which
-    is then yours to manage or cancel with the broker tools."""
+    is then yours to manage or cancel with the broker tools. The entry whose
+    cancel was sent is listed apart, as cancelling; if the broker does not
+    confirm that cancel, a report says so."""
 
 
 async def tasks(state: str = "open") -> list:

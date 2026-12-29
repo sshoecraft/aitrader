@@ -11,7 +11,10 @@ the broker ever reconnecting. Clients speak plain JSON over loopback HTTP:
     POST /record        record the account, positions and orders now (the
                         dashboard calls it after it acts, so its next read
                         shows the effect rather than waiting up to 30 s)
-    GET  /events        server-sent events: the action log (calls that change
+    POST /tradable      {"contract": {...}} -> {"tradable": true | false | null}:
+                        whether the account's own broker trades it, which a
+                        quote read at another (data_backend) does not tell
+    GET  /events       server-sent events: the action log (calls that change
                         the account, fills, order status, connection up/down)
                         as it is written; ?since=<id> replays from there,
                         ?include_reads=1 adds read calls
@@ -46,6 +49,7 @@ decides nothing.
 import asyncio
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -54,7 +58,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from aitrader import __version__, timeutil
-from aitrader.broker import BrokerError, ConnectionInUse, backends, config, db, statement, tools
+from aitrader.broker import BrokerError, ConnectionInUse, backends, barstore, config, db, statement, tools
 
 log = logging.getLogger("aitrader.broker")
 
@@ -65,9 +69,14 @@ RECORD_FILLS_DAYS = 7           # how far back the recorder asks for executions
 RECORD_EQUITY_SEC = 900
 DETAILS_TTL_SEC = 6 * 3600      # contract details cached per instrument
 RECORDER_ROLE = "dashboard"
+FRESH_EVERY_SEC = 900           # how often bars.db's daily bars are checked for a closed session
+FRESH_PACE_SEC = 10             # between two of those reads: readers wait behind one at most
 STREAM_QUEUE_MAX = 20000        # events one /stream reader may fall behind by
 STREAM_HEARTBEAT_SEC = 5.0      # sent when nothing else was for this long
 STREAM_KINDS = ("fill", "order_status", "connection")
+# What each backend calls a contract by. With two backends one must never be
+# handed the other's: Alpaca refuses a con_id, IBKR knows no alpaca_symbol.
+NATIVE_KEYS = ("con_id", "alpaca_symbol", "local_symbol")
 # Read calls whose result is kept in the action log as well as their
 # arguments. A scanner's rows say which stocks were put in front of the
 # trader and when; the small-cap app's movers report reads them (/src/smallcaps).
@@ -117,11 +126,20 @@ class Broker:
         self.db_path = config.db_path(cfg)
         self.write = db.Writer(self.db_path)
         self.read = db.connect(self.db_path, readonly=True)
+        # The market's bars, apart from the account's records (barstore.py).
+        self.bars_db = barstore.Store(config.bars_path(cfg))
         self.seen_fills = set()
         self.seen_status = {}
         self.account_ids = set()
         self.backend = backends.load(cfg["broker"]["backend"], cfg["backend"],
                                      cfg["broker"]["state_dir"], self.on_event)
+        # Where the market is read: the same backend, or [broker] data_backend.
+        # That one keeps its state apart and is never sent an order.
+        self.data = self.backend
+        if cfg.get("data"):
+            self.data = backends.load(cfg["broker"]["data_backend"], cfg["data"],
+                                      os.path.join(cfg["broker"]["state_dir"], "data"), self.on_data_event)
+        self.split = self.data is not self.backend
         self.recorder = {"live_at": None, "fills_at": None, "equity_at": None, "error": None}
         self.details = {}
         # The push stream (GET /stream). `loop` is the HTTP server's, set at
@@ -136,35 +154,71 @@ class Broker:
 
     # ── translation ──────────────────────────────────────────────────
 
-    def translate_in(self, value):
+    def serving(self, tool):
+        """The backend that answers a tool."""
+        return self.data if tool in tools.MARKET_DATA else self.backend
+
+    def known_as(self, value):
+        """The instrument a contract spec names by the data backend's id, for
+        an order at the other one."""
+        if value.get("con_id") is None or self.data.name != "ibkr":
+            return None
+        return self.write(db.instrument_known, self.data.name, str(value["con_id"]))
+
+    def translate_in(self, value, backend=None):
         """Every {"instrument_id": N} in the arguments replaced by the
         backend's own contract spec; any other keys beside it are kept."""
+        backend = backend or self.backend
         if isinstance(value, dict):
+            if self.split and backend is self.backend and "instrument_id" not in value:
+                iid = self.known_as(value)
+                if iid is not None:
+                    value = {**value, "instrument_id": iid}
             if "instrument_id" in value:
                 iid = value["instrument_id"]
                 inst = self.write(db.instrument, iid)
                 if inst is None:
                     raise BrokerError(f"no instrument {iid!r}")
-                spec = self.backend.native_spec(inst, self.write(db.native_id, self.backend.name, iid))
-                rest = {k: self.translate_in(v) for k, v in value.items() if k != "instrument_id"}
+                spec = backend.native_spec(inst, self.write(db.native_id, backend.name, iid))
+                drop = ("instrument_id", *NATIVE_KEYS) if self.split else ("instrument_id",)
+                rest = {k: self.translate_in(v, backend) for k, v in value.items() if k not in drop}
                 return {**rest, **spec}
-            return {k: self.translate_in(v) for k, v in value.items()}
+            return {k: self.translate_in(v, backend) for k, v in value.items()}
         if isinstance(value, list):
-            return [self.translate_in(v) for v in value]
+            return [self.translate_in(v, backend) for v in value]
         return value
 
     def annotate(self, value):
         """Every contract the backend reports given its instrument_id."""
         if isinstance(value, dict):
-            ident = self.backend.identify(value)
-            if ident is not None:
-                value["instrument_id"] = self.write(db.instrument_id, self.backend.name, *ident)
+            for source in (self.backend, self.data) if self.split else (self.backend,):
+                ident = source.identify(value)
+                if ident is None:
+                    continue
+                native, fields = ident
+                if self.split and source.name == "alpaca" and fields.get("sec_type") == "STK":
+                    # A share class is BRK.B there and BRK B at IBKR: one instrument.
+                    fields = {**fields, "symbol": str(fields.get("symbol") or "").replace(".", " ")}
+                value["instrument_id"] = self.instrument_for(source, native, fields)
+                break
             for v in value.values():
                 self.annotate(v)
         elif isinstance(value, list):
             for v in value:
                 self.annotate(v)
         return value
+
+    def instrument_for(self, source, native, fields):
+        """The broker's id for a contract. With two backends a stock is the one
+        the other already named: what is held must be what is quoted."""
+        if self.split and fields.get("sec_type") == "STK":
+            other = self.data if source is self.backend else self.backend
+            if self.write(db.instrument_known, source.name, native) is None or source is self.backend:
+                twin = self.write(db.instrument_twin, other.name, fields)
+                if twin is not None:
+                    self.write(db.instrument_map_to, source.name, native, twin)
+                    return twin
+        return self.write(db.instrument_id, source.name, native, fields)
 
     def record_orders(self, value, reason=None):
         if isinstance(value, dict):
@@ -189,6 +243,8 @@ class Broker:
         if ids is None:
             # Remembered across a disconnect, when the backend cannot say.
             self.account_ids.update(self.backend.account_ids())
+            if self.split:
+                self.account_ids.update(self.data.account_ids())
             ids = self.account_ids
             if not ids:
                 return value
@@ -240,6 +296,35 @@ class Broker:
                     stack.extend(v)
         return None
 
+    # ── bars kept (barstore.py) ──────────────────────────────────────
+
+    async def bars(self, role, native, client_id):
+        """A bars call through bars.db (barstore.py): answered from the kept
+        bars where they cover it, else the broker asked for only what is not
+        kept, and every answer kept. A fault in the store only sends the call
+        to the broker as asked."""
+        source = self.data.name
+        try:
+            plan = self.bars_db(barstore.plan, native, datetime.now(timezone.utc), source)
+        except Exception:                 # noqa: BLE001
+            log.exception("kept bars not read")
+            plan = {"ask": native}
+        if "answer" in plan:
+            return plan["answer"]
+        result = await asyncio.wait_for(self.data.call_tool(role, "bars", plan["ask"], client_id),
+                                        CALL_TIMEOUT_SEC)
+        now = datetime.now(timezone.utc)
+        try:
+            self.bars_db(barstore.keep, plan["ask"], result, now, source)
+            if plan.get("merge"):
+                return self.bars_db(barstore.merge, native, plan["merge"], result, now, source)
+            if plan.get("refill"):
+                kept = self.bars_db(barstore.answer, native, now, source)
+                return kept if kept is not None else barstore.trim(result, native, now, source)
+        except Exception:                 # noqa: BLE001
+            log.exception("bars not kept")
+        return result
+
     # ── calls ────────────────────────────────────────────────────────
 
     async def call(self, role, tool, args, record=True):
@@ -253,12 +338,18 @@ class Broker:
             # The caller's reason stays with the broker: it goes on every order
             # the call placed, never to the backend.
             reason = (str(kwargs.get("reason") or "").strip()[:tools.REASON_MAX] or None)
-            native = self.translate_in({k: v for k, v in kwargs.items() if k not in tools.DAEMON_ARGS})
+            serving = self.serving(tool)
+            native = self.translate_in({k: v for k, v in kwargs.items() if k not in tools.DAEMON_ARGS}, serving)
             client_id = None
             if tool in ("modify_order", "cancel_order") and native.get("perm_id") is not None:
                 client_id = self.write(db.order_connection, self.backend.name, native["perm_id"])
-            result = await asyncio.wait_for(self.backend.call_tool(role, tool, native, client_id),
-                                            CALL_TIMEOUT_SEC)
+            if tool == "bars":
+                result = await self.bars(role, native, client_id)
+            else:
+                result = await asyncio.wait_for(serving.call_tool(role, tool, native, client_id),
+                                                CALL_TIMEOUT_SEC)
+            if tool == "status" and self.split and isinstance(result, dict):
+                result["market_data"] = await self.data_status(role)
             self.annotate(result)
             if tool == "account" and isinstance(result, dict):
                 self.account_pnl(result)
@@ -285,7 +376,43 @@ class Broker:
                            error=error,
                            latency_ms=round((time.monotonic() - started) * 1000, 1))
 
+    async def tradable(self, contract):
+        """Whether the account's broker marks a contract tradable; None where
+        its backend cannot say."""
+        if not hasattr(self.backend, "tradable"):
+            return None
+        return await asyncio.to_thread(self.backend.tradable, self.translate_in(contract))
+
+    async def data_status(self, role):
+        """The data backend's own status, for `status`: its fault is told
+        there and does not hide the account's."""
+        try:
+            return {"backend": self.data.name,
+                    **await asyncio.wait_for(self.data.call_tool(role, "status", {}, None), CALL_TIMEOUT_SEC)}
+        except (BrokerError, asyncio.TimeoutError) as exc:
+            return {"backend": self.data.name, "error": str(exc) or "no answer"}
+
     # ── events pushed by the backend (on its own threads) ────────────
+
+    def on_data_event(self, kind, data):
+        """The data backend's events: its quotes and its connection. A fill or
+        an order there is another program's, on an account that is not this
+        one's, and is dropped."""
+        if kind in ("tick", "tick_error"):
+            self.on_event(kind, data)
+        elif kind == "connection":
+            self.on_event(kind, {**data, "source": self.data.name})
+
+    def record_fill(self, data):
+        c = data.get("contract") or {}
+        self.write(db.account_fill_upsert, data["exec_id"], c.get("local_symbol") or c.get("symbol") or "",
+                   "buy" if data.get("side") == "BOT" else "sell", float(data.get("shares") or 0),
+                   float(data.get("price") or 0), data.get("time"), instrument_id=c.get("instrument_id"),
+                   sec_type=c.get("sec_type"), client_id=data.get("client_id"),
+                   order_id=None if data.get("order_id") is None else str(data["order_id"]),
+                   perm_id=None if data.get("perm_id") is None else str(data["perm_id"]),
+                   order_ref=data.get("order_ref"), exchange=data.get("exchange"),
+                   commission=data.get("commission"), realized_pnl=data.get("realized_pnl"))
 
     def on_event(self, kind, data):
         if kind in ("tick", "tick_error"):
@@ -302,16 +429,17 @@ class Broker:
                 if data.get("exec_id") in self.seen_fills:
                     return
                 self.seen_fills.add(data.get("exec_id"))
-                # Into the fills table now; the recorder's next sync adds the
-                # commission report, which IBKR sends after the execution.
-                c = data.get("contract") or {}
-                self.write(db.account_fill_upsert, data["exec_id"], c.get("local_symbol") or c.get("symbol") or "",
-                           "buy" if data.get("side") == "BOT" else "sell", float(data.get("shares") or 0),
-                           float(data.get("price") or 0), data.get("time"), instrument_id=c.get("instrument_id"),
-                           sec_type=c.get("sec_type"), client_id=data.get("client_id"),
-                           order_id=None if data.get("order_id") is None else str(data["order_id"]),
-                           perm_id=None if data.get("perm_id") is None else str(data["perm_id"]),
-                           order_ref=data.get("order_ref"))
+                # Into the fills table now, with the P&L of a backend that sends
+                # it; IBKR's comes after the execution, as a fill_report.
+                self.record_fill(data)
+            elif kind == "fill_report":
+                # The P&L of a fill already told: into its row and to nobody
+                # else, or the fill would be told twice. Left to the recorder's
+                # sync, up to RECORD_FILLS_SEC later, a closed trade was missing
+                # from the trader's record at its next decision (MDXG's entry,
+                # 65 s after NUAI closed at -$1,105.07, 2026-12-23).
+                self.record_fill(data)
+                return
             elif kind == "order_status":
                 order = data.get("order") or {}
                 key = (order.get("perm_id"), order.get("order_id"), order.get("client_id"))
@@ -369,10 +497,10 @@ class Broker:
                 held = self.watching.get(iid)
                 if held is None:
                     try:
-                        if not hasattr(self.backend, "watch"):
-                            raise BrokerError(f"the {self.backend.name} backend pushes no quotes")
-                        spec = self.translate_in({"instrument_id": iid})
-                        [answer] = await asyncio.wait_for(self.backend.watch(sub.role, [spec]), 60)
+                        if not hasattr(self.data, "watch"):
+                            raise BrokerError(f"the {self.data.name} backend pushes no quotes")
+                        spec = self.translate_in({"instrument_id": iid}, self.data)
+                        [answer] = await asyncio.wait_for(self.data.watch(sub.role, [spec]), 60)
                         if answer.get("error"):
                             raise BrokerError(answer["error"])
                     except BrokerError as exc:
@@ -411,7 +539,7 @@ class Broker:
                 self.instrument_of.pop(held["native_id"], None)
                 self.last_tick.pop(iid, None)
                 try:
-                    await asyncio.wait_for(self.backend.unwatch(held["role"], [held["native_id"]]), 30)
+                    await asyncio.wait_for(self.data.unwatch(held["role"], [held["native_id"]]), 30)
                 except Exception as exc:
                     log.warning("instrument %s: subscription not released: %r", iid, exc)
 
@@ -575,6 +703,31 @@ class Broker:
             await asyncio.sleep(5)
 
 
+    async def run_bars_fresh(self):
+        """Keep the daily bars anyone reads current in bars.db by itself:
+        every FRESH_EVERY_SEC, each market whose last closed session is not
+        kept yet is read (a few sessions, through bars()), one every
+        FRESH_PACE_SEC, so no reader waits behind more than one request.
+        Without it the first read after a close fetched it: the futures
+        trader's first scan of a day re-read 66 contract months from Ironbeam,
+        2.3 s each, about 150 s (2026-12-17)."""
+        if RECORDER_ROLE not in self.data.conns:
+            return
+        while True:
+            await asyncio.sleep(FRESH_EVERY_SEC)
+            try:
+                stale = self.bars_db(barstore.stale_daily, datetime.now(timezone.utc), self.data.name)
+            except Exception:                 # noqa: BLE001
+                log.exception("bars.db: stale markets not read")
+                continue
+            for market, contract in stale:
+                try:
+                    await self.bars(RECORDER_ROLE, barstore.fresh_args(contract), None)
+                except Exception as exc:      # noqa: BLE001
+                    log.info("bars.db: %s not kept current: %s", market, exc)
+                await asyncio.sleep(FRESH_PACE_SEC)
+
+
 # ── HTTP ─────────────────────────────────────────────────────────────
 
 app = FastAPI(title="aitrader-broker", version=__version__)
@@ -586,6 +739,7 @@ async def start_recorder():
     BROKER.loop = asyncio.get_running_loop()
     BROKER.stream_lock = asyncio.Lock()
     app.state.recorder = asyncio.create_task(BROKER.run_recorder())
+    app.state.bars_fresh = asyncio.create_task(BROKER.run_bars_fresh())
 
 
 @app.post("/call/{tool}")
@@ -615,6 +769,18 @@ async def record():
     return {"recorded": BROKER.recorder["live_at"]}
 
 
+@app.post("/tradable")
+async def tradable(request: Request):
+    try:
+        contract = (await request.json())["contract"]
+    except (ValueError, TypeError, KeyError):
+        return JSONResponse({"error": "the body must be JSON: {\"contract\": {...}}"}, 400)
+    try:
+        return {"tradable": await BROKER.tradable(contract)}
+    except BrokerError as exc:
+        return JSONResponse({"error": BROKER.scrub(str(exc))}, 422)
+
+
 @app.post("/import/statement")
 async def import_statement(request: Request):
     try:
@@ -631,8 +797,10 @@ async def import_statement(request: Request):
 
 @app.get("/health")
 async def health():
-    conns = BROKER.backend.health()
-    return {"version": __version__, "backend": BROKER.backend.name,
+    conns = dict(BROKER.backend.health())
+    if BROKER.split:
+        conns.update({f"{BROKER.data.name}:{role}": c for role, c in BROKER.data.health().items()})
+    return {"version": __version__, "backend": BROKER.backend.name, "data_backend": BROKER.data.name,
             "healthy": all(c["healthy"] for c in conns.values()),
             "connections": conns, "recorder": BROKER.recorder,
             "stream": {"readers": len(BROKER.subscribers), "instruments": sorted(BROKER.watching)}}
@@ -731,16 +899,20 @@ def main():
         sys.exit(2)
     try:
         BROKER.backend.start()
+        if BROKER.split:
+            BROKER.data.start()
     except ConnectionInUse as exc:
         log.error("not starting: %s", exc)
         sys.exit(2)
     host, port = config.listen_address(cfg)
-    log.info("aitrader-broker %s: backend %s, listening on %s:%d", __version__,
-             BROKER.backend.name, host, port)
+    log.info("aitrader-broker %s: backend %s, market data %s, listening on %s:%d", __version__,
+             BROKER.backend.name, BROKER.data.name, host, port)
     try:
         uvicorn.run(app, host=host, port=port, log_level="warning")
     finally:
         BROKER.backend.stop()
+        if BROKER.split:
+            BROKER.data.stop()
 
 
 if __name__ == "__main__":

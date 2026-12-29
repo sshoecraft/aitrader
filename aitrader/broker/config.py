@@ -5,7 +5,9 @@
     [broker]
     backend   = "ibkr"                  # which module in aitrader.broker.backends
     listen    = "127.0.0.1:2498"        # the daemon's HTTP API
+    data_backend = ""                   # another backend for market data only; "" = the same one
     state_dir = "~/.local/state/aitrader/broker"   # broker.db and backend state
+    bars_db   = "~/.local/share/aitrader/bars.db"  # every bar downloaded (barstore.py)
     wake_floor_seconds = 5              # the shortest wait_seconds broker-mcp honours
 
     [ibkr]
@@ -64,8 +66,10 @@ CONFIG_PATH = os.path.expanduser("~/.config/aitrader/broker.toml")
 
 BROKER_DEFAULTS = {
     "backend": "ibkr",
+    "data_backend": "",
     "listen": "127.0.0.1:2498",
     "state_dir": "~/.local/state/aitrader/broker",
+    "bars_db": "~/.local/share/aitrader/bars.db",
     "wake_floor_seconds": 5.0,
 }
 
@@ -92,15 +96,27 @@ def load(path=CONFIG_PATH):
         raise ValueError(f"{path} [broker]: unknown keys {sorted(unknown)}")
     broker.update(section)
     broker["state_dir"] = os.path.expanduser(broker["state_dir"])
+    broker["bars_db"] = os.path.expanduser(broker["bars_db"])
     broker["wake_floor_seconds"] = float(broker["wake_floor_seconds"])
     if broker["wake_floor_seconds"] < 0:
         raise ValueError(f"{path} [broker]: wake_floor_seconds must be >= 0")
-    name = broker["backend"]
+    out = {"broker": broker, "backend": backend_section(data, broker["backend"]), "data": None}
+    source = broker["data_backend"]
+    if source and source != broker["backend"]:
+        out["data"] = {**backend_section(data, source), "data_only": True}
+        missing = set(out["backend"].get("roles") or {}) - set(out["data"].get("roles") or {})
+        if missing:
+            raise ValueError(f"{path} [{source}.roles]: no {sorted(missing)}, which [{broker['backend']}.roles] "
+                             f"has; a role reads its market data on its own connection")
+    return out
+
+
+def backend_section(data, name):
     backend = dict(BACKEND_DEFAULTS.get(name, {}))
     backend.update(data.get(name) or {})
     if "jts_ini" in backend:
         backend["jts_ini"] = os.path.expanduser(backend["jts_ini"])
-    return {"broker": broker, "backend": backend}
+    return backend
 
 
 def absent(table, path=None):
@@ -127,3 +143,8 @@ def base_url(cfg):
 
 def db_path(cfg):
     return os.path.join(cfg["broker"]["state_dir"], "broker.db")
+
+
+def bars_path(cfg):
+    """bars.db: the market's bars, apart from the account's broker.db."""
+    return cfg["broker"]["bars_db"]

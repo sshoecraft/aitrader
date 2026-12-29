@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Remove bars kept without open, high, low or close from a bars.db, and the
+spans of the reads they came in, so the next read of those windows goes to
+the broker and comes back whole.
+
+    python3 scripts/bars-drop-torn BARS_DB            (what it would remove)
+    python3 scripts/bars-drop-torn BARS_DB --apply    (remove it)
+
+Why: until aitrader 2.27.2 the Ironbeam backend kept only the last of the two
+passes Ironbeam sends a large bars history in, each with some of the fields,
+so whole reads were stored without high and close, or open and low. The
+store (barstore.py) now keeps only whole bars, but those already kept would
+be served for their windows as they are. A span vouches for every bar in its
+window, so every span of a kind of bar (market, size, what, rth) that holds a
+torn bar goes with it; the whole bars stay, and are simply read again.
+
+Run it with the broker daemon stopped, or with nothing reading the file: it
+writes bars.db.
+"""
+
+import argparse
+import sqlite3
+import sys
+
+WHOLE = ("open", "high", "low", "close")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("bars_db")
+    ap.add_argument("--apply", action="store_true", help="remove them (default: only say what would go)")
+    a = ap.parse_args()
+    conn = sqlite3.connect(a.bars_db, timeout=30)
+    torn_sql = " OR ".join(f"json_extract(bar, '$.{k}') IS NULL" for k in WHOLE)
+    kinds = conn.execute(f"SELECT market, bar_size, what, rth, count(*) FROM bars WHERE {torn_sql} "
+                         "GROUP BY market, bar_size, what, rth ORDER BY market, bar_size").fetchall()
+    if not kinds:
+        print("no torn bars")
+        return 0
+    total = 0
+    for market, size, what, rth, n in kinds:
+        spans = conn.execute("SELECT count(*) FROM spans WHERE market=? AND bar_size=? AND what=? AND rth=?",
+                             (market, size, what, rth)).fetchone()[0]
+        print(f"{market} {size} {what} rth={rth}: {n} torn bars, {spans} spans")
+        total += n
+    if not a.apply:
+        print(f"{total} torn bars in {len(kinds)} kinds; run with --apply to remove them and their spans")
+        return 0
+    with conn:
+        for market, size, what, rth, _ in kinds:
+            conn.execute(f"DELETE FROM bars WHERE market=? AND bar_size=? AND what=? AND rth=? AND ({torn_sql})",
+                         (market, size, what, rth))
+            conn.execute("DELETE FROM spans WHERE market=? AND bar_size=? AND what=? AND rth=?",
+                         (market, size, what, rth))
+    left = conn.execute(f"SELECT count(*) FROM bars WHERE {torn_sql}").fetchone()[0]
+    print(f"removed {total} torn bars and the spans of {len(kinds)} kinds; {left} torn bars left")
+    return 0 if left == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

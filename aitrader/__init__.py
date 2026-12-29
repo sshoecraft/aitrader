@@ -17,4 +17,4 @@ agent through reasoning — never by code in this package.
 # THE version. pyproject.toml reads it from here at build time, so this is the
 # only place a release is revved. Keep it a plain string literal: setuptools
 # finds it by parsing this file, not by importing the package.
-__version__ = "2.17.3"
+__version__ = "2.34.22"

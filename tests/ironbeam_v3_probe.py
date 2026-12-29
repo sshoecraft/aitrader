@@ -4,7 +4,8 @@ answers, on the deployment the key belongs to.
 
     python3 tests/ironbeam_v3_probe.py [ROOT] [--host api.ironbeamapi.com]
     python3 tests/ironbeam_v3_probe.py --timing        (each account read timed, with and without accountId)
-    python3 tests/ironbeam_v3_probe.py --stream-bars   (every raw frame of a bars subscribe for 20 s)
+    python3 tests/ironbeam_v3_probe.py --stream-bars [--symbol XNYM:MCL.F27] [--minutes 15] [--load 12] [--dump FILE]
+                                                       (every raw frame of a bars subscribe for 20 s)
 
 Reads secrets.toml [ironbeam] api_key. Signs in once (no retry: a refused
 key retried gets quarantined), calls only GET endpoints, prints each raw
@@ -30,7 +31,8 @@ SECRETS = os.path.expanduser("~/.config/aitrader/secrets.toml")
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    flags = ("--host", "--symbol", "--minutes", "--load", "--dump")
+    args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith("--") and sys.argv[i - 1] not in flags]
     root = (args[0] if args else "MES").upper()
     host = sys.argv[sys.argv.index("--host") + 1] if "--host" in sys.argv else "api.ironbeamapi.com"
     if host in args:
@@ -74,7 +76,13 @@ def main():
             call("GET", "/reference/securityMargin", {"symbols": f"XCME:{root}.Z26"}, timeout=45)
             return 0
         if "--stream-bars" in sys.argv:
-            stream_bars(host, token, f"XCME:{root}.Z26")
+            # Any contract and bar size: 2026-12-17's 15-minute MCL F27 bars came
+            # back without high and close in every read, its 5-minute and the
+            # other markets' complete.
+            def opt(name, default):
+                return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+            stream_bars(host, token, opt("--symbol", f"XCME:{root}.Z26"), int(opt("--minutes", "5")),
+                        int(opt("--load", "12")), opt("--dump", ""))
             return 0
         code, info = call("GET", "/reference/userInfo")
         show("userInfo", code, {k: v for k, v in info.items() if k not in ("emailAddress1", "phone1")}
@@ -121,7 +129,7 @@ def main():
     return 0
 
 
-def stream_bars(host, token, symbol):
+def stream_bars(host, token, symbol, minutes=5, load=12, dump=""):
     """Every raw frame of a v3 bars subscribe for 20 s: the hello, the ack,
     the history frames and anything else."""
     from websockets.sync.client import connect
@@ -129,7 +137,7 @@ def stream_bars(host, token, symbol):
                  open_timeout=15, max_size=None) as ws:
         print("\n== first frame:", ws.recv(timeout=15)[:500])
         sub = {"operation": "subscribe", "feed": "indicators", "symbol": symbol, "barType": "TIME",
-               "eventAmt": 5, "eventUnit": "MINUTE", "barsToLoad": 12, "wantsProvisional": False}
+               "eventAmt": minutes, "eventUnit": "MINUTE", "barsToLoad": load, "wantsProvisional": False}
         ws.send(json.dumps(sub))
         print("== sent:", json.dumps(sub))
         deadline = time.time() + 20
@@ -141,6 +149,24 @@ def stream_bars(host, token, symbol):
                 continue
             n += 1
             print(f"== frame {n} at +{20 - (deadline - time.time()):.1f} s: {frame[:1500]}")
+            if dump:
+                # Every frame whole, one per line: what tests/ironbeam_offline.py replays.
+                with open(dump, "a", encoding="utf-8") as out:
+                    out.write(frame.strip() + "\n")
+            try:
+                parsed = json.loads(frame)
+            except ValueError:
+                continue
+            bars = parsed.get("bars") or []
+            if bars:
+                # Which fields the frame's bars carry, whole: a large history
+                # comes as several frames, and bars stored from it lacked fields.
+                shapes = {}
+                for b in bars:
+                    shape = ",".join(sorted(b))
+                    shapes[shape] = shapes.get(shape, 0) + 1
+                print(f"   {len(bars)} bars, isSnapshot={parsed.get('isSnapshot')}, keys {sorted(parsed)}, "
+                      f"bar fields {shapes}")
         print(f"== {n} frames in 20 s")
 
 

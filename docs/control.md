@@ -81,7 +81,7 @@ with Claude, and the service binds arguments against the same ones.
 | `enter` | contract, conditions, window, the exact order, optional exits | sends that order once, the first moment every condition holds; on its fill puts the exits in force |
 | `manage` | contract, exits | holds those exits for the position; takes over from any task holding exits for the contract |
 | `flatten` | contract, optional quantity and conditions | cancels the trader's working orders on it and closes |
-| `cancel_task` | task id | stops the task; cancels an unfilled entry; leaves a position and its resting stop, and lists them |
+| `cancel_task` | task id | stops the task; cancels an unfilled entry; leaves a position and its resting stop, and lists them (`left_working`); lists the entry whose cancel it sent apart (`cancelling`), and reports `refused` if the broker does not confirm it |
 | `tasks` | (state) | every task: state, each condition with its value now or why it is not known |
 | `reports` | (after id) | the history of what the control plane did |
 | `wait_for_report` | a time limit | blocks until the next report, or the limit |
@@ -123,7 +123,9 @@ does not carry. An unknown fact is never taken as 0 and never as the last
 value seen: an absent price would otherwise satisfy `last <= 3.95` and sell a
 position on a feed outage. Terms combine as Kleene's AND. A task that cannot
 be evaluated for 30 s is reported (`cannot_evaluate`), and again when it can
-(`readable`).
+(`readable`). In between it is reported again only when the reason's text
+changes, so a reason never carries a running count: a window still filling
+says since when volume has been seen, not for how many seconds.
 
 **A quiet contract is not a stale one.** What makes an instrument unreadable
 is the daemon saying so, never the age of its last tick.
@@ -144,8 +146,11 @@ negative is not known.
 - **Checked when set.** Everything that needs no broker is checked in
   `tasks.build`: a task that would fail when it fires has already missed the
   moment. The contract is resolved through one `quote`, which also says
-  whether the account has data for it. Nothing is filled in: a needed field
-  that is missing is a refusal.
+  whether the account has data for it. An `enter` on a contract the account's
+  broker marks not tradable is refused, saying so: the quote can be another
+  broker's (`data_backend`), and NLST was armed on one and refused by Alpaca
+  a second later (2026-12-28). When that cannot be read the entry is armed.
+  Nothing is filled in: a needed field that is missing is a refusal.
 - **Every task can die.** `expires` is required (a `flatten` with no
   conditions fires at once and needs none).
 - **An entry is sent once.** A broker refusal ends the task and is reported
@@ -158,12 +163,63 @@ Protection rests at the broker; everything else is held here.
 - **The stop** is a resting order at the broker (`STP`, or `STP LMT` with
   `stop_limit_price`), placed when the entry fills and kept at exactly the
   position's size. It protects the position if the control plane stops.
+  The size is what the stop has not yet filled: a broker takes an order's
+  quantity as its total, filled shares included, so a resize sends what
+  the stop has filled plus the position, and a stop that is filling is
+  left alone, its rest already being the position.
+- **An entry still filling at a broker that takes no stop beside it** (Alpaca): after
+  3 s of refusals the plane cancels the rest of the entry, so that what was bought
+  gets its stop (`cut_entry`; `docs/alpaca.md`, "While an entry fills"). Where the
+  stop is taken beside the open entry, the entry goes on.
 - **A stop the broker does not fill** (see "The stop outside regular hours").
-- **Targets** are held here: when the bid (the ask, for a short) reaches a
-  target, a limit at the target's price is sent for its quantity, and the
-  stop is resized on the fill. So the broker never holds more exit quantity
-  than the position beyond the moment between a target's fill and the stop's
-  resize, and nothing depends on OCA groups, which Ironbeam lacks.
+- **Targets** are held here unless they rest (below): when the bid (the ask, for a short) reaches a
+  target, the target is due. The stop first gives up the target's shares:
+  it is resized to what the targets out leave, or cancelled ("stood down")
+  when they sell the whole position. Only then is a limit at the target's
+  price sent. So the broker never holds more exit quantity than the
+  position, and nothing depends on OCA groups, which Ironbeam lacks. A stop
+  and a target that together sell more than is held are, to IBKR, a short
+  sale waiting to happen. It margins the excess as one and refuses the
+  target when the account cannot carry it: YAAS (1,250 at 4.80 beside a
+  stop for 2,500) and PPCB (1,500 at 5.10 beside 3,000), 2026-12-15, both
+  201 "Available Funds are insufficient". Its what-if on PPCB, long 1,500
+  with a stop for 1,500: a further SELL 1,500 raised initial margin by
+  $105,697. The fifteen targets it had accepted before were 400 shares or
+  fewer.
+- **Resting targets** (`[control] targets = "resting"`, Ironbeam v3). The
+  owner, 2026-12-22: a target must rest at the broker, as it did on IBKR.
+  - The stop is an exit on the position (`place_order` with `oca_group`):
+    Ironbeam sizes it to the position and cancels it when the position is
+    flat. One target for the whole position is the same kind of order, so
+    either filling cancels the other, with the plane up or down.
+  - Several targets are plain limits that together sell no more than is held.
+    Two whole-position targets could both fill in one fast move and turn the
+    position over. When the stop fills, the plane cancels them; with the
+    plane down they would stay.
+  - The stop goes first. No target is placed until a linked stop rests.
+  - A linked stop the broker refuses is replaced at once by a plain one, and
+    the task's targets are held here (below) until the next session.
+  - These orders last one session. Each that ends `EXPIRED` is placed again,
+    every session. One cancelled any other way is placed again once.
+  - A linked exit cancelled is left alone for 5 s: the other one's fill can be
+    heard after it. A linked stop refused because the account shows no such
+    position is tried again, never replaced by a plain one, which could open
+    a position of its own.
+  - A target the broker refuses is tried every 10 minutes, 60 times.
+  - A `manage` moves the linked target in place, as it does the stop, and
+    cancels any other target of the task it takes over.
+- **A target that does not fill** within `TARGET_LIFE_SEC` (5 s) of being
+  sent is cancelled: it was sent with the market at its price, so the
+  market has left it, and while it is out its shares are not under the
+  stop. When it ends, what it did not sell goes back under the stop at
+  once, and the target is sent again the next time the market reaches it
+  (`target_ended`). A stop placed again after standing down is the plane's
+  own and does not count as a stop the broker cancelled. A target the
+  broker refuses, or ends `Inactive`, is not sent again.
+- **The second stop price** (`protect_from`, `protect_stop`): once the quote
+  has reached the first, the resting stop is moved to the second and never
+  back. Both are the trader's prices: an average fill is seldom one an order
+  can carry (NUAI's was 6.093). Beside a trail the better of the two holds.
 - **The trail** moves the resting stop to the trader's offset from the best
   bid (ask) since the fill, never back, at most once a second. The quote and
   not the last trade: a bid is always a price an order can be placed at, a
@@ -173,12 +229,40 @@ Protection rests at the broker; everything else is held here.
   and not chased. With no readable quote to price that limit from, nothing
   is sent and the trader is told: a market order was not what it wrote.
 - **A stop cancelled at the broker with the position open is placed again,
-  once** (Ironbeam expires `GTC` stops at each session close). Cancelled a
+  once**, or every time when the broker ended it with its session (Ironbeam
+  expires `GTC` stops at each session close, status `EXPIRED`). Cancelled a
   second time it is not placed a third, and the report says the position has
-  no stop.
+  no stop. First the account is read, a second after the cancel: a program
+  that closes a position cancels its stop first, and a stop put back at once
+  stood beside that sale (UAMY, 2026-12-22). Shares another order is selling
+  now, at market or at a limit the market is at, get no stop while it works
+  (`foreign_order`); with nothing held, in two reads, the task ends; else, or
+  with no answer from the broker, the stop is placed. A linked exit keeps its
+  own wait.
+- **A flatten that does not close the position gives it back.** Its close
+  refused, or ended with shares unsold, the tasks it took over hold their exits
+  again (`restored`) and a stop the close had cancelled is placed again, once a
+  closing order still working is seen cancelled. What their own orders filled
+  meanwhile is taken into their fills first, once: the flatten read the account
+  after some of those fills and before others, and only what it had not seen
+  changes the position given back. A stop that may have been cancelled is not
+  resized until the broker's orders have been read.
 - **`manage` moves the resting stop in place** (one `modify_order`) when the
   task it takes over holds a stop of the same kind, so there is never a gap
   and never two stops.
+  A stop that a cancelled or expired task left is not taken over: it keeps the shares,
+  and the report names it for the trader to cancel.
+- **A refused move leaves the stop where it was.** When the broker refuses a
+  change to a working stop (a price off the tick, say), the order still rests
+  at its old price and the report says so; it is not reported as no stop. The
+  same move is not sent again; a new stop price or position size moves it.
+  Only a stop refused when first placed means the position has none.
+- **A move the broker did not confirm is no refusal.** IBKR can have taken a
+  change it did not confirm in time (CRML, 2026-12-23). Its open orders are read,
+  and the stop is recorded and reported as they have it: moved, or
+  `stop_unconfirmed`, told once, with the price it is listed at or that this is
+  not known. The move then stays due and the same change to the same order is
+  sent again until it is taken or refused.
 
 ### The stop outside regular hours
 
@@ -229,8 +313,11 @@ Where the broker's stops work, the plane never acts.
 
 A task's position is the fills of its own orders (for `manage`, the account's
 position when it was set). A fill on the contract from anything else is
-reported once (`foreign_fill`) and changes nothing: the trader changes a
-managed position through `manage`, `flatten` or `cancel_task`.
+reported once an order (`foreign_fill`) and has the account read, as every
+reconnect does: when less is held than the task's exits are for, they follow it
+down. Nothing is worked out from the fill itself, which can be of shares the
+task never held. The trader changes a managed position through `manage`,
+`flatten` or `cancel_task`.
 
 ## The control thread (`plane.py`)
 
@@ -243,7 +330,7 @@ broker calls, the stream going up or down.
   opening, an expiry, a flatten time.
 - **Broker calls run on workers**, one in flight per task. A call can take
   seconds to be acknowledged (IBKR's `modify_order` waits up to 8 s for its
-  echo), and other tasks keep being tested meanwhile.
+  echo, then asks IBKR for its open orders), and other tasks keep being tested meanwhile.
 - **The stream is faster than the call.** A fill often arrives before the
   call that placed its order has answered (on paper, the entry's fill 19 ms
   before `place_order` returned). Fills are matched by tag; a fill with no
@@ -259,9 +346,29 @@ broker calls, the stream going up or down.
 ## Reports and the wait
 
 Every step of a task is a row in `control.db`'s `reports`: `armed`, `fired`,
-`placed`, `filled`, `stop_moved`, `stop_replaced`, `stop_unfilled`, `refused`,
-`cannot_evaluate`, `readable`, `foreign_fill`, `expired`, `superseded`,
+`placed`, `filled`, `stop_moved`, `stop_replaced`, `stop_unfilled`, `stop_unconfirmed`, `target_ended`, `refused`,
+`cannot_evaluate`, `readable`, `foreign_fill`, `foreign_order`, `restored`, `expired`, `superseded`,
 `cancelled`, `done`. Each carries the quote at that moment.
+
+**Alerts.** Another service of the instance can have something to tell the
+trader: `POST /alert {"source", "text", "data"}` (`control/client.py`
+`alert()`). It is kept as a report of kind `alert` with no task, and handed
+over like any other. It comes in here because the trader can sleep in one
+call at a time: waiting on a second server for alerts would leave it deaf to
+its own orders. The control plane does nothing with an alert, and ranks and
+filters none: what is worth waking the trader for is the sender's to decide,
+and what to do about it the trader's. Every report handed over by a wait
+carries `age_seconds`, since one written while the trader was busy waits for
+its next wait. First used by the small-cap trader's bell (2026-12-18).
+
+**The owner's Sell.** `POST /sell {"contract"}` is the dashboard's button: a
+`flatten` of the whole position, sent as the trader's own, so its exits stand
+down first and the trade closes in every record. The trader is told by an
+alert from `dashboard`. Outside regular hours a stock is sold at a limit 2%
+through the quote: a market order would wait for the open with its stop
+already cancelled. The session is the exchange's calendar's, early closes
+included. When the market leaves that limit it is sent again at the quote of
+the moment, every 5 seconds at most, until it is filled. It is not one of the trader's tools.
 
 `wait_for_report` is the trader's sleep while tasks are in force. It is
 answered in `control-mcp`, as `broker-mcp` answers its waits: one tool call
@@ -271,6 +378,12 @@ Delivery is tracked in the database, so a report raised between two sessions
 is handed to the next. If the service is unreachable for 90 s the wait ends
 with an error: a trader asleep on a dead control plane would be waiting for
 reports that cannot come.
+
+A report the trader read with `reports` is delivered too, and does not end
+its next wait. `control-mcp` marks exactly the rows it handed over, by id: an
+undelivered report older than the `after` the trader gave still wakes it. The
+service marks nothing when it is read, so any other reader (the dashboard, the
+memory service, a script) leaves the trader's reports as they were.
 
 ## Database: `<state_dir>/control.db`
 
@@ -326,5 +439,3 @@ There is no simulated broker. Order paths are proved on the paper account.
   client; the client-side limits it must survive are Claude Code's.
 - **Account-level facts** (a position's P&L, net liquidation) are not facts
   a condition can test.
-- **A foreign fill** changes nothing here. Reading the account's position
-  after one, and resizing the stop down to it, is not done.

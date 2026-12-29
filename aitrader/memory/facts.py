@@ -134,7 +134,9 @@ def outage_text(what, down_ts, up_ts):
 
 
 def record_text(root, record):
-    """The running record of one contract root: counts and a sum."""
+    """The running record of one contract root: counts and a sum. The trades
+    that came out at $0 are said only where there are any."""
+    even = f"{record['even']} with neither, " if record["even"] else ""
     return (f"{root}: {record['closed']} trades closed since {when(record['since']).strftime('%Y-%m-%d')}, "
-            f"{record['gains']} with a gain, {record['losses']} with a loss, "
+            f"{record['gains']} with a gain, {record['losses']} with a loss, {even}"
             f"net realized {money(record['net'])}.")

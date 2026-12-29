@@ -4,7 +4,8 @@
 this one project (not a separate repo) — just the frontend half, the way
 `aitrader/` is the backend half. It shows account, positions, orders, the
 ledger, the equity curve and the broker's action log, and offers the owner's
-controls: Sell (close a position; its working orders are cancelled first)
+controls: Sell (close a position, through the control plane where one runs,
+else straight at the broker; its working orders are cancelled first)
 and Cancel (one order, whoever placed it), both behind a Yes/No confirm, plus
 a settings editor. No trading cognition lives here — see `docs/api.md` for
 how the controls reach the broker.

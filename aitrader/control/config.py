@@ -5,6 +5,12 @@
     [control]
     listen    = "127.0.0.1:2497"                   # aitrader-control's HTTP API
     state_dir = "~/.local/state/aitrader/control"  # control.db
+    targets   = "held"                             # or "resting": see below
+
+targets: "held" (the default) keeps a target here and sends it when the
+market is at its price. "resting" puts it at the broker beside the stop from
+the fill, the two linked so that one filling cancels the other. It needs a
+broker that sizes and cancels linked exits itself: Ironbeam's API v3.
 
 The table's presence is what turns the control plane on for an instance:
 without it `docker/agent-run` registers no control tools and aitrader-control
@@ -21,6 +27,7 @@ from aitrader.broker import config as broker_config
 DEFAULTS = {
     "listen": "127.0.0.1:2497",
     "state_dir": "~/.local/state/aitrader/control",
+    "targets": "held",
 }
 
 
@@ -39,6 +46,8 @@ def load(path=None):
         if unknown:
             raise ValueError(f"{path} [control]: unknown keys {sorted(unknown)}")
         control = {**DEFAULTS, **section}
+        if control["targets"] not in ("held", "resting"):
+            raise ValueError(f"{path} [control]: targets is \"held\" or \"resting\", not {control['targets']!r}")
         control["state_dir"] = os.path.expanduser(control["state_dir"])
     return {"control": control, "broker_url": broker_config.base_url(broker_config.load(path))}
 

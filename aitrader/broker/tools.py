@@ -53,6 +53,11 @@ REASON_MAX = 30
 CHANGES_ACCOUNT = {"place_order", "place_bracket_order", "modify_order", "cancel_order",
                    "cancel_my_orders", "close_position", "exercise_option"}
 
+# Tools that read the market, not the account: answered by [broker]
+# data_backend where the instance names one.
+MARKET_DATA = {"search_symbols", "contract_details", "market_status", "get_market_schedule", "quote", "depth",
+               "bars", "option_chain", "option_quotes", "option_calc", "scanner", "news", "news_article"}
+
 
 # ── connection and account ───────────────────────────────────────────
 
@@ -75,7 +80,9 @@ async def positions() -> list:
     """Every position in the account (all security types; shared with any
     other program on the account): quantity (negative = short), average cost
     (per contract, multiplier included for derivatives), market price and
-    value, unrealized and realized P&L."""
+    value, unrealized and realized P&L. On Ironbeam each row also has
+    position_id and date_opened, and one contract can come as several rows:
+    the position is their sum."""
 
 
 # ── contracts ────────────────────────────────────────────────────────
@@ -134,8 +141,9 @@ async def quote(contracts: list[dict], timeout_sec: float = 4.0) -> list:
     open/high/low, prior close, volume, halted, and which data it is (live,
     delayed, frozen). Options and futures options add implied vol, greeks
     (delta, gamma, vega, theta, model price, underlying) and open interest;
-    futures add open interest. A contract the account has no data for comes
-    back with its IBKR error rather than prices.
+    futures add open interest. A contract the account has no data for, or
+    one of several the broker does not know, comes back with its error rather
+    than prices; the others have theirs.
 
     Each item is a contract spec (see contract_details), e.g.
     {"symbol":"AAPL"}, {"symbol":"ES","sec_type":"FUT","exchange":"CME"}

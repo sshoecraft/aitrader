@@ -16,7 +16,8 @@ downloaded). Nothing in the home is written. Checked:
   - no memory's text holds an order tag or reason the trader wrote, an
     account-looking id, or the words paper, demo or live;
   - a block comes back for a contract the instance traded, searched by its
-    own names;
+    own names, and the service's block for it holds only memories that name
+    it (or the owner's words);
   - the labeller's reader finds a broker read's result in the instance's
     newest transcript and the trader's reply span after it.
 """
@@ -35,7 +36,7 @@ os.environ["AIMEM_PROCEDURES"] = "0"
 
 from aimemory import MemorySystem  # noqa: E402
 
-from aitrader.memory import transcript  # noqa: E402
+from aitrader.memory import service, transcript  # noqa: E402
 from aitrader.memory.writer import Writer  # noqa: E402
 
 FAILED = []
@@ -85,6 +86,8 @@ def one(home):
     print(f"wrote {wrote}: {len(fills)} fills, {len(trades)} closed trades, {outcomes} outcomes, "
           f"{len(texts)} live memories in all")
     check("one memory per fill", len(fills) == n_fills, f"{len(fills)} of {n_fills}")
+    # A trade that came out at $0 is given no outcome: counted here, so that every other must have one.
+    outcomes += sum(1 for t in trades if "; realized +0.00 USD " in t)
     check("an outcome per closed trade with a realized P&L",
           outcomes == sum(1 for t in trades if "realized" in t), f"{outcomes} outcomes")
     check("a second pass writes nothing", w.poll() == 0)
@@ -101,10 +104,22 @@ def one(home):
         if sample:
             print(f"  {kind:<9} {sample[-1]}")
     if trades:
-        symbol = trades[-1].split(" of ", 1)[1].split()[1]
+        symbol = trades[-1].split(" of ", 1)[1].split()[1].rstrip(":,.")
         block = mem.context(symbol, present="")
         check(f"a block comes back for {symbol}", bool(block) and symbol in block.text,
               block.text[:300] if block else None)
+        # The service's block holds only memories that name the stock (or the
+        # owner's words). Searched by the name alone, it held other stocks'.
+        row = {"symbol": symbol, "local_symbol": symbol}
+        named = re.compile(rf"\b{re.escape(symbol)}\b", re.IGNORECASE)
+        unfiltered = mem.context(service.cue(row), present="", record=False)
+        others = [m.text for m in (unfiltered.memories if unfiltered else []) if not named.search(m.text)]
+        print(f"  searched by {symbol} alone: {len(others)} memories that do not name it")
+        block = service.recall(mem, row)
+        strays = [m.text for m in (block.memories if block else [])
+                  if not named.search(m.text) and m.kind not in service.MENTION_EXEMPT]
+        check(f"the service's block for {symbol} holds only memories that name it", bool(block) and not strays,
+              strays[:3] if block else None)
     newest = sorted(glob.glob(os.path.join(home, ".claude/projects/*/*.jsonl")), key=os.path.getmtime)
     for path in reversed(newest[-5:]):
         rows = transcript.read(path)

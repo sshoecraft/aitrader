@@ -77,10 +77,13 @@ def tool_name_short(name):
     return str(name or "").rsplit("__", 1)[-1]
 
 
-def reply_span(rows, start, max_calls=10):
+def reply_span(rows, start, max_calls=10, thinking=False):
     """What the trader did after `start`: (its text, its tool calls' arguments,
     whether the span is complete). The span ends at the trader's next wait,
-    or after `max_calls` tool calls."""
+    or after `max_calls` tool calls. With `thinking`, its thinking is part of
+    its text: at OCC's re-entry hold (2026-12-17 13:37) the trader named the
+    past trade it was shown ("my tighter 3-6% stops have lost on NWGL") only
+    in its thinking, and its visible text was a status line."""
     texts, args, calls = [], [], 0
     for row in rows[start + 1:]:
         if row.get("type") != "assistant":
@@ -88,7 +91,9 @@ def reply_span(rows, start, max_calls=10):
         for item in (row.get("message") or {}).get("content") or []:
             if not isinstance(item, dict):
                 continue
-            if item.get("type") == "text" and item.get("text"):
+            if thinking and item.get("type") == "thinking" and item.get("thinking"):
+                texts.append(item["thinking"])
+            elif item.get("type") == "text" and item.get("text"):
                 texts.append(item["text"])
             elif item.get("type") == "tool_use":
                 calls += 1

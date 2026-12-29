@@ -3,7 +3,7 @@
 
 Usage: session-transcript <session.jsonl> [--result-chars N] [--input-chars N]
 
-Prints every user message, assistant text block, tool call and tool result
+Prints every user message, assistant text and thinking block, tool call and tool result
 in order. Tool results and tool inputs are cut at the given lengths (default
 2000 / 4000) so a multi-megabyte session renders to something a reader can
 actually get through; user and assistant text are never cut.
@@ -78,7 +78,9 @@ def render(path, result_chars, input_chars, out):
                     label = "USER" if kind == "user" else "ASSISTANT"
                     out.write(f"\n### {label}{sidechain} {stamp}\n{item.get('text', '')}\n")
                 elif itype == "thinking":
-                    continue
+                    # The trader answers most of its memory's holds only here.
+                    if item.get("thinking"):
+                        out.write(f"\n### THINKING{sidechain} {stamp}\n{item['thinking']}\n")
                 elif itype == "tool_use":
                     args = json.dumps(item.get("input", {}), ensure_ascii=False)
                     out.write(f"\n>>> TOOL {item.get('name')}{sidechain}: {clip(args, input_chars)}\n")

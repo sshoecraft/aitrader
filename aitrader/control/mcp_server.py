@@ -43,9 +43,18 @@ def forwarder(stub):
     @functools.wraps(stub)
     async def forward(**kwargs):
         try:
-            return await asyncio.to_thread(client.call, stub.__name__, kwargs, URL)
+            result = await asyncio.to_thread(client.call, stub.__name__, kwargs, URL)
         except ControlError as exc:
             raise ToolError(str(exc))
+        if stub is tools.reports and result:
+            # Marked from here and not by the service when it answers: only
+            # this process knows the reader is the trader. By id and not up to
+            # the last one: a report older than `after` may not have been read.
+            try:
+                await asyncio.to_thread(client.delivered_ids, [row["report"] for row in result], URL)
+            except ControlError:
+                pass                # the next wait hands them over again, never lost
+        return result
     return forward
 
 
@@ -66,12 +75,13 @@ async def wait_for_report(ctx: Context, until: str = "", seconds: float | None =
     """Block until the control plane reports something, or until the time
     limit, whichever is first. This is your sleep while tasks are in force:
     a task firing, an order placed, a fill, a refusal, an expiry or a
-    condition that cannot be evaluated each wakes you.
+    condition that cannot be evaluated each wakes you. So does an alert from
+    another service (what: "alert", task: null), if this instance runs one.
 
     until: a time, ISO-8601 (UTC when no offset is given) or "HH:MM ET" for
     today in New York. seconds: instead of until, a length of time. Give one.
     Returns woke_reason "report" with every report not yet handed to you
-    (oldest first), or "condition_met" when the time came with none."""
+    (oldest first, each with age_seconds: how long ago it was written), or "condition_met" when the time came with none."""
     start = utcnow()
     if seconds is not None:
         target = start + timedelta(seconds=max(float(seconds), WAKE_FLOOR_SECONDS))
@@ -102,6 +112,8 @@ async def wait_for_report(ctx: Context, until: str = "", seconds: float | None =
                 await asyncio.to_thread(client.delivered, rows[-1]["report"], URL)
             except ControlError:
                 pass                # handed over again next time, never lost
+            for row in rows:
+                row["age_seconds"] = round((now - datetime.fromisoformat(row["at"])).total_seconds())
             return {"woke_reason": "report", "reports": rows, "waited_seconds": (now - start).total_seconds(),
                     "now_utc": now.isoformat(), "now_et": et_display(now), "target": target.isoformat()}
         if now >= target:
